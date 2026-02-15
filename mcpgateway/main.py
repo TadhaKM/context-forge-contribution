@@ -3540,6 +3540,9 @@ async def list_tools(
     team_id: Optional[str] = Query(None, description="Filter by team ID"),
     visibility: Optional[str] = Query(None, description="Filter by visibility: private, team, public"),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID"),
+    sort_by: str = Query("created_at"),
+    sort_order: str = Query("desc"),
+    include_schema: bool = Query(False),
     db: Session = Depends(get_db),
     apijsonpath: JsonPathModifier = Body(None),
     user=Depends(get_current_user_with_permissions),
@@ -3633,6 +3636,33 @@ async def list_tools(
     tools_dict_list = [tool.to_dict(use_alias=True) for tool in data]
 
     return jsonpath_modifier(tools_dict_list, apijsonpath.jsonpath, apijsonpath.mapping)
+
+@tool_router.get("/categories")
+@require_permission("tools.read")
+async def get_tool_categories(
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+):
+
+    """
+    Returns tool category counts, tag frequencies,
+    and optional server aggregation.
+    """
+
+    _, token_teams, is_admin = _get_rpc_filter_context(request, user)
+
+    if is_admin and token_teams is None:
+        actor_scope = "internal_admin"
+    elif token_teams:
+        actor_scope = "team_user"
+    else:
+        actor_scope = "public_user"
+
+    return tool_service.get_tool_categories(
+        db=db,
+        actor_scope=actor_scope,
+    )
 
 
 @tool_router.get("/semantic", response_model=schemas.SemanticSearchResponse)
