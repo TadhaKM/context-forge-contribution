@@ -2305,10 +2305,10 @@ class TestRealtimeEndpoints:
 class TestMetricsEndpoints:
     """Tests for metrics collection, aggregation, and reset functionality."""
 
-    @patch("mcpgateway.main.prompt_service.aggregate_metrics")
-    @patch("mcpgateway.main.server_service.aggregate_metrics")
-    @patch("mcpgateway.main.resource_service.aggregate_metrics")
-    @patch("mcpgateway.main.tool_service.aggregate_metrics")
+    @patch("mcpgateway.main.prompt_service.aggregate_metrics", new_callable=AsyncMock)
+    @patch("mcpgateway.main.server_service.aggregate_metrics", new_callable=AsyncMock)
+    @patch("mcpgateway.main.resource_service.aggregate_metrics", new_callable=AsyncMock)
+    @patch("mcpgateway.main.tool_service.aggregate_metrics", new_callable=AsyncMock)
     def test_get_metrics(self, mock_tool, mock_resource, mock_server, mock_prompt, test_client, auth_headers):
         """Test retrieving aggregated metrics for all entity types."""
         mock_tool.return_value = {"total": 5}
