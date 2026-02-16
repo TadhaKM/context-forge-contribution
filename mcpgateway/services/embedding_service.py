@@ -14,17 +14,21 @@ Required interface:
 """
 
 # Standard
+import asyncio
 import logging
 import os
 from typing import List, Dict, Any, Optional
+
 from mcpgateway.config import settings
 from mcpgateway.services.mcp_client_chat_service import (
     EmbeddingConfig,
-    EmbeddingProviderFactory, 
+    EmbeddingProviderFactory,
     OpenAIEmbeddingConfig,
 )
 from sqlalchemy.orm import Session
 from mcpgateway.db import ToolEmbedding
+
+logger = logging.getLogger(__name__)
 
 class EmbeddingService:
     """Service for generating text embeddings.
@@ -404,3 +408,64 @@ class EmbeddingService:
         # Store all embeddings
         model_name = self.embedding_config.config.model
         return self.batch_store_tool_embeddings(db, tool_embeddings, model_name)
+
+
+# ---------------------------------------------------------------------------
+# Module-level convenience functions (used by main.py and cli.py)
+# ---------------------------------------------------------------------------
+
+async def index_tool_fire_and_forget(tool_id: str) -> None:
+    """Index a single tool's embedding in the background.
+
+    Creates its own DB session and EmbeddingService instance so it can run
+    as a fire-and-forget ``asyncio.create_task()`` without affecting the
+    caller's latency.  All exceptions are caught and logged.
+
+    Args:
+        tool_id: Primary key of the tool to index.
+    """
+    from mcpgateway.db import SessionLocal, Tool  # pylint: disable=import-outside-toplevel
+
+    db = SessionLocal()
+    try:
+        tool = db.query(Tool).filter(Tool.id == tool_id).first()
+        if tool is None:
+            logger.warning("index_tool_fire_and_forget: tool %s not found", tool_id)
+            return
+
+        service = EmbeddingService()
+        await service.embed_and_store_tool(db, tool)
+        logger.info("Successfully indexed embedding for tool %s", tool_id)
+    except Exception:
+        logger.exception("Failed to index embedding for tool %s", tool_id)
+    finally:
+        db.close()
+
+
+async def reindex_all_tools(db: Session) -> Dict[str, int]:
+    """Re-index embeddings for every enabled tool in the database.
+
+    Args:
+        db: An open SQLAlchemy session.
+
+    Returns:
+        Dict with keys ``total``, ``succeeded``, ``failed``.
+    """
+    from mcpgateway.db import Tool  # pylint: disable=import-outside-toplevel
+
+    tools = db.query(Tool).filter(Tool.enabled.is_(True)).all()
+    total = len(tools)
+    succeeded = 0
+    failed = 0
+
+    service = EmbeddingService()
+
+    for tool in tools:
+        try:
+            await service.embed_and_store_tool(db, tool)
+            succeeded += 1
+        except Exception:
+            logger.exception("Failed to index tool %s (%s)", tool.id, tool.original_name)
+            failed += 1
+
+    return {"total": total, "succeeded": succeeded, "failed": failed}
