@@ -121,6 +121,7 @@ from mcpgateway.services.argon2_service import Argon2PasswordService
 from mcpgateway.services.audit_trail_service import get_audit_trail_service
 from mcpgateway.services.catalog_service import catalog_service
 from mcpgateway.services.email_auth_service import AuthenticationError, EmailAuthService, PasswordValidationError
+from mcpgateway.services.embedding_service import index_tool_fire_and_forget
 from mcpgateway.services.encryption_service import get_encryption_service
 from mcpgateway.services.export_service import ExportError, ExportService
 from mcpgateway.services.gateway_service import GatewayConnectionError, GatewayDuplicateConflictError, GatewayNameConflictError, GatewayNotFoundError, GatewayService
@@ -9325,7 +9326,7 @@ async def admin_add_tool(
         # Extract creation metadata
         metadata = MetadataCapture.extract_creation_metadata(request, user)
 
-        await tool_service.register_tool(
+        result = await tool_service.register_tool(
             db,
             tool,
             created_by=metadata["created_by"],
@@ -9335,6 +9336,11 @@ async def admin_add_tool(
             import_batch_id=metadata["import_batch_id"],
             federation_source=metadata["federation_source"],
         )
+        
+        # Trigger auto-indexing if enabled
+        if settings.embedding_auto_index_enabled:
+            asyncio.create_task(index_tool_fire_and_forget(result.id))
+        
         return ORJSONResponse(
             content={"message": "Tool registered successfully!", "success": True},
             status_code=200,
@@ -9464,7 +9470,7 @@ async def admin_edit_tool(
         # Extract modification metadata
         mod_metadata = MetadataCapture.extract_modification_metadata(request, user, current_version)
 
-        await tool_service.update_tool(
+        result = await tool_service.update_tool(
             db,
             tool_id,
             tool,
@@ -9474,6 +9480,11 @@ async def admin_edit_tool(
             modified_user_agent=mod_metadata["modified_user_agent"],
             user_email=user_email,
         )
+        
+        # Trigger auto-indexing if enabled
+        if settings.embedding_auto_index_enabled:
+            asyncio.create_task(index_tool_fire_and_forget(result.id))
+        
         return ORJSONResponse(content={"message": "Edit tool successfully", "success": True}, status_code=200)
     except PermissionError as e:
         LOGGER.info(f"Permission denied for user {get_user_email(user)}: {e}")
@@ -11893,7 +11904,7 @@ async def admin_import_tools(
             name = (item or {}).get("name")
             try:
                 tool = ToolCreate(**item)  # pydantic validation
-                await tool_service.register_tool(
+                result = await tool_service.register_tool(
                     db,
                     tool,
                     created_by=base_metadata["created_by"],
@@ -11903,6 +11914,11 @@ async def admin_import_tools(
                     import_batch_id=import_batch_id,
                     federation_source=base_metadata["federation_source"],
                 )
+                
+                # Trigger auto-indexing if enabled
+                if settings.embedding_auto_index_enabled:
+                    asyncio.create_task(index_tool_fire_and_forget(result.id))
+                
                 created.append({"index": i, "name": name})
             except IntegrityError as ex:
                 # The formatter can itself throw; guard it.

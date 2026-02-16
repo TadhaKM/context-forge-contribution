@@ -143,7 +143,14 @@ class EmbeddingService:
         
         # Tags and metadata
         if tool_data.get('tags'):
-            parts.append(f"tags: {', '.join(tool_data['tags'])}")
+            # Handle tags as either strings or dict objects
+            tag_strs = []
+            for tag in tool_data['tags']:
+                if isinstance(tag, dict):
+                    tag_strs.append(tag.get('id') or tag.get('label', str(tag)))
+                else:
+                    tag_strs.append(str(tag))
+            parts.append(f"tags: {', '.join(tag_strs)}")
         
         if tool_data.get('integration_type'):
             parts.append(f"type: {tool_data['integration_type']}")
