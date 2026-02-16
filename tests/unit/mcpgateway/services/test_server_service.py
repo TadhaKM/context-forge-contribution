@@ -103,6 +103,12 @@ def mock_server(mock_tool, mock_resource, mock_prompt):
     # OAuth 2.0 configuration for RFC 9728 Protected Resource Metadata
     server.oauth_enabled = False
     server.oauth_config = None
+    
+    # CRITICAL: Set these as actual values, not MagicMock objects
+    # to prevent Pydantic validation errors during ServerRead conversion
+    server.server_type = "stdio"
+    server.meta_config = {}
+    server.meta_scope = {}
 
     # Associated objects -------------------------------------------------- #
     server.tools = [mock_tool]

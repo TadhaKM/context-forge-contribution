@@ -59,6 +59,7 @@ dependencies = [
     "jsonpath-ng>=1.7.0",
     "jsonschema>=4.26.0",
     "mcp>=1.26.0",
+    "numpy>=2.4.2",
     "orjson>=3.11.7",
     "parse>=1.21.0",
     "mcp>=1.25.0",
