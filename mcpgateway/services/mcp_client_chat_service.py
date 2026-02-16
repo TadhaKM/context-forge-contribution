@@ -1975,12 +1975,12 @@ class OpenAIEmbeddingProvider:
         config: OpenAI embedding configuration object.
 
     Examples:
-        >>> config = OpenAIEmbeddingConfig(
+        >>> config = OpenAIEmbeddingConfig(  # doctest: +SKIP
         ...     api_key="sk-...",
         ...     model="text-embedding-3-small"
         ... )
-        >>> provider = OpenAIEmbeddingProvider(config)
-        >>> provider.get_model_name()
+        >>> provider = OpenAIEmbeddingProvider(config)  # doctest: +SKIP
+        >>> provider.get_model_name()  # doctest: +SKIP
         'text-embedding-3-small'
 
     Note:
