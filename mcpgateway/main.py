@@ -139,6 +139,7 @@ from mcpgateway.services.prompt_service import PromptError, PromptLockConflictEr
 from mcpgateway.services.resource_service import ResourceError, ResourceLockConflictError, ResourceNotFoundError, ResourceURIConflictError
 from mcpgateway.services.server_service import ServerError, ServerLockConflictError, ServerNameConflictError, ServerNotFoundError
 from mcpgateway.services.tag_service import TagService
+from mcpgateway.services.embedding_service import index_tool_fire_and_forget
 from mcpgateway.services.tool_service import ToolError, ToolLockConflictError, ToolNameConflictError, ToolNotFoundError
 from mcpgateway.transports.sse_transport import SSETransport
 from mcpgateway.transports.streamablehttp_transport import SessionManagerWrapper, streamable_http_auth
@@ -3767,6 +3768,10 @@ async def create_tool(
         )
         db.commit()
         db.close()
+
+        if settings.embedding_auto_index_enabled:
+            asyncio.create_task(index_tool_fire_and_forget(result.id))
+
         return result
     except Exception as ex:
         logger.error(f"Error while creating tool: {ex}")
@@ -3877,6 +3882,10 @@ async def update_tool(
         )
         db.commit()
         db.close()
+
+        if settings.embedding_auto_index_enabled:
+            asyncio.create_task(index_tool_fire_and_forget(result.id))
+
         return result
     except Exception as ex:
         if isinstance(ex, PermissionError):

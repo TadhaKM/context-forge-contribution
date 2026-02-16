@@ -14,7 +14,11 @@ import pytest
 from sqlalchemy.orm import Session
 
 # First-Party
-from mcpgateway.services.embedding_service import EmbeddingService
+from mcpgateway.services.embedding_service import (
+    EmbeddingService,
+    index_tool_fire_and_forget,
+    reindex_all_tools,
+)
 from mcpgateway.db import ToolEmbedding
 
 class TestEmbeddingServiceBasic:
@@ -773,8 +777,184 @@ class TestEmbedAndStoreToolsBatch:
     async def test_embed_and_store_batch_empty_list(self, mock_db_session):
         """Test that empty tool list returns empty without processing."""
         service = EmbeddingService()
-        
+
         result = await service.embed_and_store_tools_batch(mock_db_session, [])
-        
+
         assert result == []
         mock_db_session.query.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Tests for module-level wrapper functions
+# ---------------------------------------------------------------------------
+
+
+class TestIndexToolFireAndForget:
+    """Tests for the index_tool_fire_and_forget convenience function."""
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.SessionLocal")
+    @patch("mcpgateway.db.Tool")
+    async def test_success(self, mock_tool_cls, mock_session_local, mock_svc_cls):
+        """Tool found and successfully indexed; DB session closed."""
+        mock_db = MagicMock(spec=Session)
+        mock_session_local.return_value = mock_db
+
+        mock_tool = MagicMock()
+        mock_tool.id = "tool-abc"
+        mock_db.query.return_value.filter.return_value.first.return_value = mock_tool
+
+        mock_svc = MagicMock()
+        mock_svc.embed_and_store_tool = AsyncMock()
+        mock_svc_cls.return_value = mock_svc
+
+        await index_tool_fire_and_forget("tool-abc")
+
+        mock_svc.embed_and_store_tool.assert_called_once_with(mock_db, mock_tool)
+        mock_db.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.SessionLocal")
+    @patch("mcpgateway.db.Tool")
+    async def test_tool_not_found(self, mock_tool_cls, mock_session_local, mock_svc_cls):
+        """Returns early when tool does not exist; DB session still closed."""
+        mock_db = MagicMock(spec=Session)
+        mock_session_local.return_value = mock_db
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+
+        await index_tool_fire_and_forget("missing-id")
+
+        mock_svc_cls.return_value.embed_and_store_tool.assert_not_called()
+        mock_db.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.SessionLocal")
+    @patch("mcpgateway.db.Tool")
+    async def test_exception_caught(self, mock_tool_cls, mock_session_local, mock_svc_cls):
+        """Exceptions in embed_and_store_tool are caught (never re-raised)."""
+        mock_db = MagicMock(spec=Session)
+        mock_session_local.return_value = mock_db
+
+        mock_tool = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.return_value = mock_tool
+
+        mock_svc = MagicMock()
+        mock_svc.embed_and_store_tool = AsyncMock(side_effect=RuntimeError("boom"))
+        mock_svc_cls.return_value = mock_svc
+
+        # Should NOT raise
+        await index_tool_fire_and_forget("tool-abc")
+
+        mock_db.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.SessionLocal")
+    @patch("mcpgateway.db.Tool")
+    async def test_db_closed_on_query_exception(self, mock_tool_cls, mock_session_local, mock_svc_cls):
+        """DB session is closed even if the query itself raises."""
+        mock_db = MagicMock(spec=Session)
+        mock_session_local.return_value = mock_db
+        mock_db.query.side_effect = RuntimeError("db error")
+
+        await index_tool_fire_and_forget("tool-abc")
+
+        mock_db.close.assert_called_once()
+
+
+class TestReindexAllTools:
+    """Tests for the reindex_all_tools convenience function."""
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.Tool")
+    async def test_all_succeed(self, mock_tool_cls, mock_svc_cls):
+        """All enabled tools are indexed successfully."""
+        mock_db = MagicMock(spec=Session)
+        tools = [MagicMock(id=f"t{i}", original_name=f"tool_{i}") for i in range(3)]
+        mock_db.query.return_value.filter.return_value.all.return_value = tools
+
+        mock_svc = MagicMock()
+        mock_svc.embed_and_store_tool = AsyncMock()
+        mock_svc_cls.return_value = mock_svc
+
+        result = await reindex_all_tools(mock_db)
+
+        assert result == {"total": 3, "succeeded": 3, "failed": 0}
+        assert mock_svc.embed_and_store_tool.call_count == 3
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.Tool")
+    async def test_all_fail(self, mock_tool_cls, mock_svc_cls):
+        """All tools fail to index."""
+        mock_db = MagicMock(spec=Session)
+        tools = [MagicMock(id=f"t{i}", original_name=f"tool_{i}") for i in range(2)]
+        mock_db.query.return_value.filter.return_value.all.return_value = tools
+
+        mock_svc = MagicMock()
+        mock_svc.embed_and_store_tool = AsyncMock(side_effect=RuntimeError("fail"))
+        mock_svc_cls.return_value = mock_svc
+
+        result = await reindex_all_tools(mock_db)
+
+        assert result == {"total": 2, "succeeded": 0, "failed": 2}
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.Tool")
+    async def test_mixed_results(self, mock_tool_cls, mock_svc_cls):
+        """Some tools succeed, some fail; counts are correct."""
+        mock_db = MagicMock(spec=Session)
+        tools = [MagicMock(id=f"t{i}", original_name=f"tool_{i}") for i in range(3)]
+        mock_db.query.return_value.filter.return_value.all.return_value = tools
+
+        mock_svc = MagicMock()
+        mock_svc.embed_and_store_tool = AsyncMock(
+            side_effect=[None, RuntimeError("fail"), None]
+        )
+        mock_svc_cls.return_value = mock_svc
+
+        result = await reindex_all_tools(mock_db)
+
+        assert result == {"total": 3, "succeeded": 2, "failed": 1}
+        assert mock_svc.embed_and_store_tool.call_count == 3
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.Tool")
+    async def test_empty_tool_list(self, mock_tool_cls, mock_svc_cls):
+        """No enabled tools returns zeroed counts."""
+        mock_db = MagicMock(spec=Session)
+        mock_db.query.return_value.filter.return_value.all.return_value = []
+
+        result = await reindex_all_tools(mock_db)
+
+        assert result == {"total": 0, "succeeded": 0, "failed": 0}
+        mock_svc_cls.return_value.embed_and_store_tool.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingService")
+    @patch("mcpgateway.db.Tool")
+    async def test_failure_does_not_stop_loop(self, mock_tool_cls, mock_svc_cls):
+        """A failure on one tool does not prevent processing of subsequent tools."""
+        mock_db = MagicMock(spec=Session)
+        tools = [MagicMock(id=f"t{i}", original_name=f"tool_{i}") for i in range(4)]
+        mock_db.query.return_value.filter.return_value.all.return_value = tools
+
+        mock_svc = MagicMock()
+        mock_svc.embed_and_store_tool = AsyncMock(
+            side_effect=[RuntimeError("fail"), None, None, None]
+        )
+        mock_svc_cls.return_value = mock_svc
+
+        result = await reindex_all_tools(mock_db)
+
+        assert result["total"] == 4
+        assert result["succeeded"] == 3
+        assert result["failed"] == 1
+        # All 4 tools were attempted despite the first one failing
+        assert mock_svc.embed_and_store_tool.call_count == 4
