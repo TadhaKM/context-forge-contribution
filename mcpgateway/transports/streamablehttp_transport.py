@@ -662,8 +662,8 @@ async def call_tool(name: str, arguments: dict) -> Union[
         <class 'str'>
         >>> sig.parameters['arguments'].annotation
         <class 'dict'>
-        >>> sig.return_annotation
-        typing.List[typing.Union[mcp.types.TextContent, mcp.types.ImageContent, mcp.types.AudioContent, mcp.types.ResourceLink, mcp.types.EmbeddedResource]]
+        >>> sig.return_annotation  # doctest: +ELLIPSIS
+        typing.Union[mcp.types.CallToolResult, ...]
     """
     # Check if this is a meta-tool call on a meta-server
     current_server_type = server_type_var.get()

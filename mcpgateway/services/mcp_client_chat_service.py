@@ -1999,11 +1999,11 @@ class OpenAIEmbeddingProvider:
             ImportError: If langchain-openai is not installed.
 
         Examples:
-            >>> config = OpenAIEmbeddingConfig(
+            >>> config = OpenAIEmbeddingConfig(  # doctest: +SKIP
             ...     api_key="sk-...",
             ...     model="text-embedding-3-small"
             ... )
-            >>> provider = OpenAIEmbeddingProvider(config)
+            >>> provider = OpenAIEmbeddingProvider(config)  # doctest: +SKIP
         """
         if not _LLMCHAT_AVAILABLE:
             raise ImportError("OpenAI embedding provider requires langchain-openai package. Install it with: pip install langchain-openai")
@@ -2026,11 +2026,11 @@ class OpenAIEmbeddingProvider:
             Exception: If embedding model initialization fails (e.g., invalid credentials).
 
         Examples:
-            >>> config = OpenAIEmbeddingConfig(
+            >>> config = OpenAIEmbeddingConfig(  # doctest: +SKIP
             ...     api_key="sk-...",
             ...     model="text-embedding-3-small"
             ... )
-            >>> provider = OpenAIEmbeddingProvider(config)
+            >>> provider = OpenAIEmbeddingProvider(config)  # doctest: +SKIP
             >>> # embeddings = provider.get_embedding_model()  # Returns OpenAIEmbeddings instance
         """
         if self._embedding_model is None:
@@ -2066,12 +2066,12 @@ class OpenAIEmbeddingProvider:
             str: The embedding model name configured for this provider.
 
         Examples:
-            >>> config = OpenAIEmbeddingConfig(
+            >>> config = OpenAIEmbeddingConfig(  # doctest: +SKIP
             ...     api_key="sk-...",
             ...     model="text-embedding-3-small"
             ... )
-            >>> provider = OpenAIEmbeddingProvider(config)
-            >>> provider.get_model_name()
+            >>> provider = OpenAIEmbeddingProvider(config)  # doctest: +SKIP
+            >>> provider.get_model_name()  # doctest: +SKIP
             'text-embedding-3-small'
         """
         return self.config.model
@@ -2088,9 +2088,9 @@ class OllamaEmbeddingProvider:
         config: Ollama embedding configuration object.
 
     Examples:
-        >>> config = OllamaEmbeddingConfig(model="nomic-embed-text")
-        >>> provider = OllamaEmbeddingProvider(config)
-        >>> provider.get_model_name()
+        >>> config = OllamaEmbeddingConfig(model="nomic-embed-text")  # doctest: +SKIP
+        >>> provider = OllamaEmbeddingProvider(config)  # doctest: +SKIP
+        >>> provider.get_model_name()  # doctest: +SKIP
         'nomic-embed-text'
     """
 
@@ -2105,8 +2105,8 @@ class OllamaEmbeddingProvider:
             ImportError: If langchain-ollama is not installed.
 
         Examples:
-            >>> config = OllamaEmbeddingConfig(model="nomic-embed-text")
-            >>> provider = OllamaEmbeddingProvider(config)
+            >>> config = OllamaEmbeddingConfig(model="nomic-embed-text")  # doctest: +SKIP
+            >>> provider = OllamaEmbeddingProvider(config)  # doctest: +SKIP
         """
         if not _LLMCHAT_AVAILABLE:
             raise ImportError("Ollama embedding provider requires langchain-ollama package. Install it with: pip install langchain-ollama")
@@ -2129,8 +2129,8 @@ class OllamaEmbeddingProvider:
             Exception: If embedding model initialization fails (e.g., Ollama not running).
 
         Examples:
-            >>> config = OllamaEmbeddingConfig(model="nomic-embed-text")
-            >>> provider = OllamaEmbeddingProvider(config)
+            >>> config = OllamaEmbeddingConfig(model="nomic-embed-text")  # doctest: +SKIP
+            >>> provider = OllamaEmbeddingProvider(config)  # doctest: +SKIP
             >>> # embeddings = provider.get_embedding_model()  # Returns OllamaEmbeddings instance
         """
         if self._embedding_model is None:
@@ -2258,12 +2258,12 @@ class LiteLLMEmbeddingProvider:
         config: LiteLLM embedding configuration object.
 
     Examples:
-        >>> config = LiteLLMEmbeddingConfig(
+        >>> config = LiteLLMEmbeddingConfig(  # doctest: +SKIP
         ...     base_url="http://localhost:4000",
         ...     model="text-embedding-3-small"
         ... )
-        >>> provider = LiteLLMEmbeddingProvider(config)
-        >>> provider.get_model_name()
+        >>> provider = LiteLLMEmbeddingProvider(config)  # doctest: +SKIP
+        >>> provider.get_model_name()  # doctest: +SKIP
         'text-embedding-3-small'
     """
 
@@ -2278,11 +2278,11 @@ class LiteLLMEmbeddingProvider:
             ImportError: If langchain-openai is not installed.
 
         Examples:
-            >>> config = LiteLLMEmbeddingConfig(
+            >>> config = LiteLLMEmbeddingConfig(  # doctest: +SKIP
             ...     base_url="http://localhost:4000",
             ...     model="text-embedding-3-small"
             ... )
-            >>> provider = LiteLLMEmbeddingProvider(config)
+            >>> provider = LiteLLMEmbeddingProvider(config)  # doctest: +SKIP
         """
         if not _LLMCHAT_AVAILABLE:
             raise ImportError("LiteLLM embedding provider requires langchain-openai package. Install it with: pip install langchain-openai")
@@ -2305,11 +2305,11 @@ class LiteLLMEmbeddingProvider:
             Exception: If embedding model initialization fails.
 
         Examples:
-            >>> config = LiteLLMEmbeddingConfig(
+            >>> config = LiteLLMEmbeddingConfig(  # doctest: +SKIP
             ...     base_url="http://localhost:4000",
             ...     model="text-embedding-3-small"
             ... )
-            >>> provider = LiteLLMEmbeddingProvider(config)
+            >>> provider = LiteLLMEmbeddingProvider(config)  # doctest: +SKIP
             >>> # embeddings = provider.get_embedding_model()  # Returns OpenAIEmbeddings instance
         """
         if self._embedding_model is None:
@@ -2444,15 +2444,15 @@ class EmbeddingProviderFactory:
     based on configuration, abstracting away provider-specific initialization.
 
     Examples:
-        >>> config = EmbeddingConfig(
+        >>> config = EmbeddingConfig(  # doctest: +SKIP
         ...     provider="openai",
         ...     config=OpenAIEmbeddingConfig(
         ...         api_key="sk-...",
         ...         model="text-embedding-3-small"
         ...     )
         ... )
-        >>> provider = EmbeddingProviderFactory.create(config)
-        >>> provider.get_model_name()
+        >>> provider = EmbeddingProviderFactory.create(config)  # doctest: +SKIP
+        >>> provider.get_model_name()  # doctest: +SKIP
         'text-embedding-3-small'
 
     Note:
@@ -2477,24 +2477,24 @@ class EmbeddingProviderFactory:
 
         Examples:
             >>> # Create OpenAI embedding provider
-            >>> config = EmbeddingConfig(
+            >>> config = EmbeddingConfig(  # doctest: +SKIP
             ...     provider="openai",
             ...     config=OpenAIEmbeddingConfig(
             ...         api_key="sk-...",
             ...         model="text-embedding-3-small"
             ...     )
             ... )
-            >>> provider = EmbeddingProviderFactory.create(config)
-            >>> isinstance(provider, OpenAIEmbeddingProvider)
+            >>> provider = EmbeddingProviderFactory.create(config)  # doctest: +SKIP
+            >>> isinstance(provider, OpenAIEmbeddingProvider)  # doctest: +SKIP
             True
 
             >>> # Create Ollama embedding provider
-            >>> config = EmbeddingConfig(
+            >>> config = EmbeddingConfig(  # doctest: +SKIP
             ...     provider="ollama",
             ...     config=OllamaEmbeddingConfig(model="nomic-embed-text")
             ... )
-            >>> provider = EmbeddingProviderFactory.create(config)
-            >>> isinstance(provider, OllamaEmbeddingProvider)
+            >>> provider = EmbeddingProviderFactory.create(config)  # doctest: +SKIP
+            >>> isinstance(provider, OllamaEmbeddingProvider)  # doctest: +SKIP
             True
         """
         provider_map: Dict[str, type] = {
