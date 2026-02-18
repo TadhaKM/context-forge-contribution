@@ -3617,6 +3617,9 @@ async def list_tools(
         team_id=team_id,
         visibility=visibility,
         token_teams=token_teams,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        include_schema=include_schema,
         requesting_user_email=_req_email,
         requesting_user_is_admin=_req_is_admin,
         requesting_user_team_roles=_req_team_roles,
@@ -3659,10 +3662,12 @@ async def get_tool_categories(
     else:
         actor_scope = "public_user"
 
-    return tool_service.get_tool_categories(
+    categories, tags = tool_service.get_tool_categories(
         db=db,
         actor_scope=actor_scope,
     )
+    
+    return {"categories": categories, "tags": tags}
 
 
 @tool_router.get("/semantic", response_model=schemas.SemanticSearchResponse)

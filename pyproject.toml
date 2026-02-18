@@ -624,6 +624,7 @@ env = [
 # ===== PLAYWRIGHT-SPECIFIC CONFIGURATIONS =====
 # Pytest test markers
 markers = [
+    "asyncio: marks tests as asyncio tests",
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "ui: marks tests as UI tests",
     "api: marks tests as API tests",
