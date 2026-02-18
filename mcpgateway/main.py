@@ -973,29 +973,6 @@ app = FastAPI(
     default_response_class=ORJSONResponse,  # Use orjson for high-performance JSON serialization
 )
 
-@app.on_event("startup")
-async def register_tools():
-    registry = get_registry()
-
-    registry.register(
-        ToolRecord(
-            name="example_tool",
-            backend_url="http://localhost:9000",
-            input_schema={
-                "type": "object",
-                "properties": {
-                    "text": {"type": "string"},
-                },
-                "required": ["text"],
-            },
-            metadata={
-                "description": "Example test tool",
-                "examples": [{"text": "hello"}],
-            },
-            scope="public",
-        )
-    )
-    
 # Setup metrics instrumentation
 setup_metrics(app)
 
