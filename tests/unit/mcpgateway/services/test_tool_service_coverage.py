@@ -3621,10 +3621,14 @@ class TestListToolsBranches:
         db = MagicMock()
         db.commit = MagicMock()
 
+        # Create a mock ToolRead that will fail on model_dump (to simulate cache set failure)
+        mock_tool_read = MagicMock(spec=ToolRead)
+        mock_tool_read.model_dump = MagicMock(side_effect=AttributeError("model_dump failed"))
+
         with (
             patch("mcpgateway.services.tool_service._get_registry_cache") as mock_cache_fn,
             patch("mcpgateway.services.tool_service.unified_paginate", AsyncMock(return_value=([mock_tool], None))),
-            patch.object(ToolRead, "model_validate", staticmethod(lambda d: d)),
+            patch.object(tool_service, "convert_tool_to_read", return_value=mock_tool_read),
         ):
             mock_cache = AsyncMock()
             mock_cache.hash_filters = MagicMock(return_value="hash123")
@@ -3634,7 +3638,9 @@ class TestListToolsBranches:
 
             tools, _ = await tool_service.list_tools(db)
 
-        assert isinstance(tools, list) and tools and isinstance(tools[0], dict)
+        # Even though model_dump failed, the tool should still be returned
+        assert isinstance(tools, list) and tools
+        # Cache set should not be called because model_dump failed
         mock_cache.set.assert_not_called()
 
 

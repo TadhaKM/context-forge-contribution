@@ -462,15 +462,17 @@ class TestIssue840A2AToolsNotListedInGlobalTools:
         a2a_tool.created_at = datetime.now(timezone.utc)
         a2a_tool.updated_at = datetime.now(timezone.utc)
 
-        # Mock database query to return the A2A tool
-        mock_db.execute.return_value.scalars.return_value.all.return_value = [a2a_tool]
-
-        # Mock convert_tool_to_read to return a proper ToolRead
+        # Mock ToolRead to return from convert_tool_to_read
         mock_tool_read = MagicMock(spec=ToolRead)
         mock_tool_read.id = a2a_tool_id
         mock_tool_read.name = "a2a_calculator-agent"
         mock_tool_read.integration_type = "A2A"
         mock_tool_read.tags = ["a2a", "agent"]
+        # Mock model_copy to return self (needed for include_schema=False path)
+        mock_tool_read.model_copy = MagicMock(return_value=mock_tool_read)
+
+        # Mock unified_paginate to return tools
+        mock_paginate_result = ([a2a_tool], None)
 
         # Mock registry cache to ensure cache miss (prevents stale cached data from interfering)
         mock_cache = MagicMock()
@@ -480,6 +482,7 @@ class TestIssue840A2AToolsNotListedInGlobalTools:
 
         with (
             patch("mcpgateway.services.tool_service._get_registry_cache", return_value=mock_cache),
+            patch("mcpgateway.services.tool_service.unified_paginate", AsyncMock(return_value=mock_paginate_result)),
             patch.object(tool_service, "convert_tool_to_read", return_value=mock_tool_read),
         ):
             # List tools - this should include A2A tools
