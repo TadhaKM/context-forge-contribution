@@ -88,6 +88,7 @@ from mcpgateway.observability import init_telemetry
 from mcpgateway.plugins.framework import PluginError, PluginManager, PluginViolationError
 from mcpgateway.routers.server_well_known import router as server_well_known_router
 from mcpgateway.routers.well_known import router as well_known_router
+from mcpgateway.routers.meta_router import router as meta_router
 from mcpgateway import schemas
 from mcpgateway.schemas import (
     A2AAgentCreate,
@@ -7210,6 +7211,7 @@ app.include_router(server_well_known_router, prefix="/servers")
 app.include_router(metrics_router)
 app.include_router(tag_router)
 app.include_router(export_import_router)
+app.include_router(meta_router)
 
 # Include log search router if structured logging is enabled
 if getattr(settings, "structured_logging_enabled", True):
