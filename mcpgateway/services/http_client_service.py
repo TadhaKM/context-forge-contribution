@@ -186,7 +186,9 @@ class SharedHttpClient:
     async def shutdown(cls) -> None:
         """Shutdown the singleton instance during application shutdown."""
         if cls._instance:
-            await cls._instance.close()
+            # Check if instance has close method (might be a mock in tests)
+            if hasattr(cls._instance, "close") and callable(getattr(cls._instance, "close")):
+                await cls._instance.close()
             cls._instance = None
 
 
