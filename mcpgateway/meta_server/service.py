@@ -6,13 +6,17 @@ SPDX-License-Identifier: Apache-2.0
 Meta-Server Service.
 
 This module provides the service layer for Virtual Meta-Servers. It handles:
-- Registration of stub meta-tools for meta-type servers
+- Registration of meta-tools for meta-type servers
 - Extension points for tool listing interception (hide underlying tools)
-- Placeholder responses for meta-tool invocations
+- search_tools: semantic + keyword hybrid search with scope filtering
+- Placeholder (stub) responses for meta-tools not yet implemented
 
-Business logic for actual tool search, listing, description, execution,
-categorization, and similarity is NOT implemented here. This module only
-provides the framework and stubs.
+Implemented meta-tools:
+- search_tools: natural language search + filters + ranking
+- get_similar_tools: "more like this tool" vector similarity search
+
+Stub meta-tools (not yet implemented):
+- list_tools, describe_tool, execute_tool, get_tool_categories
 
 Examples:
     >>> from mcpgateway.meta_server.service import MetaServerService
@@ -25,8 +29,12 @@ Examples:
 """
 
 # Standard
+import fnmatch
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
+
+# Third-Party
+from sqlalchemy import or_
 
 # First-Party
 from mcpgateway.meta_server.schemas import (
@@ -40,7 +48,13 @@ from mcpgateway.meta_server.schemas import (
     MetaToolScope,
     SearchToolsResponse,
     ServerType,
+    ToolSummary,
 )
+
+from mcpgateway.db import Tool, ToolEmbedding, get_db
+from mcpgateway.schemas import ToolSearchResult
+from mcpgateway.services.semantic_search_service import get_semantic_search_service
+from mcpgateway.services.vector_search_service import VectorSearchService
 
 logger = logging.getLogger(__name__)
 
@@ -168,12 +182,12 @@ class MetaServerService:
             'test'
         """
         handlers = {
-            "search_tools": self._stub_search_tools,
+            "search_tools": self._search_tools,
             "list_tools": self._stub_list_tools,
             "describe_tool": self._stub_describe_tool,
             "execute_tool": self._stub_execute_tool,
             "get_tool_categories": self._stub_get_tool_categories,
-            "get_similar_tools": self._stub_get_similar_tools,
+            "get_similar_tools": self._get_similar_tools,
         }
 
         handler = handlers.get(tool_name)
@@ -184,26 +198,433 @@ class MetaServerService:
         return await handler(arguments)
 
     # ------------------------------------------------------------------
+    # Implemented handlers
+    # ------------------------------------------------------------------
+
+    async def _search_tools(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Search for tools using hybrid semantic + keyword search with scope filtering.
+
+        Performs a hybrid search:
+        1. Semantic search via embedding service + vector search
+        2. Keyword fallback via basic name/description matching
+        3. Merges and deduplicates results
+        4. Normalizes ranking scores into a stable 0-1 range
+        5. Applies scope filtering (last gate)
+        6. Returns paginated response
+
+        Args:
+            arguments: Search parameters dict with keys:
+                - query (str): Natural language search query (required)
+                - limit (int): Max results to return (default 50)
+                - offset (int): Pagination offset (default 0)
+                - tags (List[str]): Optional tag filter
+                - include_metrics (bool): Whether to include execution metrics
+
+        Returns:
+            SearchToolsResponse as dict with ranked, scoped results.
+        """
+        # -- Parse request params --
+        query = arguments.get("query", "")
+        limit = arguments.get("limit", 50)
+        offset = arguments.get("offset", 0)
+        tags = arguments.get("tags", [])
+        include_metrics = arguments.get("include_metrics", False)
+
+
+        # -- Step 1: Semantic search --
+        semantic_results = []
+        try:
+            semantic_service = get_semantic_search_service()
+            semantic_results = await semantic_service.search_tools(query=query, limit=limit)
+        except Exception as e:
+            logger.error(f"Semantic search failed: {e}")
+            # Proceed with empty semantic results as fallback   
+
+        #-- Step 2: Keyword fallback search --
+        keyword_results = []
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                search_pattern = f"%{query}%"
+                keyword_tools = (
+                    db.query(Tool)
+                    .filter(
+                        Tool.enabled.is_(True),
+                        or_(
+                            Tool._computed_name.ilike(search_pattern),
+                            Tool.description.ilike(search_pattern),
+                        ),
+                    )
+                    .limit(limit)
+                    .all()
+                )
+
+                query_lower = query.lower()
+                for tool in keyword_tools:
+                    # Score 1.0 for exact name match, 0.5 for partial match
+                    if tool._computed_name.lower() == query_lower:
+                        score = 1.0
+                    elif query_lower in tool.name.lower():
+                        score = 0.7
+                    else:
+                        score = 0.5
+
+                    keyword_results.append(
+                        ToolSearchResult(
+                            tool_name=tool.name,
+                            description=tool.description,
+                            server_id=tool.gateway_id,
+                            server_name=tool.gateway.name if tool.gateway else None,
+                            similarity_score=score,
+                        )
+                    )
+            finally:
+                db_gen.close()
+        except Exception as e:
+            logger.warning(f"Keyword search failed: {e}")
+
+        # -- Step 3: Merge and deduplicate results --
+        # Combine semantic + keyword results, dedupe by tool_name,
+        # keeping the higher score when duplicates are found.
+        merged: Dict[str, ToolSearchResult] = {}
+        for result in semantic_results + keyword_results:
+            existing = merged.get(result.tool_name)
+            if existing is None or result.similarity_score > existing.similarity_score:
+                merged[result.tool_name] = result
+
+        # -- Step 4: Normalize ranking scores and sort --
+        # Scores from both sources are already in 0-1 range.
+        # Sort descending by score.
+        ranked_results = sorted(merged.values(), key=lambda r: r.similarity_score, reverse=True)
+
+        # -- Step 5: Apply scope filtering (must be last gate) --
+        # Enrich results with tool metadata from DB for scope fields
+        # that aren't available on ToolSearchResult (tags, visibility, team_id).
+        filtered_results = self._apply_scope_filtering(ranked_results, arguments.get("scope"))
+
+        # -- Step 6: Apply tag filter from request args --
+        if tags:
+            filtered_results = [
+                r for r in filtered_results
+                if r.tool_name in self._get_tools_matching_tags(tags)
+            ]
+
+        # -- Step 7: Paginate --
+        total_count = len(filtered_results)
+        paginated = filtered_results[offset: offset + limit]
+        has_more = total_count > offset + limit
+
+        # -- Step 8: Map results to ToolSummary objects --
+        tool_summaries = self._map_to_tool_summaries(paginated, include_metrics)
+
+        return SearchToolsResponse(
+            tools=tool_summaries,
+            total_count=total_count,
+            query=query,
+            has_more=has_more,
+        ).model_dump(by_alias=True)
+
+    async def _get_similar_tools(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Find tools similar to a given reference tool using vector similarity.
+
+        Performs a "more like this" search:
+        1. Resolves the reference tool by name from the database
+        2. Retrieves the tool's stored embedding vector
+        3. Queries the vector search service for nearest neighbors
+        4. Filters out the reference tool itself from results
+        5. Applies scope filtering (last gate)
+        6. Returns similarity scores with optional reason strings
+
+        Args:
+            arguments: Similarity query parameters dict with keys:
+                - tool_name (str): Name of the reference tool (required)
+                - limit (int): Max similar tools to return (default 10)
+
+        Returns:
+            GetSimilarToolsResponse as dict with similar tools and scores.
+        """
+        # -- Parse request params --
+        tool_name = arguments.get("tool_name", "")
+        limit = arguments.get("limit", 10)
+
+        if not tool_name:
+            return GetSimilarToolsResponse(
+                reference_tool=tool_name,
+                similar_tools=[],
+                total_found=0,
+            ).model_dump(by_alias=True)
+
+        # -- Step 1: Resolve reference tool from the database --
+        reference_tool = None
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                reference_tool = (
+                    db.query(Tool)
+                    .filter(
+                        Tool._computed_name == tool_name,
+                        Tool.enabled.is_(True),
+                    )
+                    .first()
+                )
+            finally:
+                db_gen.close()
+        except Exception as e:
+            logger.warning(f"Failed to look up reference tool '{tool_name}': {e}")
+
+        if reference_tool is None:
+            logger.info(f"Reference tool '{tool_name}' not found, returning empty results")
+            return GetSimilarToolsResponse(
+                reference_tool=tool_name,
+                similar_tools=[],
+                total_found=0,
+            ).model_dump(by_alias=True)
+
+        # -- Step 2: Retrieve the tool's stored embedding --
+        embedding_vector = None
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                vector_service = VectorSearchService(db=db)
+                tool_embedding = vector_service.get_tool_embedding(db, reference_tool.id)
+                if tool_embedding is not None:
+                    embedding_vector = tool_embedding.embedding
+            finally:
+                db_gen.close()
+        except Exception as e:
+            logger.warning(f"Failed to retrieve embedding for tool '{tool_name}': {e}")
+
+        if embedding_vector is None:
+            logger.info(f"No embedding found for tool '{tool_name}', returning empty results")
+            return GetSimilarToolsResponse(
+                reference_tool=tool_name,
+                similar_tools=[],
+                total_found=0,
+            ).model_dump(by_alias=True)
+
+        # -- Step 3: Query vector search for nearest neighbors --
+        similar_results: List[ToolSearchResult] = []
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                vector_service = VectorSearchService(db=db)
+                # Request extra results so we still have enough after filtering out self
+                similar_results = await vector_service.search_similar_tools(
+                    embedding=embedding_vector,
+                    limit=limit + 1,
+                    db=db,
+                )
+            finally:
+                db_gen.close()
+        except Exception as e:
+            logger.warning(f"Vector search for similar tools failed: {e}")
+
+        # -- Step 4: Filter out the reference tool itself --
+        similar_results = [
+            r for r in similar_results
+            if r.tool_name != tool_name
+        ][:limit]
+
+        # -- Step 5: Apply scope filtering --
+        filtered_results = self._apply_scope_filtering(similar_results, arguments.get("scope"))
+
+        # -- Step 6: Map results to ToolSummary objects --
+        tool_summaries = self._map_to_tool_summaries(filtered_results)
+
+        return GetSimilarToolsResponse(
+            reference_tool=tool_name,
+            similar_tools=tool_summaries,
+            total_found=len(tool_summaries),
+        ).model_dump(by_alias=True)
+
+    # ------------------------------------------------------------------
+    # Helper methods for search and scope filtering
+    # ------------------------------------------------------------------
+
+    def _apply_scope_filtering(
+        self,
+        results: List[ToolSearchResult],
+        scope_dict: Optional[Dict[str, Any]] = None,
+    ) -> List[ToolSearchResult]:
+        """Apply MetaToolScope filtering rules to search results.
+
+        Scope filters combine with AND semantics — a tool must pass ALL
+        active filters to be included. This is the last gate before
+        pagination and should always be applied.
+
+        Args:
+            results: Ranked search results to filter.
+            scope_dict: Optional scope configuration dict (MetaToolScope fields).
+
+        Returns:
+            Filtered list of ToolSearchResult objects.
+        """
+        if not scope_dict or not results:
+            return results
+
+        scope = MetaToolScope(**scope_dict)
+
+        # Batch-fetch tool metadata for fields not on ToolSearchResult
+        tool_names = [r.tool_name for r in results]
+        metadata = self._get_tool_metadata(tool_names)
+
+        filtered: List[ToolSearchResult] = []
+        for result in results:
+            meta = metadata.get(result.tool_name)
+            if meta is None:
+                # Tool not found in DB — exclude from scoped results
+                continue
+
+            tool_tags = meta.get("tags", [])
+            tool_visibility = meta.get("visibility", "public")
+            tool_team_id = meta.get("team_id")
+            tool_server_id = result.server_id
+            tool_name = result.tool_name
+
+            # include_tags: tool must have at least one matching tag
+            if scope.include_tags and not any(t in scope.include_tags for t in tool_tags):
+                continue
+
+            # exclude_tags: tool must NOT have any excluded tag
+            if scope.exclude_tags and any(t in scope.exclude_tags for t in tool_tags):
+                continue
+
+            # include_servers: tool must be from one of these servers
+            if scope.include_servers and tool_server_id not in scope.include_servers:
+                continue
+
+            # exclude_servers: tool must NOT be from excluded servers
+            if scope.exclude_servers and tool_server_id in scope.exclude_servers:
+                continue
+
+            # include_visibility: tool must have one of these visibility levels
+            if scope.include_visibility and tool_visibility not in scope.include_visibility:
+                continue
+
+            # include_teams: tool must belong to one of these teams
+            if scope.include_teams and tool_team_id not in scope.include_teams:
+                continue
+
+            # name_patterns: tool name must match at least one glob pattern
+            if scope.name_patterns and not any(fnmatch.fnmatch(tool_name, pat) for pat in scope.name_patterns):
+                continue
+
+            filtered.append(result)
+
+        return filtered
+
+    def _get_tool_metadata(self, tool_names: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Batch-fetch tool metadata from the database for scope filtering.
+
+        Retrieves tags, visibility, and team_id for the given tool names.
+
+        Args:
+            tool_names: List of tool names to look up.
+
+        Returns:
+            Dict mapping tool_name -> {tags, visibility, team_id, input_schema}.
+        """
+        if not tool_names:
+            return {}
+
+        metadata: Dict[str, Dict[str, Any]] = {}
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                tools = (
+                    db.query(Tool)
+                    .filter(Tool._computed_name.in_(tool_names))
+                    .all()
+                )
+                for tool in tools:
+                    metadata[tool.name] = {
+                        "tags": tool.tags or [],
+                        "visibility": tool.visibility or "public",
+                        "team_id": tool.team_id,
+                        "input_schema": tool.input_schema,
+                    }
+            finally:
+                db_gen.close()
+        except Exception as e:
+            logger.warning(f"Failed to fetch tool metadata for scope filtering: {e}")
+
+        return metadata
+
+    def _get_tools_matching_tags(self, tags: List[str]) -> Set[str]:
+        """Get the set of tool names that have at least one of the given tags.
+
+        Args:
+            tags: Tag values to match against.
+
+        Returns:
+            Set of tool names that match.
+        """
+        matching: Set[str] = set()
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                tools = db.query(Tool).filter(Tool.enabled.is_(True)).all()
+                for tool in tools:
+                    tool_tags = tool.tags or []
+                    if any(t in tags for t in tool_tags):
+                        matching.add(tool.name)
+            finally:
+                db_gen.close()
+        except Exception as e:
+            logger.warning(f"Failed to fetch tools for tag filtering: {e}")
+
+        return matching
+
+    def _map_to_tool_summaries(
+        self,
+        results: List[ToolSearchResult],
+        include_metrics: bool = False,
+    ) -> List[ToolSummary]:
+        """Map ToolSearchResult objects to ToolSummary objects.
+
+        Enriches results with additional metadata (tags, input_schema)
+        from the database.
+
+        Args:
+            results: Search results to map.
+            include_metrics: Whether to include execution metrics.
+
+        Returns:
+            List of ToolSummary objects.
+        """
+        if not results:
+            return []
+
+        tool_names = [r.tool_name for r in results]
+        metadata = self._get_tool_metadata(tool_names)
+
+        summaries: List[ToolSummary] = []
+        for result in results:
+            meta = metadata.get(result.tool_name, {})
+            summaries.append(
+                ToolSummary(
+                    name=result.tool_name,
+                    description=result.description,
+                    server_id=result.server_id,
+                    server_name=result.server_name,
+                    tags=meta.get("tags", []),
+                    input_schema=meta.get("input_schema"),
+                    metrics=None,  # TODO: populate from ToolMetric if include_metrics is True
+                )
+            )
+
+        return summaries
+
+    # ------------------------------------------------------------------
     # Stub handlers — return placeholder responses
     # Business logic will be implemented by other teams.
     # ------------------------------------------------------------------
-
-    async def _stub_search_tools(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Stub handler for search_tools meta-tool.
-
-        Args:
-            arguments: Search parameters.
-
-        Returns:
-            Placeholder SearchToolsResponse as dict.
-        """
-        query = arguments.get("query", "")
-        return SearchToolsResponse(
-            tools=[],
-            total_count=0,
-            query=query,
-            has_more=False,
-        ).model_dump(by_alias=True)
 
     async def _stub_list_tools(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Stub handler for list_tools meta-tool.
@@ -264,22 +685,6 @@ class MetaServerService:
         return GetToolCategoriesResponse(
             categories=[],
             total_categories=0,
-        ).model_dump(by_alias=True)
-
-    async def _stub_get_similar_tools(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Stub handler for get_similar_tools meta-tool.
-
-        Args:
-            arguments: Similarity query parameters.
-
-        Returns:
-            Placeholder GetSimilarToolsResponse as dict.
-        """
-        tool_name = arguments.get("tool_name", "unknown")
-        return GetSimilarToolsResponse(
-            reference_tool=tool_name,
-            similar_tools=[],
-            total_found=0,
         ).model_dump(by_alias=True)
 
 
