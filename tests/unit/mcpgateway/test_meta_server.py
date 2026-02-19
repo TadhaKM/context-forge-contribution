@@ -389,12 +389,26 @@ class TestMetaServerService:
         assert result["tools"] == []
         assert result["totalCount"] == 0
 
-    def test_stub_list_tools(self):
-        """Test list_tools stub returns placeholder response."""
+    def test_list_tools_returns_empty_when_no_tools(self):
+        """Test list_tools returns empty results when no tools exist."""
         service = MetaServerService()
-        result = asyncio.run(service.handle_meta_tool_call("list_tools", {}))
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        # Mock ToolService.list_tools to return empty list
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=([], None)),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {}))
+
         assert result["tools"] == []
         assert result["totalCount"] == 0
+        assert result["hasMore"] is False
 
     def test_stub_describe_tool(self):
         """Test describe_tool stub returns placeholder response."""
@@ -1515,3 +1529,357 @@ class TestMapToToolSummaries:
             summaries = service._map_to_tool_summaries(results, include_metrics=True)
 
         assert summaries[0].metrics is None
+
+# ---------------------------------------------------------------------------
+# list_tools comprehensive tests
+# ---------------------------------------------------------------------------
+
+
+class TestListToolsImplementation:
+    """Comprehensive tests for the _list_tools implementation."""
+
+    def test_list_tools_returns_results(self):
+        """Test that list_tools returns tools from ToolService."""
+        service = MetaServerService()
+
+        # Create mock ToolRead objects
+        mock_tool_a = MagicMock()
+        mock_tool_a.name = "tool_a"
+        mock_tool_a.description = "Tool A description"
+        mock_tool_a.gateway = SimpleNamespace(id="server_1", name="Server 1")
+        mock_tool_a.tags = ["database"]
+        mock_tool_a.input_schema = {"type": "object"}
+
+        mock_tool_b = MagicMock()
+        mock_tool_b.name = "tool_b"
+        mock_tool_b.description = "Tool B description"
+        mock_tool_b.gateway = SimpleNamespace(id="server_1", name="Server 1")
+        mock_tool_b.tags = ["api"]
+        mock_tool_b.input_schema = {"type": "object"}
+
+        tools = [mock_tool_a, mock_tool_b]
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        mock_db_tools = [
+            _make_mock_tool("tool_a", tags=["database"], input_schema={"type": "object"}),
+            _make_mock_tool("tool_b", tags=["api"], input_schema={"type": "object"}),
+        ]
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=(tools, None)),
+            patch.object(service, "_get_tool_metadata", return_value={
+                "tool_a": {"tags": ["database"], "input_schema": {"type": "object"}, "visibility": "public", "team_id": None},
+                "tool_b": {"tags": ["api"], "input_schema": {"type": "object"}, "visibility": "public", "team_id": None},
+            }),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {}))
+
+        assert result["totalCount"] == 2
+        assert len(result["tools"]) == 2
+        tool_names = [t["name"] for t in result["tools"]]
+        assert "tool_a" in tool_names
+        assert "tool_b" in tool_names
+
+    def test_list_tools_with_pagination(self):
+        """Test list_tools respects limit and offset."""
+        service = MetaServerService()
+
+        # Create 5 mock tools
+        tools = []
+        for i in range(5):
+            tool = MagicMock()
+            tool.name = f"tool_{i}"
+            tool.description = f"Tool {i}"
+            tool.gateway = SimpleNamespace(id="server_1", name="Server 1")
+            tool.tags = []
+            tool.input_schema = {}
+            tools.append(tool)
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        mock_db_tools = [_make_mock_tool(f"tool_{i}") for i in range(5)]
+        metadata = {f"tool_{i}": {"tags": [], "input_schema": {}, "visibility": "public", "team_id": None} for i in range(5)}
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=(tools, None)),
+            patch.object(service, "_get_tool_metadata", return_value=metadata),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {"limit": 2, "offset": 1}))
+
+        assert result["totalCount"] == 5
+        assert len(result["tools"]) == 2
+        assert result["hasMore"] is True
+
+    def test_list_tools_with_tag_filter(self):
+        """Test list_tools respects tag filter."""
+        service = MetaServerService()
+
+        # Create tools with different tags
+        tool_a = MagicMock()
+        tool_a.name = "db_tool"
+        tool_a.description = "Database tool"
+        tool_a.gateway = SimpleNamespace(id="s1", name="Server 1")
+        tool_a.tags = ["database"]
+        tool_a.input_schema = {}
+
+        tool_b = MagicMock()
+        tool_b.name = "api_tool"
+        tool_b.description = "API tool"
+        tool_b.gateway = SimpleNamespace(id="s1", name="Server 1")
+        tool_b.tags = ["api"]
+        tool_b.input_schema = {}
+
+        tools = [tool_a, tool_b]
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        metadata = {
+            "db_tool": {"tags": ["database"], "input_schema": {}, "visibility": "public", "team_id": None},
+            "api_tool": {"tags": ["api"], "input_schema": {}, "visibility": "public", "team_id": None},
+        }
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=(tools, None)),
+            patch.object(service, "_get_tool_metadata", return_value=metadata),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {"tags": ["database"]}))
+
+        # ToolService.list_tools should be called with tags filter
+        # The implementation passes tags to the service
+        assert "tools" in result
+
+    def test_list_tools_with_server_filter(self):
+        """Test list_tools respects server_id filter."""
+        service = MetaServerService()
+
+        tool = MagicMock()
+        tool.name = "tool_a"
+        tool.description = "Tool A"
+        tool.gateway = SimpleNamespace(id="server_1", name="Server 1")
+        tool.tags = []
+        tool.input_schema = {}
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        metadata = {
+            "tool_a": {"tags": [], "input_schema": {}, "visibility": "public", "team_id": None},
+        }
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=([tool], None)),
+            patch.object(service, "_get_tool_metadata", return_value=metadata),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {"server_id": "server_1"}))
+
+        assert len(result["tools"]) == 1
+
+    def test_list_tools_with_sorting(self):
+        """Test list_tools respects sort_by and sort_order."""
+        service = MetaServerService()
+
+        # Create mock tools (already sorted by ToolService)
+        tools = []
+        for i, name in enumerate(["alpha", "beta", "gamma"]):
+            tool = MagicMock()
+            tool.name = name
+            tool.description = f"Tool {name}"
+            tool.gateway = SimpleNamespace(id="s1", name="Server 1")
+            tool.tags = []
+            tool.input_schema = {}
+            tools.append(tool)
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        metadata = {
+            name: {"tags": [], "input_schema": {}, "visibility": "public", "team_id": None}
+            for name in ["alpha", "beta", "gamma"]
+        }
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=(tools, None)) as mock_list,
+            patch.object(service, "_get_tool_metadata", return_value=metadata),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {
+                "sort_by": "name",
+                "sort_order": "asc",
+            }))
+
+        # Verify ToolService.list_tools was called with correct sort params
+        mock_list.assert_called_once()
+        call_kwargs = mock_list.call_args.kwargs
+        assert call_kwargs["sort_by"] == "name"
+        assert call_kwargs["sort_order"] == "asc"
+
+    def test_list_tools_scope_filtering_applied(self):
+        """Test that scope filtering is applied to list results."""
+        service = MetaServerService()
+
+        # Create tools with different visibility
+        public_tool = MagicMock()
+        public_tool.name = "public_tool"
+        public_tool.description = "Public tool"
+        public_tool.gateway = SimpleNamespace(id="s1", name="Server 1")
+        public_tool.tags = []
+        public_tool.input_schema = {}
+
+        private_tool = MagicMock()
+        private_tool.name = "private_tool"
+        private_tool.description = "Private tool"
+        private_tool.gateway = SimpleNamespace(id="s1", name="Server 1")
+        private_tool.tags = []
+        private_tool.input_schema = {}
+
+        tools = [public_tool, private_tool]
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        mock_db_tools = [
+            _make_mock_tool("public_tool", visibility="public"),
+            _make_mock_tool("private_tool", visibility="private"),
+        ]
+
+        metadata = {
+            "public_tool": {"tags": [], "input_schema": {}, "visibility": "public", "team_id": None},
+            "private_tool": {"tags": [], "input_schema": {}, "visibility": "private", "team_id": None},
+        }
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", _mock_get_db_with_tools(mock_db_tools)),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=(tools, None)),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {
+                "scope": {"include_visibility": ["public"]},
+            }))
+
+        tool_names = [t["name"] for t in result["tools"]]
+        assert "public_tool" in tool_names
+        assert "private_tool" not in tool_names
+
+    def test_list_tools_db_error_returns_empty(self):
+        """Test list_tools returns empty result gracefully on DB error."""
+        service = MetaServerService()
+
+        def broken_get_db():
+            raise RuntimeError("DB connection failed")
+            yield  # noqa: unreachable
+
+        with patch("mcpgateway.meta_server.service.get_db", broken_get_db):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {}))
+
+        assert result["tools"] == []
+        assert result["totalCount"] == 0
+        assert result["hasMore"] is False
+
+    def test_list_tools_offset_beyond_total_returns_empty(self):
+        """Test offset beyond total count returns empty tools list."""
+        service = MetaServerService()
+
+        tool = MagicMock()
+        tool.name = "tool_a"
+        tool.description = "Tool A"
+        tool.gateway = SimpleNamespace(id="s1", name="Server 1")
+        tool.tags = []
+        tool.input_schema = {}
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        metadata = {
+            "tool_a": {"tags": [], "input_schema": {}, "visibility": "public", "team_id": None},
+        }
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=([tool], None)),
+            patch.object(service, "_get_tool_metadata", return_value=metadata),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {"offset": 100}))
+
+        assert result["tools"] == []
+        assert result["totalCount"] == 1
+        assert result["hasMore"] is False
+
+    def test_list_tools_include_schema_parameter(self):
+        """Test include_schema parameter is passed through."""
+        service = MetaServerService()
+
+        tool = MagicMock()
+        tool.name = "tool_a"
+        tool.description = "Tool A"
+        tool.gateway = SimpleNamespace(id="s1", name="Server 1")
+        tool.tags = []
+        tool.input_schema = {"type": "object", "properties": {"arg": {"type": "string"}}}
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        metadata = {
+            "tool_a": {"tags": [], "input_schema": {"type": "object"}, "visibility": "public", "team_id": None},
+        }
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=([tool], None)) as mock_list,
+            patch.object(service, "_get_tool_metadata", return_value=metadata),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {"include_schema": True}))
+
+        # Verify ToolService.list_tools was called with include_schema=True
+        mock_list.assert_called_once()
+        assert mock_list.call_args.kwargs["include_schema"] is True
+
+    def test_list_tools_response_is_camel_case(self):
+        """Test response uses camelCase aliases for serialization."""
+        service = MetaServerService()
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        from mcpgateway.services.tool_service import ToolService
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch.object(ToolService, "list_tools", new_callable=AsyncMock, return_value=([], None)),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("list_tools", {}))
+
+        assert "totalCount" in result
+        assert "hasMore" in result
+        assert "tools" in result

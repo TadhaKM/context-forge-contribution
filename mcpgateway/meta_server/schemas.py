@@ -33,8 +33,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # First-Party
 from mcpgateway.utils.base_models import BaseModelWithConfigDict
 
-
 # Server Type Enum
+
 
 class ServerType(str, Enum):
     """Enumeration of supported virtual server types.
@@ -56,7 +56,9 @@ class ServerType(str, Enum):
     STANDARD = "standard"
     META = "meta"
 
+
 # Scope Configuration
+
 
 class MetaToolScope(BaseModelWithConfigDict):
     """Scope configuration for filtering which tools are visible through a meta-server.
@@ -124,6 +126,7 @@ class MetaToolScope(BaseModelWithConfigDict):
 
 # Meta Configuration
 
+
 class MetaConfig(BaseModelWithConfigDict):
     """Configuration options for meta-server behavior.
 
@@ -183,6 +186,7 @@ class MetaConfig(BaseModelWithConfigDict):
 
 
 # Meta-Tool Request/Response Schemas (Contracts Only)
+
 
 class SearchToolsRequest(BaseModelWithConfigDict):
     """Request schema for the search_tools meta-tool.
@@ -266,6 +270,9 @@ class ListToolsRequest(BaseModelWithConfigDict):
         tags: Optional tag filter.
         server_id: Optional server ID filter.
         include_metrics: Whether to include execution metrics.
+        sort_by: Field to sort by (name, created_at, execution_count).
+        sort_order: Sort order (asc, desc).
+        include_schema: Whether to include full input/output schemas.
 
     Examples:
         >>> req = ListToolsRequest()
@@ -273,6 +280,8 @@ class ListToolsRequest(BaseModelWithConfigDict):
         50
         >>> req.offset
         0
+        >>> req.sort_by
+        'created_at'
     """
 
     limit: int = Field(50, ge=1, le=1000, description="Maximum number of tools to return")
@@ -280,6 +289,47 @@ class ListToolsRequest(BaseModelWithConfigDict):
     tags: List[str] = Field(default_factory=list, description="Optional tag filter")
     server_id: Optional[str] = Field(None, description="Optional server ID filter")
     include_metrics: bool = Field(False, description="Whether to include execution metrics")
+    sort_by: str = Field("created_at", description="Field to sort by (name, created_at, execution_count)")
+    sort_order: str = Field("desc", description="Sort order (asc, desc)")
+    include_schema: bool = Field(False, description="Whether to include full input/output schemas")
+
+    @field_validator("sort_by")
+    @classmethod
+    def validate_sort_by(cls, v: str) -> str:
+        """Validate sort_by field.
+
+        Args:
+            v: Sort by value.
+
+        Returns:
+            Validated sort_by value.
+
+        Raises:
+            ValueError: If sort_by value is invalid.
+        """
+        valid_values = {"name", "created_at", "execution_count"}
+        if v not in valid_values:
+            raise ValueError(f"Invalid sort_by value '{v}'. Must be one of: {valid_values}")
+        return v
+
+    @field_validator("sort_order")
+    @classmethod
+    def validate_sort_order(cls, v: str) -> str:
+        """Validate sort_order field.
+
+        Args:
+            v: Sort order value.
+
+        Returns:
+            Validated sort_order value.
+
+        Raises:
+            ValueError: If sort_order value is invalid.
+        """
+        valid_values = {"asc", "desc"}
+        if v not in valid_values:
+            raise ValueError(f"Invalid sort_order value '{v}'. Must be one of: {valid_values}")
+        return v
 
 
 class ListToolsResponse(BaseModelWithConfigDict):
