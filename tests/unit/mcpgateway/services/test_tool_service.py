@@ -926,8 +926,8 @@ class TestToolService:
         test_db.execute = Mock(return_value=MagicMock(scalars=Mock(return_value=MagicMock(all=Mock(return_value=[mock_tool])))))
         test_db.commit = Mock()  # Mock commit to avoid errors
 
-        # Call method
-        result, next_cursor = await tool_service.list_tools(test_db)
+        # Call method with include_schema=True to get full tool data
+        result, next_cursor = await tool_service.list_tools(test_db, include_schema=True)
 
         # Verify DB query was called
         assert test_db.execute.called
@@ -1059,7 +1059,7 @@ class TestToolService:
         tool_service.convert_tool_to_read = Mock(return_value=SimpleNamespace())
 
         with patch("mcpgateway.services.tool_service.unified_paginate", new=AsyncMock(return_value=([MagicMock()], None))):
-            result, _ = await tool_service.list_tools(test_db)
+            result, _ = await tool_service.list_tools(test_db, include_schema=True)
 
         assert len(result) == 1
         cache.set.assert_not_called()
@@ -1112,8 +1112,8 @@ class TestToolService:
         )
         tool_service.convert_tool_to_read = Mock(return_value=tool_read)
 
-        # Call method
-        result, _ = await tool_service.list_tools(test_db, include_inactive=True)
+        # Call method with include_schema=True to get full tool data
+        result, _ = await tool_service.list_tools(test_db, include_inactive=True, include_schema=True)
 
         # Verify DB query was called
         assert test_db.execute.called
@@ -3824,7 +3824,7 @@ class TestToolListingGracefulErrorHandling:
             mock_get_cache.return_value.set = AsyncMock()
             mock_get_cache.return_value.hash_filters = Mock(return_value="mock_hash")
             # Call list_tools - should NOT raise an exception
-            result, next_cursor = await service.list_tools(mock_db)
+            result, next_cursor = await service.list_tools(mock_db, include_schema=True)
 
             # Verify we got at least the two valid tools (allow for timing tolerance)
             assert len(result) >= 2, f"Expected at least 2 valid tools, got {len(result)}"

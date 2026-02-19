@@ -39,7 +39,7 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamablehttp_client
 import orjson
 from pydantic import ValidationError
-from sqlalchemy import and_, delete, desc, or_, select
+from sqlalchemy import and_, delete, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import joinedload, selectinload, Session
 
@@ -1726,6 +1726,9 @@ class ToolService:
         team_id: Optional[str] = None,
         visibility: Optional[str] = None,
         token_teams: Optional[List[str]] = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+        include_schema: bool = False,
         _request_headers: Optional[Dict[str, str]] = None,
         requesting_user_email: Optional[str] = None,
         requesting_user_is_admin: bool = False,
@@ -1751,6 +1754,9 @@ class ToolService:
             visibility (Optional[str]): Filter by visibility (private, team, public).
             token_teams (Optional[List[str]]): Override DB team lookup with token's teams. Used for MCP/API token access
                 where the token scope should be respected instead of the user's full team memberships.
+            sort_by (str): Field to sort by (name, created_at, execution_count). Defaults to created_at.
+            sort_order (str): Sort order (asc, desc). Defaults to desc.
+            include_schema (bool): Whether to include full input/output schemas in response. Defaults to False.
             _request_headers (Optional[Dict[str, str]], optional): Headers from the request to pass through.
                 Currently unused but kept for API consistency. Defaults to None.
             requesting_user_email (Optional[str]): Email of the requesting user for header masking.
@@ -1790,7 +1796,18 @@ class ToolService:
         except Exception:
             converter_is_default = False
 
-        if cursor is None and user_email is None and token_teams is None and page is None and converter_is_default:
+        # Only use cache for default sort/schema parameters to avoid cache key explosion
+        use_cache = (
+            cursor is None
+            and user_email is None
+            and token_teams is None
+            and page is None
+            and converter_is_default
+            and sort_by == "created_at"
+            and sort_order == "desc"
+            and not include_schema  # Only cache when excluding schemas (default behavior for efficiency)
+        )
+        if use_cache:
             filters_hash = cache.hash_filters(include_inactive=include_inactive, tags=sorted(tags) if tags else None, gateway_id=gateway_id, limit=limit)
             cached = await cache.get("tools", filters_hash)
             if cached is not None:
@@ -1798,8 +1815,32 @@ class ToolService:
                 cached_tools = [ToolRead.model_validate(t) for t in cached["tools"]]
                 return (cached_tools, cached.get("next_cursor"))
 
-        # Build base query with ordering and eager load gateway + email_team to avoid N+1
-        query = select(DbTool).options(joinedload(DbTool.gateway), joinedload(DbTool.email_team)).order_by(desc(DbTool.created_at), desc(DbTool.id))
+        # Build base query and eager load gateway + email_team to avoid N+1
+        query = select(DbTool).options(joinedload(DbTool.gateway), joinedload(DbTool.email_team))
+
+        # Apply sorting based on sort_by parameter
+        if sort_by == "name":
+            order_col = DbTool.name
+        elif sort_by == "execution_count":
+            # For execution_count sorting, we need to join with metrics and aggregate
+            # This is more complex and requires a subquery
+            from mcpgateway.db import ToolMetric
+
+            metrics_subq = (
+                select(ToolMetric.tool_id, func.count(ToolMetric.id).label("exec_count"))
+                .group_by(ToolMetric.tool_id)
+                .subquery()
+            )
+            query = query.outerjoin(metrics_subq, DbTool.id == metrics_subq.c.tool_id)
+            order_col = func.coalesce(metrics_subq.c.exec_count, 0)
+        else:  # Default to created_at
+            order_col = DbTool.created_at
+
+        # Apply sort order
+        if sort_order == "asc":
+            query = query.order_by(order_col.asc(), DbTool.id.asc())
+        else:
+            query = query.order_by(order_col.desc(), DbTool.id.desc())
 
         # Apply active/inactive filter
         if not include_inactive:
@@ -1886,17 +1927,20 @@ class ToolService:
         result = []
         for s in tools_db:
             try:
-                result.append(
-                    self.convert_tool_to_read(
-                        s,
-                        include_metrics=False,
-                        include_auth=False,
-                        requesting_user_email=requesting_user_email,
-                        requesting_user_is_admin=requesting_user_is_admin,
-                        requesting_user_team_roles=requesting_user_team_roles,
-                    )
+                tool_read = self.convert_tool_to_read(
+                    s,
+                    include_metrics=False,
+                    include_auth=False,
+                    requesting_user_email=requesting_user_email,
+                    requesting_user_is_admin=requesting_user_is_admin,
+                    requesting_user_team_roles=requesting_user_team_roles,
                 )
-            except (ValidationError, ValueError, KeyError, TypeError, binascii.Error) as e:
+                # Conditionally exclude schemas if include_schema is False
+                if not include_schema:
+                    # Replace schemas with empty dicts to reduce payload size
+                    tool_read = tool_read.model_copy(update={"input_schema": {}, "output_schema": {}})
+                result.append(tool_read)
+            except (ValidationError, ValueError, KeyError, TypeError, binascii.Error, AttributeError) as e:
                 logger.exception(f"Failed to convert tool {getattr(s, 'id', 'unknown')} ({getattr(s, 'name', 'unknown')}): {e}")
                 # Continue with remaining tools instead of failing completely
 
@@ -1911,9 +1955,9 @@ class ToolService:
 
         # Cursor-based format
 
-        # Cache first page results - only for non-user-specific/non-scoped queries
+        # Cache first page results - only for non-user-specific/non-scoped queries with default params
         # Must match the same conditions as cache lookup to prevent cache poisoning
-        if filters_hash is not None and cursor is None and user_email is None and token_teams is None and page is None and converter_is_default:
+        if use_cache and filters_hash is not None:
             try:
                 cache_data = {"tools": [s.model_dump(mode="json") for s in result], "next_cursor": next_cursor}
                 await cache.set("tools", cache_data, filters_hash)
@@ -2046,6 +2090,62 @@ class ToolService:
                 # Continue with remaining tools instead of failing completely
 
         return result
+
+    def get_tool_categories(
+        self,
+        db: Session,
+        actor_scope: str = "public_user",
+    ) -> Dict[str, Any]:
+        """
+        Get aggregated tool categories with counts and tag frequencies.
+
+        Args:
+            db: Database session
+            actor_scope: Access scope - "internal_admin", "team_user", or "public_user"
+
+        Returns:
+            Dict containing categories, tags, and optional server aggregation
+        """
+        # Build base query for active tools
+        query = select(DbTool).where(DbTool.enabled)
+
+        # Apply visibility filtering based on actor scope
+        if actor_scope == "internal_admin":
+            # Admin sees everything
+            pass
+        elif actor_scope == "team_user":
+            # Team users see public + team tools (simplified - no specific team filtering here)
+            query = query.where(DbTool.visibility.in_(["public", "team"]))
+        else:  # public_user
+            # Public users only see public tools
+            query = query.where(DbTool.visibility == "public")
+
+        # Execute query to get all matching tools
+        result = db.execute(query)
+        tools = result.scalars().all()
+
+        # Aggregate tags and count frequencies
+        tag_counts: Dict[str, int] = {}
+        for tool in tools:
+            if tool.tags:
+                for tag in tool.tags:
+                    if isinstance(tag, str):
+                        tag_counts[tag] = tag_counts.get(tag, 0) + 1
+                    elif isinstance(tag, dict) and "name" in tag:
+                        # Support both List[str] and List[Dict] tag formats
+                        tag_name = tag["name"]
+                        tag_counts[tag_name] = tag_counts.get(tag_name, 0) + 1
+
+        # Build categories from tags (treating tags as categories)
+        categories = [
+            {"name": tag, "description": f"Tools tagged with {tag}", "tool_count": count}
+            for tag, count in sorted(tag_counts.items(), key=lambda x: (-x[1], x[0]))  # Sort by count desc, then name
+        ]
+
+        # Build tag frequency list
+        tags = [{"name": tag, "count": count} for tag, count in sorted(tag_counts.items(), key=lambda x: (-x[1], x[0]))]
+
+        return {"categories": categories, "tags": tags, "total_tools": len(tools), "total_categories": len(categories)}
 
     async def list_tools_for_user(
         self,
