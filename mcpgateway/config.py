@@ -654,6 +654,15 @@ class Settings(BaseSettings):
     embedding_provider: str = Field(default="openai", description="Embedding provider")
     embedding_model: str = Field(default="text-embedding-3-small", description="Embedding model name")
     embedding_api_key: SecretStr = Field(default="", description="API key for embedding provider")
+    embedding_dim: int = Field(
+        default=1536,
+        gt=0,
+        description=(
+            "Expected embedding vector dimension. Must match the model output exactly. "
+            "text-embedding-3-small=1536, text-embedding-3-large=3072. "
+            "The service validates this at initialization and raises a descriptive error on mismatch."
+        ),
+    )
 
     @field_validator("allowed_roots", mode="before")
     @classmethod

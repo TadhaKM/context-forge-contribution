@@ -3223,7 +3223,7 @@ class ToolEmbedding(Base):
 
     if HAS_PGVECTOR:
         embedding: Mapped[list[float]] = mapped_column(
-            Vector(1536),
+            Vector(settings.embedding_dim),
             nullable=False,
         )
     else:

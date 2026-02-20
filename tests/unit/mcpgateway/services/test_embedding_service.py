@@ -7,6 +7,7 @@ Tests for EmbeddingService and related embedding utilities.
 """
 
 # Standard
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # Third-Party
@@ -38,13 +39,14 @@ class TestEmbeddingServiceBasic:
         # Set up the mock chain: Factory -> Provider -> EmbeddingModel
         mock_provider = MagicMock()
         mock_embedding_model = AsyncMock()
-        
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        
+
         service = EmbeddingService()
         await service.initialize()
-        
+
         assert service._initialized is True
         assert service._provider == mock_provider
         assert service._embedding_model == mock_embedding_model
@@ -59,17 +61,17 @@ class TestEmbeddingServiceBasic:
         mock_embedding_model = AsyncMock()
         expected_embedding = [0.1, 0.2, 0.3] * 512  # 1536 dimensions
         
+        mock_embedding_model.aembed_query = AsyncMock(return_value=expected_embedding)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_query.return_value = expected_embedding
-        
+
         service = EmbeddingService()
-        
+
         result = await service.embed_query("weather tools")
-        
+
         assert result == expected_embedding
         assert service._initialized is True  # Should auto-initialize
-        mock_embedding_model.aembed_query.assert_called_once_with("weather tools")
+        mock_embedding_model.aembed_query.assert_called_with("weather tools")
 
     @pytest.mark.asyncio
     async def test_embed_query_not_initialized_auto_initializes(self):
@@ -182,18 +184,18 @@ class TestEmbedTool:
         mock_embedding_model = AsyncMock()
         expected_embedding = [0.1] * 1536
         
+        mock_embedding_model.aembed_query = AsyncMock(return_value=expected_embedding)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_query.return_value = expected_embedding
-        
+
         service = EmbeddingService()
-        
+
         result = await service.embed_tool(sample_tool_data)
-        
+
         assert result == expected_embedding
         # Verify the prepared text was passed to aembed_query
         expected_text = "weather_api | Get weather information | parameters: city: City name | tags: weather, api | type: REST"
-        mock_embedding_model.aembed_query.assert_called_once_with(expected_text)
+        mock_embedding_model.aembed_query.assert_called_with(expected_text)
 
     @pytest.mark.asyncio
     async def test_embed_tool_missing_name(self):
@@ -225,16 +227,16 @@ class TestEmbedText:
         mock_embedding_model = AsyncMock()
         expected_embedding = [0.5] * 1536
         
+        mock_embedding_model.aembed_query = AsyncMock(return_value=expected_embedding)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_query.return_value = expected_embedding
-        
+
         service = EmbeddingService()
-        
+
         result = await service.embed_text("Some text to embed")
-        
+
         assert result == expected_embedding
-        mock_embedding_model.aembed_query.assert_called_once_with("Some text to embed")
+        mock_embedding_model.aembed_query.assert_called_with("Some text to embed")
 
     @pytest.mark.asyncio
     async def test_embed_text_empty_raises_error(self):
@@ -289,9 +291,9 @@ class TestEmbedToolFromDb:
         mock_embedding_model = AsyncMock()
         expected_embedding = [0.2] * 1536
 
+        mock_embedding_model.aembed_query = AsyncMock(return_value=expected_embedding)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_query.return_value = expected_embedding
 
         class DummyTool:
             def __init__(self):
@@ -317,7 +319,7 @@ class TestEmbedToolFromDb:
             "db_tool | Tool from DB | parameters: param: Param description | "
             "tags: one, two | type: MCP"
         )
-        mock_embedding_model.aembed_query.assert_called_once_with(expected_text)
+        mock_embedding_model.aembed_query.assert_called_with(expected_text)
 
 
 class TestBatchEmbedTools:
@@ -331,9 +333,10 @@ class TestBatchEmbedTools:
         mock_embedding_model = AsyncMock()
         expected_embeddings = [[0.1] * 1536, [0.2] * 1536]
 
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_embedding_model.aembed_documents = AsyncMock(return_value=expected_embeddings)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_documents.return_value = expected_embeddings
 
         service = EmbeddingService()
 
@@ -381,9 +384,10 @@ class TestBatchEmbedTexts:
         mock_embedding_model = AsyncMock()
         expected_embeddings = [[0.3] * 1536, [0.4] * 1536]
 
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_embedding_model.aembed_documents = AsyncMock(return_value=expected_embeddings)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_documents.return_value = expected_embeddings
 
         service = EmbeddingService()
         texts = ["first text", "second text"]
@@ -428,9 +432,12 @@ class TestErrorHandling:
         mock_provider = MagicMock()
         mock_embedding_model = AsyncMock()
 
+        # First call (probe) returns valid 1536-dim vector; second call (actual) raises
+        mock_embedding_model.aembed_query = AsyncMock(
+            side_effect=[[0.1] * 1536, Exception("provider failure")]
+        )
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_query.side_effect = Exception("provider failure")
 
         service = EmbeddingService()
 
@@ -444,9 +451,10 @@ class TestErrorHandling:
         mock_provider = MagicMock()
         mock_embedding_model = AsyncMock()
 
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_embedding_model.aembed_documents = AsyncMock(side_effect=Exception("batch failure"))
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_documents.side_effect = Exception("batch failure")
 
         service = EmbeddingService()
 
@@ -460,9 +468,10 @@ class TestErrorHandling:
         mock_provider = MagicMock()
         mock_embedding_model = AsyncMock()
 
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_embedding_model.aembed_documents = AsyncMock(side_effect=Exception("batch text failure"))
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_documents.side_effect = Exception("batch text failure")
 
         service = EmbeddingService()
 
@@ -695,10 +704,10 @@ class TestEmbedAndStoreTool:
         mock_embedding_model = AsyncMock()
         expected_embedding = [0.5] * 1536
         
+        mock_embedding_model.aembed_query = AsyncMock(return_value=expected_embedding)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_query.return_value = expected_embedding
-        
+
         # Mock query to return None (new embedding)
         mock_db_session.query.return_value.filter.return_value.first.return_value = None
         
@@ -715,12 +724,11 @@ class TestEmbedAndStoreTool:
         
         tool = DummyTool()
         service = EmbeddingService()
-        service.embedding_config.config.model = "text-embedding-3-small"
-        
+
         result = await service.embed_and_store_tool(mock_db_session, tool)
         
         # Verify embedding was generated and stored
-        mock_embedding_model.aembed_query.assert_called_once()
+        mock_embedding_model.aembed_query.assert_called()
         mock_db_session.add.assert_called_once()
         mock_db_session.commit.assert_called_once()
 
@@ -737,10 +745,11 @@ class TestEmbedAndStoreToolsBatch:
         mock_embedding_model = AsyncMock()
         expected_embeddings = [[0.1] * 1536, [0.2] * 1536]
         
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_embedding_model.aembed_documents = AsyncMock(return_value=expected_embeddings)
         mock_factory.create.return_value = mock_provider
         mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_embedding_model.aembed_documents.return_value = expected_embeddings
-        
+
         # Mock query to return empty (no existing embeddings)
         mock_db_session.query.return_value.filter.return_value.all.return_value = []
         
@@ -761,8 +770,7 @@ class TestEmbedAndStoreToolsBatch:
         ]
         
         service = EmbeddingService()
-        service.embedding_config.config.model = "text-embedding-3-small"
-        
+
         result = await service.embed_and_store_tools_batch(mock_db_session, tools)
         
         # Verify batch embedding was called
@@ -958,3 +966,290 @@ class TestReindexAllTools:
         assert result["failed"] == 1
         # All 4 tools were attempted despite the first one failing
         assert mock_svc.embed_and_store_tool.call_count == 4
+
+
+# ---------------------------------------------------------------------------
+# Tests for race-condition fix (asyncio.Lock) and API key exposure fix
+# ---------------------------------------------------------------------------
+
+
+class TestInitializeLock:
+    """Verify that concurrent calls to initialize() are safe."""
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_concurrent_initialize_calls_provider_once(self, mock_settings, mock_factory):
+        """Under concurrent load, the provider is created exactly once."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = "text-embedding-3-small"
+        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_dim = 1536
+
+        mock_embedding_model = MagicMock()
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_provider = MagicMock()
+        mock_provider.get_embedding_model.return_value = mock_embedding_model
+        mock_factory.create.return_value = mock_provider
+
+        service = EmbeddingService()
+
+        # Fire 10 concurrent initialize() calls
+        await asyncio.gather(*[service.initialize() for _ in range(10)])
+
+        # Provider must have been created exactly once
+        mock_factory.create.assert_called_once()
+        mock_provider.get_embedding_model.assert_called_once()
+        assert service._initialized is True
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_second_initialize_call_is_noop(self, mock_settings, mock_factory):
+        """Calling initialize() after the first time is a no-op."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = "text-embedding-3-small"
+        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_dim = 1536
+
+        mock_embedding_model = MagicMock()
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_provider = MagicMock()
+        mock_provider.get_embedding_model.return_value = mock_embedding_model
+        mock_factory.create.return_value = mock_provider
+
+        service = EmbeddingService()
+        await service.initialize()
+        await service.initialize()  # second call
+
+        mock_factory.create.assert_called_once()
+
+    def test_lock_exists_on_new_instance(self):
+        """EmbeddingService has a Lock from the moment it is created."""
+        service = EmbeddingService()
+        assert isinstance(service._lock, asyncio.Lock)
+
+
+class TestApiKeyExposure:
+    """Verify that the API key is not extracted from SecretStr until initialize()."""
+
+    @patch("mcpgateway.services.embedding_service.settings")
+    def test_api_key_not_extracted_during_init(self, mock_settings):
+        """get_secret_value() is NOT called in __init__."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = "text-embedding-3-small"
+        mock_settings.embedding_api_key = MagicMock()
+
+        EmbeddingService()
+
+        mock_settings.embedding_api_key.get_secret_value.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_api_key_extracted_exactly_once_in_initialize(self, mock_settings, mock_factory):
+        """get_secret_value() is called exactly once, inside initialize()."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = "text-embedding-3-small"
+        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_dim = 1536
+
+        mock_embedding_model = MagicMock()
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_provider = MagicMock()
+        mock_provider.get_embedding_model.return_value = mock_embedding_model
+        mock_factory.create.return_value = mock_provider
+
+        service = EmbeddingService()
+        mock_settings.embedding_api_key.get_secret_value.assert_not_called()
+
+        await service.initialize()
+
+        mock_settings.embedding_api_key.get_secret_value.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_api_key_not_extracted_again_on_repeat_initialize(self, mock_settings, mock_factory):
+        """Repeat calls to initialize() do not call get_secret_value() again."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = "text-embedding-3-small"
+        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_dim = 1536
+
+        mock_embedding_model = MagicMock()
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_provider = MagicMock()
+        mock_provider.get_embedding_model.return_value = mock_embedding_model
+        mock_factory.create.return_value = mock_provider
+
+        service = EmbeddingService()
+        await service.initialize()
+        await service.initialize()  # second call — must not re-extract
+
+        mock_settings.embedding_api_key.get_secret_value.assert_called_once()
+
+    @patch("mcpgateway.services.embedding_service.settings")
+    def test_model_name_accessible_before_initialize(self, mock_settings):
+        """_model_name and _provider_name are set in __init__ without touching SecretStr."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = "text-embedding-3-small"
+        mock_settings.embedding_api_key = MagicMock()
+
+        service = EmbeddingService()
+
+        assert service._provider_name == "openai"
+        assert service._model_name == "text-embedding-3-small"
+        assert service._initialized is False
+        mock_settings.embedding_api_key.get_secret_value.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Tests for embedding dimension detection and mismatch validation
+# ---------------------------------------------------------------------------
+
+
+class TestEmbeddingDimension:
+    """Verify probe-based dimension detection and hard mismatch rejection."""
+
+    def _make_service_and_factory(self, mock_settings, mock_factory, model_name, probe_dim, configured_dim):
+        """Helper: wire up mocks and return a fresh EmbeddingService."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = model_name
+        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_dim = configured_dim
+
+        mock_model = MagicMock()
+        mock_model.aembed_query = AsyncMock(return_value=[0.1] * probe_dim)
+        mock_provider = MagicMock()
+        mock_provider.get_embedding_model.return_value = mock_model
+        mock_factory.create.return_value = mock_provider
+
+        return EmbeddingService(), mock_model
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_small_model_detects_1536_dims(self, mock_settings, mock_factory):
+        """text-embedding-3-small produces 1536 dims — detected and stored correctly."""
+        service, _ = self._make_service_and_factory(
+            mock_settings, mock_factory,
+            model_name="text-embedding-3-small",
+            probe_dim=1536,
+            configured_dim=1536,
+        )
+        await service.initialize()
+
+        assert service._embedding_dim == 1536
+        assert service._initialized is True
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_large_model_detects_3072_dims(self, mock_settings, mock_factory):
+        """text-embedding-3-large produces 3072 dims — detected and stored correctly."""
+        service, _ = self._make_service_and_factory(
+            mock_settings, mock_factory,
+            model_name="text-embedding-3-large",
+            probe_dim=3072,
+            configured_dim=3072,
+        )
+        await service.initialize()
+
+        assert service._embedding_dim == 3072
+        assert service._initialized is True
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_mismatch_raises_descriptive_error(self, mock_settings, mock_factory):
+        """Model returns 3072 dims but config says 1536 — raises ValueError, no partial state."""
+        service, _ = self._make_service_and_factory(
+            mock_settings, mock_factory,
+            model_name="text-embedding-3-large",
+            probe_dim=3072,       # what the model actually returns
+            configured_dim=1536,  # wrong config
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            await service.initialize()
+
+        error_msg = str(exc_info.value)
+        assert "3072" in error_msg
+        assert "1536" in error_msg
+        assert "EMBEDDING_DIM" in error_msg
+        # Service must NOT be marked initialized after a mismatch
+        assert service._initialized is False
+        assert service._embedding_dim == 0
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_mismatch_reversed_raises_error(self, mock_settings, mock_factory):
+        """Model returns 1536 dims but config says 3072 — also raises ValueError."""
+        service, _ = self._make_service_and_factory(
+            mock_settings, mock_factory,
+            model_name="text-embedding-3-small",
+            probe_dim=1536,
+            configured_dim=3072,
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            await service.initialize()
+
+        assert "1536" in str(exc_info.value)
+        assert "3072" in str(exc_info.value)
+        assert service._initialized is False
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_store_rejects_wrong_dimension_vector(self, mock_settings, mock_factory):
+        """store_tool_embedding raises if the vector dim doesn't match _embedding_dim."""
+        service, _ = self._make_service_and_factory(
+            mock_settings, mock_factory,
+            model_name="text-embedding-3-small",
+            probe_dim=1536,
+            configured_dim=1536,
+        )
+        await service.initialize()
+
+        mock_db = MagicMock(spec=Session)
+
+        # Try to store a 3072-dim vector into a service initialized for 1536
+        wrong_dim_embedding = [0.1] * 3072
+
+        with pytest.raises(ValueError) as exc_info:
+            service.store_tool_embedding(mock_db, "tool-1", wrong_dim_embedding, "text-embedding-3-large")
+
+        error_msg = str(exc_info.value)
+        assert "3072" in error_msg
+        assert "1536" in error_msg
+        # No DB operations should have happened
+        mock_db.query.assert_not_called()
+        mock_db.add.assert_not_called()
+        mock_db.commit.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_store_accepts_correct_dimension_vector(self, mock_settings, mock_factory):
+        """store_tool_embedding succeeds when dimension matches _embedding_dim."""
+        service, _ = self._make_service_and_factory(
+            mock_settings, mock_factory,
+            model_name="text-embedding-3-small",
+            probe_dim=1536,
+            configured_dim=1536,
+        )
+        await service.initialize()
+
+        mock_db = MagicMock(spec=Session)
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+
+        correct_embedding = [0.1] * 1536
+
+        # Should not raise
+        service.store_tool_embedding(mock_db, "tool-1", correct_embedding, "text-embedding-3-small")
+
+        mock_db.add.assert_called_once()
+        mock_db.commit.assert_called_once()
