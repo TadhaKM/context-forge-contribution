@@ -671,6 +671,7 @@ async def call_tool(name: str, arguments: dict) -> Union[
 
     if meta_service.is_meta_server(current_server_type) and meta_service.is_meta_tool(name):
         # Dispatch to meta-tool stub handler
+        # Standard
         import json  # pylint: disable=import-outside-toplevel
 
         result_data = await meta_service.handle_meta_tool_call(name, arguments)
@@ -1969,6 +1970,7 @@ class SessionManagerWrapper:
             # Set meta-server context variables by looking up server_type from DB
             try:
                 async with get_db() as db:
+                    # First-Party
                     from mcpgateway.db import Server as DbServer  # pylint: disable=import-outside-toplevel
 
                     server_obj = db.get(DbServer, server_id)

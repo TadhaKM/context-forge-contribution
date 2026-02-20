@@ -15,10 +15,12 @@ import uuid
 # Third-Party
 import jsonschema
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import joinedload, Session
 
 # First-Party
-from mcpgateway.db import Tool as DbTool, ToolMetric, Server as DbServer
+from mcpgateway.db import Server as DbServer
+from mcpgateway.db import Tool as DbTool
+from mcpgateway.db import ToolMetric
 from mcpgateway.meta_server.schemas import (
     DescribeToolResponse,
     ExecuteToolResponse,
@@ -258,6 +260,7 @@ class MetaToolService:
             if len(token_teams) == 0:
                 query = query.where(DbTool.visibility == "public")
             else:
+                # Third-Party
                 from sqlalchemy import or_
 
                 query = query.where(or_(DbTool.visibility == "public", DbTool.team_id.in_(token_teams)))

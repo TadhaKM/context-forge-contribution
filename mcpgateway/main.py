@@ -63,7 +63,7 @@ from starlette.responses import Response as starletteResponse
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 # First-Party
-from mcpgateway import __version__
+from mcpgateway import __version__, schemas
 from mcpgateway.admin import admin_router, set_logging_service
 from mcpgateway.auth import _check_token_revoked_sync, _lookup_api_token_sync, get_current_user, get_user_team_roles, normalize_token_teams
 from mcpgateway.bootstrap_db import main as bootstrap_db
@@ -86,10 +86,9 @@ from mcpgateway.middleware.token_scoping import token_scoping_middleware
 from mcpgateway.middleware.validation_middleware import ValidationMiddleware
 from mcpgateway.observability import init_telemetry
 from mcpgateway.plugins.framework import PluginError, PluginManager, PluginViolationError
+from mcpgateway.routers.meta_router import router as meta_router
 from mcpgateway.routers.server_well_known import router as server_well_known_router
 from mcpgateway.routers.well_known import router as well_known_router
-from mcpgateway.routers.meta_router import router as meta_router
-from mcpgateway import schemas
 from mcpgateway.schemas import (
     A2AAgentCreate,
     A2AAgentRead,
@@ -127,6 +126,7 @@ from mcpgateway.services.a2a_service import A2AAgentError, A2AAgentNameConflictE
 from mcpgateway.services.cancellation_service import cancellation_service
 from mcpgateway.services.completion_service import CompletionService
 from mcpgateway.services.email_auth_service import EmailAuthService
+from mcpgateway.services.embedding_service import index_tool_fire_and_forget
 from mcpgateway.services.export_service import ExportError, ExportService
 from mcpgateway.services.gateway_service import GatewayConnectionError, GatewayDuplicateConflictError, GatewayError, GatewayNameConflictError, GatewayNotFoundError
 from mcpgateway.services.import_service import ConflictStrategy, ImportConflictError
@@ -140,7 +140,6 @@ from mcpgateway.services.prompt_service import PromptError, PromptLockConflictEr
 from mcpgateway.services.resource_service import ResourceError, ResourceLockConflictError, ResourceNotFoundError, ResourceURIConflictError
 from mcpgateway.services.server_service import ServerError, ServerLockConflictError, ServerNameConflictError, ServerNotFoundError
 from mcpgateway.services.tag_service import TagService
-from mcpgateway.services.embedding_service import index_tool_fire_and_forget
 from mcpgateway.services.tool_service import ToolError, ToolLockConflictError, ToolNameConflictError, ToolNotFoundError
 from mcpgateway.transports.sse_transport import SSETransport
 from mcpgateway.transports.streamablehttp_transport import SessionManagerWrapper, streamable_http_auth
@@ -3641,6 +3640,7 @@ async def list_tools(
 
     return jsonpath_modifier(tools_dict_list, apijsonpath.jsonpath, apijsonpath.mapping)
 
+
 @tool_router.get("/categories")
 @require_permission("tools.read")
 async def get_tool_categories(
@@ -3648,7 +3648,6 @@ async def get_tool_categories(
     db: Session = Depends(get_db),
     user=Depends(get_current_user_with_permissions),
 ):
-
     """
     Returns tool category counts, tag frequencies,
     and optional server aggregation.
@@ -3667,7 +3666,7 @@ async def get_tool_categories(
         db=db,
         actor_scope=actor_scope,
     )
-    
+
     return {"categories": categories, "tags": tags}
 
 

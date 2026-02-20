@@ -9336,11 +9336,11 @@ async def admin_add_tool(
             import_batch_id=metadata["import_batch_id"],
             federation_source=metadata["federation_source"],
         )
-        
+
         # Trigger auto-indexing if enabled
         if settings.embedding_auto_index_enabled:
             asyncio.create_task(index_tool_fire_and_forget(result.id))
-        
+
         return ORJSONResponse(
             content={"message": "Tool registered successfully!", "success": True},
             status_code=200,
@@ -9480,11 +9480,11 @@ async def admin_edit_tool(
             modified_user_agent=mod_metadata["modified_user_agent"],
             user_email=user_email,
         )
-        
+
         # Trigger auto-indexing if enabled
         if settings.embedding_auto_index_enabled:
             asyncio.create_task(index_tool_fire_and_forget(result.id))
-        
+
         return ORJSONResponse(content={"message": "Edit tool successfully", "success": True}, status_code=200)
     except PermissionError as e:
         LOGGER.info(f"Permission denied for user {get_user_email(user)}: {e}")
@@ -11914,11 +11914,11 @@ async def admin_import_tools(
                     import_batch_id=import_batch_id,
                     federation_source=base_metadata["federation_source"],
                 )
-                
+
                 # Trigger auto-indexing if enabled
                 if settings.embedding_auto_index_enabled:
                     asyncio.create_task(index_tool_fire_and_forget(result.id))
-                
+
                 created.append({"index": i, "name": name})
             except IntegrityError as ex:
                 # The formatter can itself throw; guard it.
