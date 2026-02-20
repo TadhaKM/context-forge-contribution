@@ -6,11 +6,12 @@ Create Date: 2026-02-12 12:00:00.000000
 
 """
 
+# Standard
 from typing import Sequence, Union
 
+# Third-Party
 from alembic import op
 import sqlalchemy as sa
-
 
 # revision identifiers, used by Alembic.
 revision: str = "c3d4e5f6a7b8"

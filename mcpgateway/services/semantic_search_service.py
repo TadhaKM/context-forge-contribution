@@ -17,9 +17,9 @@ Team C is responsible for:
 """
 
 # Standard
-import time
 import json
-from typing import List, Optional, Dict, Tuple
+import time
+from typing import Dict, List, Optional, Tuple
 
 # First-Party
 from mcpgateway.schemas import ToolSearchResult
@@ -28,22 +28,27 @@ from mcpgateway.utils.redis_client import get_redis_client
 # Import Team A's embedding service
 # Team A will implement embed_query() in this file
 try:
+    # First-Party
     from mcpgateway.services.embedding_service import EmbeddingService
 except ImportError:
     # Fallback stub if Team A hasn't created the file yet
     class EmbeddingService:
         """Temporary stub until Team A implements embedding_service.py"""
+
         async def embed_query(self, query: str) -> List[float]:
             return [0.0] * 768
+
 
 # Import Team B's vector search service
 # Team B will implement search_similar_tools() in this file
 try:
+    # First-Party
     from mcpgateway.services.vector_search_service import VectorSearchService
 except ImportError:
     # Fallback stub if Team B hasn't created the file yet
     class VectorSearchService:
         """Temporary stub until Team B implements vector_search_service.py"""
+
         async def search_similar_tools(
             self,
             embedding: List[float],
@@ -74,25 +79,25 @@ class SemanticSearchService:
 
     def _normalize_query(self, query: str) -> str:
         return query.strip().lower()
-    
+
     def _make_cache_key(self, query: str, limit: int, threshold: Optional[float]) -> str:
         return f"semantic:{query}:{limit}:{threshold}"
-    
+
     # Memory cache
 
     def _get_memory_cache(self, key: str) -> Optional[List[ToolSearchResult]]:
         entry = self._memory_cache.get(key)
         if not entry:
             return None
-        
+
         expires_at, results = entry
-        
+
         if time.time() > expires_at:
             del self._memory_cache[key]
             return None
-        
+
         return results
-    
+
     def _set_memory_cache(self, key: str, results: List[ToolSearchResult]) -> None:
         self._memory_cache[key] = (
             time.time() + self.CACHE_TTL_SECONDS,
@@ -105,20 +110,20 @@ class SemanticSearchService:
         client = await get_redis_client()
         if not client:
             return None
-        
+
         raw = await client.get(key)
         if not raw:
             return None
-        
+
         # deserialize
         data = json.loads(raw)
         return [ToolSearchResult(**item) for item in data]
-    
+
     async def _set_redis_cache(self, key: str, results: List[ToolSearchResult]) -> None:
         client = await get_redis_client()
         if not client:
             return
-        
+
         payload = json.dumps([r.model_dump() for r in results])
 
         await client.set(
@@ -167,19 +172,20 @@ class SemanticSearchService:
         cached = await self._get_redis_cache(cache_key)
         if cached is not None:
             return cached
-        
+
         # 2. Try memory fallback
 
         cached = self._get_memory_cache(cache_key)
         if cached is not None:
             return cached
-        
+
         # 3. Compute normally
 
         # Generate embedding for query
         embedding = await self.embedding_service.embed_query(normalized_query)
 
         # Acquire a database session for vector search
+        # First-Party
         from mcpgateway.db import get_db
 
         db_gen = get_db()

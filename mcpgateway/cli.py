@@ -344,8 +344,10 @@ def main() -> None:  # noqa: D401 - imperative mood is fine here
             return
 
         if cmd == "--reindex-embeddings":
+            # Standard
             import asyncio  # pylint: disable=import-outside-toplevel
 
+            # First-Party
             from mcpgateway.db import SessionLocal  # pylint: disable=import-outside-toplevel
             from mcpgateway.services.embedding_service import reindex_all_tools  # pylint: disable=import-outside-toplevel
 

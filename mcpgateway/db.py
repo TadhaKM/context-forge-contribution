@@ -43,21 +43,23 @@ from sqlalchemy.orm.attributes import get_history
 from sqlalchemy.pool import NullPool, QueuePool
 
 if TYPE_CHECKING:
-    from pgvector.sqlalchemy import Vector # type: ignore
+    # Third-Party
+    from pgvector.sqlalchemy import Vector  # type: ignore
 else:
     try:
+        # Third-Party
         from pgvector.sqlalchemy import Vector  # type: ignore
+
         HAS_PGVECTOR = True
     except ImportError:
         HAS_PGVECTOR = False
-        
+
         class Vector:  # type: ignore[no-redef]  ← Change from 'def' to 'class'
             """Dummy Vector class when pgvector not installed."""
+
             def __init__(self, *args, **kwargs):
-                raise ImportError(
-                    "pgvector is not installed. "
-                    "Install with: pip install mcp-contextforge-gateway[postgres-vector]"
-                )
+                raise ImportError("pgvector is not installed. " "Install with: pip install mcp-contextforge-gateway[postgres-vector]")
+
 
 # First-Party
 from mcpgateway.alembic.versions.bab4694b3e90_add_tool_embedding_table import HAS_PGVECTOR
@@ -3202,6 +3204,7 @@ class Tool(Base):
             "last_execution_time": result[5],
         }
 
+
 class ToolEmbedding(Base):
     __tablename__ = "tool_embeddings"
 
@@ -3217,7 +3220,7 @@ class ToolEmbedding(Base):
         nullable=False,
         index=True,
     )
-    
+
     if HAS_PGVECTOR:
         embedding: Mapped[list[float]] = mapped_column(
             Vector(1536),
@@ -3228,7 +3231,7 @@ class ToolEmbedding(Base):
             JSON,
             nullable=False,
         )
-    
+
     model_name: Mapped[str] = mapped_column(
         String(255),
         nullable=False,
@@ -3274,11 +3277,7 @@ class ToolEmbedding(Base):
         )
 
     def __repr__(self) -> str:
-        return (
-            f"<ToolEmbedding(id={self.id}, "
-            f"tool_id={self.tool_id}, "
-            f"model_name={self.model_name})>"
-        )
+        return f"<ToolEmbedding(id={self.id}, " f"tool_id={self.tool_id}, " f"model_name={self.model_name})>"
 
     def similar_to(
         self,
@@ -3311,6 +3310,7 @@ class ToolEmbedding(Base):
             return [(te, max(0.0, min(1.0, float(sim)))) for te, sim in rows]
         else:
             # SQLite: compute cosine similarity in Python
+            # First-Party
             from mcpgateway.services.vector_search_service import _cosine_similarity_numpy
 
             all_embeddings = db.query(ToolEmbedding).filter(ToolEmbedding.id != self.id).all()
