@@ -10,6 +10,7 @@ This plugin implements a two-phase routing algorithm:
 2. Semantic Ranking: Apply embedding-based similarity on filtered subset
 """
 
+import logging
 from typing import Optional
 from pydantic import BaseModel, Field
 
@@ -21,6 +22,8 @@ from mcpgateway.plugins.framework import (
     ToolPreInvokeResult,
 )
 from plugins.crt_router.semantic_router import CRTRouter
+
+logger = logging.getLogger(__name__)
 
 
 class CRTRouterConfig(BaseModel):
@@ -54,12 +57,16 @@ class CRTRouterPlugin(Plugin):
         self._router: Optional[CRTRouter] = None
 
     async def initialize(self) -> None:
-        """Initialize CRT router with calibration data."""
-        self._router = CRTRouter(
-            calibration_path=self._cfg.calibration_path,
-            cache_enabled=self._cfg.cache_enabled
-        )
-        await self._router.load_calibration()
+        """Initialize CRT router with calibration data from JSON file."""
+        try:
+            self._router = CRTRouter.from_json(self._cfg.calibration_path)
+        except FileNotFoundError:
+            # Calibration file not found - instantiate with empty tool set as fallback
+            self._router = CRTRouter.from_tool_embeddings({})
+            logger.warning(
+                "Calibration file not found at %s - CRT router initialized with empty tool set",
+                self._cfg.calibration_path
+            )
 
     async def tool_pre_invoke(
         self,
