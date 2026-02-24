@@ -18,9 +18,11 @@ from mcpgateway.plugins.framework import (
     Plugin,
     PluginConfig,
     PluginContext,
+    PluginViolation,
     ToolPreInvokePayload,
     ToolPreInvokeResult,
 )
+from mcpgateway.services.embedding_service import EmbeddingService
 from plugins.crt_router.semantic_router import CRTRouter
 
 logger = logging.getLogger(__name__)
@@ -55,6 +57,7 @@ class CRTRouterPlugin(Plugin):
         super().__init__(config)
         self._cfg = CRTRouterConfig(**(config.config or {}))
         self._router: Optional[CRTRouter] = None
+        self._embedding_service: Optional[EmbeddingService] = None
 
     async def initialize(self) -> None:
         """Initialize CRT router with calibration data from JSON file."""
@@ -67,6 +70,10 @@ class CRTRouterPlugin(Plugin):
                 "Calibration file not found at %s - CRT router initialized with empty tool set",
                 self._cfg.calibration_path
             )
+        
+        # Initialize embedding service
+        self._embedding_service = EmbeddingService()
+        await self._embedding_service.initialize()
 
     async def tool_pre_invoke(
         self,
@@ -76,16 +83,101 @@ class CRTRouterPlugin(Plugin):
         """Filter and rank tools using CRT pre-filtering + semantic similarity.
         
         This hook intercepts tool invocations to apply intelligent routing:
-        1. CRT Phase: Filter tools based on capability matching via modular arithmetic
-        2. Semantic Phase: Rank filtered tools by embedding similarity to query
-        3. Return top-k tools above calibrated threshold
+        1. Extract query from payload.args['query']
+        2. Generate query embedding using EmbeddingService
+        3. CRT Phase: Filter tools based on capability matching via modular arithmetic
+        4. Semantic Phase: Rank filtered tools by embedding similarity to query
+        5. Validate that the invoked tool (payload.name) is in the top-k ranked tools
+        6. Block invocation if tool is not relevant (not in top-k or below threshold)
         
-        Currently a placeholder returning continue_processing=True (pass-through).
-        Full CRT routing logic will be implemented in Issue 2.
+        Args:
+            payload: Tool invocation payload containing tool name and arguments
+            context: Plugin execution context
+            
+        Returns:
+            ToolPreInvokeResult with continue_processing=True if tool is relevant,
+            or continue_processing=False with violation if tool should be blocked
         """
-        # TODO (Issue 2): Implement CRT-based tool filtering
-        # 1. Extract query from payload
-        # 2. Call self._router.route(query, available_tools, k, threshold)
-        # 3. Update payload with filtered/ranked tools
-        # 4. Return result with modified_tools or continue_processing decision
-        return ToolPreInvokeResult(continue_processing=True)
+        # Early return if router or embedding service not initialized
+        if not self._router or not self._embedding_service:
+            logger.warning("CRT router or embedding service not initialized - allowing invocation")
+            return ToolPreInvokeResult(continue_processing=True)
+        
+        # Extract query from payload.args
+        if not payload.args:
+            logger.debug("No args in payload - allowing invocation")
+            return ToolPreInvokeResult(continue_processing=True)
+            
+        query = payload.args.get("query")
+        if not query or not isinstance(query, str):
+            # No query provided - allow invocation (not a routing decision)
+            logger.debug("No 'query' key in payload.args - allowing invocation")
+            return ToolPreInvokeResult(continue_processing=True)
+        
+        try:
+            # Generate query embedding
+            query_embedding = await self._embedding_service.embed_query(query)
+            
+            # Rank tools using CRT router
+            ranked_tools = self._router.rank_tools(
+                prompt_embedding=query_embedding,
+                available_tools=None,  # Consider all calibrated tools
+                k=self._cfg.default_k,
+                threshold=self._cfg.default_threshold
+            )
+            
+            # Check if invoked tool is in the ranked results
+            tool_names = [result.tool_name for result in ranked_tools]
+            
+            if payload.name in tool_names:
+                # Tool is relevant - find its rank and score
+                tool_result = next((r for r in ranked_tools if r.tool_name == payload.name), None)
+                logger.info(
+                    "CRT router allowed tool '%s' - rank %d/%d, relevance %.3f",
+                    payload.name,
+                    tool_result.rank if tool_result else 0,
+                    len(ranked_tools),
+                    tool_result.relevance_score if tool_result else 0.0
+                )
+                return ToolPreInvokeResult(
+                    continue_processing=True,
+                    metadata={
+                        "crt_router_rank": tool_result.rank if tool_result else 0,
+                        "crt_router_relevance": tool_result.relevance_score if tool_result else 0.0,
+                        "crt_router_total_tools": len(ranked_tools)
+                    }
+                )
+            else:
+                # Tool not in top-k or below threshold - block invocation
+                logger.warning(
+                    "CRT router blocked tool '%s' - not in top-%d relevant tools (threshold %.3f)",
+                    payload.name,
+                    self._cfg.default_k,
+                    self._cfg.default_threshold
+                )
+                return ToolPreInvokeResult(
+                    continue_processing=False,
+                    violation=PluginViolation(
+                        reason="Tool not relevant for query",
+                        description=f"Tool '{payload.name}' is not in the top-{self._cfg.default_k} "
+                                  f"relevant tools for the query. CRT router suggests: "
+                                  f"{', '.join(tool_names[:3])}",
+                        code="CRT_ROUTER_TOOL_NOT_RELEVANT",
+                        details={
+                            "invoked_tool": payload.name,
+                            "suggested_tools": tool_names[:3],
+                            "top_k": self._cfg.default_k,
+                            "threshold": self._cfg.default_threshold
+                        }
+                    )
+                )
+                
+        except Exception as e:
+            # Log error but allow invocation to proceed (fail-safe behavior)
+            logger.error(
+                "CRT router error during tool evaluation for '%s': %s - allowing invocation",
+                payload.name,
+                str(e),
+                exc_info=True
+            )
+            return ToolPreInvokeResult(continue_processing=True)
