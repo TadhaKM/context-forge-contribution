@@ -71,9 +71,38 @@ class CRTRouterPlugin(Plugin):
                 self._cfg.calibration_path
             )
         
-        # Initialize embedding service
+        # Embedding service is initialized lazily on first use (see _ensure_embedding_service)
         self._embedding_service = EmbeddingService()
-        await self._embedding_service.initialize()
+    
+    async def _ensure_embedding_service(self) -> bool:
+        """Ensure embedding service is initialized. Returns True if ready, False otherwise.
+        
+        This lazy initialization allows the plugin to be registered without requiring
+        langchain-openai dependencies until the hook is actually invoked.
+        """
+        if not self._embedding_service:
+            return False
+            
+        # Check if already initialized
+        if hasattr(self._embedding_service, '_initialized') and self._embedding_service._initialized:
+            return True
+            
+        try:
+            await self._embedding_service.initialize()
+            return True
+        except ImportError as e:
+            logger.warning(
+                "CRT router embedding service unavailable: %s - plugin will passthrough",
+                str(e)
+            )
+            return False
+        except Exception as e:
+            logger.error(
+                "Failed to initialize embedding service: %s - plugin will passthrough",
+                str(e),
+                exc_info=True
+            )
+            return False
 
     async def tool_pre_invoke(
         self,
@@ -98,9 +127,14 @@ class CRTRouterPlugin(Plugin):
             ToolPreInvokeResult with continue_processing=True if tool is relevant,
             or continue_processing=False with violation if tool should be blocked
         """
-        # Early return if router or embedding service not initialized
-        if not self._router or not self._embedding_service:
-            logger.warning("CRT router or embedding service not initialized - allowing invocation")
+        # Early return if router not initialized
+        if not self._router:
+            logger.warning("CRT router not initialized - allowing invocation")
+            return ToolPreInvokeResult(continue_processing=True)
+        
+        # Ensure embedding service is ready (lazy initialization)
+        if not await self._ensure_embedding_service():
+            logger.debug("CRT router embedding service unavailable - allowing invocation")
             return ToolPreInvokeResult(continue_processing=True)
         
         # Extract query from payload.args
