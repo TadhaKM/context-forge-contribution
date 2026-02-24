@@ -1,0 +1,8 @@
+description: "CRT-based semantic tool router - filters and ranks tool lists by relevance to a user prompt using Chinese Remainder Theorem Bayesian scoring"
+author: "MCP Gateway Team"
+version: "1.0.0"
+available_hooks: []
+default_config:
+  calibration_path: "data/calibration/crt_calibration.json"
+  default_k: 10
+  default_threshold: 0.0

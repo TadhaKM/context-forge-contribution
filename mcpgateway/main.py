@@ -2944,21 +2944,34 @@ async def server_get_tools(
     server_id: str,
     include_inactive: bool = False,
     include_metrics: bool = False,
+    router: Optional[str] = Query(None, description="Router type for tool filtering. Use 'crt' for CRT-based semantic routing."),
+    prompt: Optional[str] = Query(None, description="Natural language prompt for CRT tool routing (required when router=crt)."),
+    k: Optional[int] = Query(None, ge=1, le=200, description="Maximum number of tools to return (CRT router)."),
+    threshold: Optional[float] = Query(None, ge=0.0, le=1.0, description="Minimum relevance score threshold (CRT router)."),
     db: Session = Depends(get_db),
     user=Depends(get_current_user_with_permissions),
 ) -> List[Dict[str, Any]]:
     """
-    List tools for the server  with an option to include inactive tools.
+    List tools for the server with an option to include inactive tools.
 
     This endpoint retrieves a list of tools from the database, optionally including
     those that are inactive. The inactive filter helps administrators manage tools
     that have been deactivated but not deleted from the system.
 
+    When router=crt is specified along with a prompt, the tool list is filtered and
+    ranked by semantic relevance using the CRT router plugin. The k and threshold
+    parameters control the number of results and minimum relevance score respectively.
+    Existing callers that do not pass router are unaffected.
+
     Args:
         request (Request): FastAPI request object.
-        server_id (str): ID of the server
+        server_id (str): ID of the server.
         include_inactive (bool): Whether to include inactive tools in the results.
         include_metrics (bool): Whether to include metrics in the tools results.
+        router (str, optional): Router type. Use 'crt' for CRT-based semantic routing.
+        prompt (str, optional): Natural language prompt for CRT tool routing.
+        k (int, optional): Maximum number of tools to return when router=crt.
+        threshold (float, optional): Minimum relevance score when router=crt.
         db (Session): Database session dependency.
         user (str): Authenticated user dependency.
 
@@ -2987,6 +3000,37 @@ async def server_get_tools(
         requesting_user_is_admin=_req_is_admin,
         requesting_user_team_roles=_req_team_roles,
     )
+
+    # CRT Router: filter and rank tools when router=crt and a prompt is provided.
+    # Callers that do not pass router=crt are unaffected.
+    if router == "crt":
+        if prompt and prompt.strip():
+            try:
+                crt_plugin = plugin_manager.get_plugin("CRTRouterPlugin") if plugin_manager else None
+                if crt_plugin is not None:
+                    effective_k = k if k is not None else settings.router_crt_k
+                    effective_threshold = threshold if threshold is not None else settings.router_crt_threshold
+                    ranked = await crt_plugin.rank_tools(
+                        tools=tools,
+                        prompt=prompt.strip(),
+                        k=effective_k,
+                        threshold=effective_threshold,
+                        db=db,
+                    )
+                    filtered: List[Any] = []
+                    for tool, scores in ranked:
+                        if scores.get("relevance", 1.0) >= effective_threshold:
+                            tool.crt_scores = scores
+                            filtered.append(tool)
+                    tools = filtered[:effective_k]
+                    logger.debug("CRT router returned %d tools for server %s (k=%d, threshold=%.2f)", len(tools), server_id, effective_k, effective_threshold)
+                else:
+                    logger.warning("router=crt requested but CRTRouterPlugin is not loaded; returning unfiltered tool list")
+            except Exception as e:
+                logger.warning("CRT router error (%s); returning unfiltered tool list", e)
+        else:
+            logger.debug("router=crt requested with no prompt; returning unfiltered tool list")
+
     return [tool.model_dump(by_alias=True) for tool in tools]
 
 
@@ -6871,6 +6915,38 @@ async def security_health(request: Request):
         response["warnings"] = security_status["warnings"]
 
     return response
+
+
+@app.get("/router/health", tags=["health"])
+async def router_health() -> Any:
+    """
+    Get health and calibration status of the CRT semantic tool router.
+
+    Returns the current status of the CRT router plugin including calibration
+    version, checksum, calibration state, and version information.
+
+    This endpoint does not require authentication (consistent with /health).
+
+    Returns:
+        dict: Status, version, calibration_checksum, and calibration_state.
+              HTTP 503 when the router plugin is unavailable or unhealthy.
+    """
+    try:
+        crt_plugin = plugin_manager.get_plugin("CRTRouterPlugin") if plugin_manager else None
+        if crt_plugin is None:
+            return ORJSONResponse(
+                content={"status": "unavailable", "detail": "CRTRouterPlugin is not loaded"},
+                status_code=503,
+            )
+        health = await crt_plugin.get_health()
+        status_code = 200 if health.get("status") == "healthy" else 503
+        return ORJSONResponse(content=health, status_code=status_code)
+    except Exception as e:
+        logger.error("Router health check failed: %s", e)
+        return ORJSONResponse(
+            content={"status": "unhealthy", "error": str(e)},
+            status_code=503,
+        )
 
 
 ####################
