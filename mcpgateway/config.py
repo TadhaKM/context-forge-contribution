@@ -2212,6 +2212,19 @@ Disallow: /
     METRICS_SUBSYSTEM: str = Field("", description="Prometheus metrics subsystem")
     METRICS_CUSTOM_LABELS: str = Field("", description='Comma-separated "key=value" pairs for static custom labels')
 
+    # CRT Router settings (Chinese Remainder Theorem based routing)
+    mcpgateway_crt_router_enabled: bool = Field(
+        default=False,
+        description="Enable CRT (Chinese Remainder Theorem) based semantic tool routing"
+    )
+    mcpgateway_router_mode: str = Field(
+        default="standard",
+        description="Routing mode: standard (no CRT), crt (CRT + semantic), or hybrid"
+    )
+    mcpgateway_crt_calibration_path: str = Field(
+        default="data/calibration/crt_model.json",
+        description="Path to CRT calibration artifacts (primes, bins, success tables, embeddings)"
+    )
 
 @lru_cache()
 def get_settings(**kwargs: Any) -> Settings:

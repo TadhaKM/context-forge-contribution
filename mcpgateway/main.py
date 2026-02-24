@@ -666,6 +666,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if plugin_manager:
             await plugin_manager.initialize()
             logger.info(f"Plugin manager initialized with {plugin_manager.plugin_count} plugins")
+            
+            # Log CRT router mode if enabled
+            if settings.mcpgateway_crt_router_enabled:
+                logger.info(
+                    f"🎯 CRT Router: ENABLED | Mode: {settings.mcpgateway_router_mode.upper()} | "
+                    f"Calibration: {settings.mcpgateway_crt_calibration_path}"
+                )
+            else:
+                logger.info(f"🎯 CRT Router: DISABLED | Mode: {settings.mcpgateway_router_mode.upper()}")
 
         if settings.enable_header_passthrough:
             await setup_passthrough_headers()
