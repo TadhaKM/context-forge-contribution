@@ -21,14 +21,14 @@ import numpy as np
 import pytest
 
 # First-Party
-from mcpgateway.plugins.crt_router.models import (
+from plugins.crt_router.models import (
     CalibrationArtifact,
     DifficultyBin,
     ToolCalibration,
     ToolRelevanceScore,
     _is_prime,
 )
-from mcpgateway.plugins.crt_router.semantic_router import DEFAULT_PRIMES, CRTRouter
+from plugins.crt_router.semantic_router import DEFAULT_PRIMES, CRTRouter
 
 
 # ===========================================================================
