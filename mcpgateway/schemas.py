@@ -7780,3 +7780,298 @@ class SemanticSearchResponse(BaseModelWithConfigDict):
     results: List[ToolSearchResult] = Field(..., description="Ranked list of matching tools")
     query: str = Field(..., description="Original search query")
     total_results: int = Field(..., ge=0, description="Total number of results returned")
+
+
+# --- Dynamic Server Schemas ---
+
+
+class DynamicRuleCreate(BaseModel):
+    """Input schema for creating a single dynamic filtering rule.
+
+    A rule defines how entities (tools, resources, prompts) are selected when
+    a dynamic server catalog is evaluated. Three matching strategies are
+    supported: tag matching, regex pattern matching, and LLM-based semantic
+    filtering.
+
+    Attributes:
+        rule_type: Matching strategy — ``"tag"`` matches by tag label,
+            ``"regex"`` matches name/description by pattern, ``"llm"`` uses
+            an LLM prompt for semantic filtering.
+        entity_type: The category of entity this rule targets.
+        value: The tag label, regex pattern, or LLM prompt string.
+
+    Examples:
+        >>> rule = DynamicRuleCreate(rule_type="tag", entity_type="tool", value="finance")
+        >>> rule.rule_type
+        'tag'
+        >>> rule.entity_type
+        'tool'
+        >>> rule.value
+        'finance'
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, populate_by_name=True)
+
+    rule_type: Literal["tag", "regex", "llm"] = Field(
+        ...,
+        description="Matching strategy: 'tag' matches by tag label, 'regex' matches by pattern, 'llm' uses LLM-based semantic filtering",
+    )
+    entity_type: Literal["tool", "resource", "prompt"] = Field(
+        ...,
+        description="Entity category to apply this rule to",
+    )
+    value: str = Field(
+        ...,
+        description="The tag label, regex pattern, or LLM prompt that describes the desired entities",
+    )
+
+    @field_validator("value")
+    @classmethod
+    def validate_value_non_empty(cls, v: str) -> str:
+        """Reject blank or whitespace-only values.
+
+        Args:
+            v: Raw value string.
+
+        Returns:
+            The validated value string.
+
+        Raises:
+            ValueError: If the value is empty or contains only whitespace.
+        """
+        if not v.strip():
+            raise ValueError("Rule value must not be empty or whitespace")
+        return v
+
+
+class DynamicRuleRead(BaseModelWithConfigDict):
+    """Output schema for a single dynamic filtering rule.
+
+    Returned by the API as part of a ``DynamicServerRead`` response.
+
+    Attributes:
+        id: Unique rule identifier assigned by the server.
+        rule_type: Matching strategy used by this rule.
+        entity_type: Entity category targeted by this rule.
+        value: The tag label, regex pattern, or LLM prompt for this rule.
+        created_at: UTC timestamp when the rule was persisted.
+
+    Examples:
+        >>> from datetime import datetime, timezone
+        >>> rule = DynamicRuleRead(
+        ...     id="r1",
+        ...     rule_type="regex",
+        ...     entity_type="resource",
+        ...     value="^finance.*",
+        ...     created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        ... )
+        >>> rule.id
+        'r1'
+        >>> rule.rule_type
+        'regex'
+    """
+
+    id: str = Field(..., description="Unique rule identifier")
+    rule_type: Literal["tag", "regex", "llm"] = Field(
+        ..., description="Matching strategy used by this rule"
+    )
+    entity_type: Literal["tool", "resource", "prompt"] = Field(
+        ..., description="Entity category targeted by this rule"
+    )
+    value: str = Field(..., description="The tag label, regex pattern, or LLM prompt for this rule")
+    created_at: datetime = Field(..., description="UTC timestamp when the rule was created")
+
+
+class DynamicServerCreate(BaseModel):
+    """Input schema for creating a dynamic server.
+
+    A dynamic server exposes a virtual catalog of tools, resources, and
+    prompts assembled at runtime by evaluating its rules list against the
+    live entity catalog.
+
+    Attributes:
+        name: Human-readable server name; must be non-empty.
+        description: Optional description explaining the server's purpose.
+        rules: Ordered list of filtering rules that build this server's catalog.
+        refresh_interval: How often (seconds) the catalog is re-evaluated.
+            ``None`` disables automatic refresh.
+        visibility: Access visibility level — ``"public"`` or ``"private"``.
+
+    Examples:
+        >>> server = DynamicServerCreate(name="finance-tools", rules=[])
+        >>> server.name
+        'finance-tools'
+        >>> server.visibility
+        'public'
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, populate_by_name=True)
+
+    name: str = Field(..., description="Human-readable server name (must be non-empty)")
+    description: Optional[str] = Field(None, description="Optional description of the server's purpose")
+    rules: List[DynamicRuleCreate] = Field(
+        default_factory=list,
+        description="Ordered list of filtering rules that build this server's catalog",
+    )
+    refresh_interval: Optional[int] = Field(
+        None,
+        ge=1,
+        description="Catalog refresh interval in seconds; None disables auto-refresh",
+    )
+    visibility: Optional[str] = Field("public", description="Access visibility: 'public' or 'private'")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name_non_empty(cls, v: str) -> str:
+        """Ensure the server name is not blank after stripping whitespace.
+
+        Args:
+            v: Raw name string.
+
+        Returns:
+            The validated name string.
+
+        Raises:
+            ValueError: If the name is empty or contains only whitespace.
+        """
+        if not v.strip():
+            raise ValueError("Server name must not be empty or whitespace")
+        return v
+
+
+class DynamicServerRead(BaseModelWithConfigDict):
+    """Output schema for a dynamic server including its full rule set.
+
+    Returned from GET and POST ``/dynamic-servers`` endpoints.
+
+    Attributes:
+        id: Unique server identifier assigned by the backend.
+        name: Server name.
+        description: Optional server description.
+        rules: Full list of rules defining this server's catalog.
+        refresh_interval: Catalog refresh interval in seconds, or ``None``.
+        visibility: Access visibility level.
+        created_at: UTC timestamp when the server was created.
+        created_by: Email or username of the creator, if available.
+
+    Examples:
+        >>> from datetime import datetime, timezone
+        >>> server = DynamicServerRead(
+        ...     id="s1",
+        ...     name="finance",
+        ...     rules=[],
+        ...     created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        ...     created_by="admin@example.com",
+        ... )
+        >>> server.name
+        'finance'
+        >>> server.rules
+        []
+    """
+
+    id: str = Field(..., description="Unique server identifier")
+    name: str = Field(..., description="Server name")
+    description: Optional[str] = Field(None, description="Server description")
+    rules: List[DynamicRuleRead] = Field(
+        default_factory=list,
+        description="Rules that define this server's catalog",
+    )
+    refresh_interval: Optional[int] = Field(None, description="Catalog refresh interval in seconds")
+    visibility: Optional[str] = Field("public", description="Access visibility level")
+    created_at: datetime = Field(..., description="UTC timestamp when the server was created")
+    created_by: Optional[str] = Field(None, description="Email or username of the user who created the server")
+
+
+class DynamicServerUpdate(BaseModel):
+    """Partial-update schema for a dynamic server.
+
+    All fields are optional. When ``rules`` is provided it **replaces** the
+    entire existing rule list (full-replace semantics, not append).
+
+    Attributes:
+        name: New server name; replaces the existing name when provided.
+        description: New description; replaces the existing description.
+        rules: Full replacement rule list. Omit this field to leave the
+            existing rules unchanged.
+        refresh_interval: New refresh interval in seconds.
+        visibility: New visibility level.
+
+    Examples:
+        >>> update = DynamicServerUpdate(description="updated desc")
+        >>> update.name is None
+        True
+        >>> update.rules is None
+        True
+        >>> update.description
+        'updated desc'
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True, populate_by_name=True)
+
+    name: Optional[str] = Field(None, description="New server name (replaces existing)")
+    description: Optional[str] = Field(None, description="New description (replaces existing)")
+    rules: Optional[List[DynamicRuleCreate]] = Field(
+        None,
+        description="Full replacement rule list; omit to leave rules unchanged",
+    )
+    refresh_interval: Optional[int] = Field(None, ge=1, description="New catalog refresh interval in seconds")
+    visibility: Optional[str] = Field(None, description="New visibility level")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name_non_empty(cls, v: Optional[str]) -> Optional[str]:
+        """If name is provided, ensure it is not blank after stripping whitespace.
+
+        Args:
+            v: Raw name string or ``None``.
+
+        Returns:
+            The validated name string, or ``None`` if not provided.
+
+        Raises:
+            ValueError: If a non-None name is empty or whitespace-only.
+        """
+        if v is not None and not v.strip():
+            raise ValueError("Server name must not be empty or whitespace")
+        return v
+
+
+class DynamicCatalogResponse(BaseModelWithConfigDict):
+    """Result of evaluating a dynamic server's rules against the entity catalog.
+
+    Returned from catalog evaluation endpoints, listing every entity name
+    that matched the server's rules at evaluation time.
+
+    Attributes:
+        server_id: ID of the dynamic server that was evaluated.
+        server_name: Name of the dynamic server that was evaluated.
+        tools: Names of tools matched by the server's rules.
+        resources: Names of resources matched by the server's rules.
+        prompts: Names of prompts matched by the server's rules.
+        evaluated_at: UTC timestamp when the catalog evaluation was performed.
+
+    Examples:
+        >>> from datetime import datetime, timezone
+        >>> cat = DynamicCatalogResponse(
+        ...     server_id="s1",
+        ...     server_name="finance",
+        ...     tools=["calc", "exchange"],
+        ...     resources=[],
+        ...     prompts=[],
+        ...     evaluated_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        ... )
+        >>> cat.tools
+        ['calc', 'exchange']
+        >>> cat.resources
+        []
+    """
+
+    server_id: str = Field(..., description="ID of the dynamic server that was evaluated")
+    server_name: str = Field(..., description="Name of the dynamic server that was evaluated")
+    tools: List[str] = Field(default_factory=list, description="Names of tools matched by the server's rules")
+    resources: List[str] = Field(default_factory=list, description="Names of resources matched by the server's rules")
+    prompts: List[str] = Field(default_factory=list, description="Names of prompts matched by the server's rules")
+    evaluated_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        description="UTC timestamp when the catalog evaluation was performed",
+    )
