@@ -8,11 +8,15 @@ Authors: Mihai Criveti
 # Standard
 from datetime import datetime, timedelta, timezone
 import logging
+import uuid as _uuid_mod
 from unittest.mock import MagicMock, patch
 
 # Third-Party
 import pytest
+from sqlalchemy import create_engine as _create_engine, text as _sa_text
+from sqlalchemy.exc import IntegrityError as _IntegrityError
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session as _Session
 
 # First-Party
 import mcpgateway.db as db
@@ -2549,3 +2553,460 @@ def test_slug_listeners_gateway_a2a_agent_email_team(monkeypatch):
     team = Target("Team Name")
     db.set_email_team_slug(None, None, team)
     assert team.slug == "team-name"
+
+
+# ---------------------------------------------------------------------------
+# DynamicRule ORM model
+# ---------------------------------------------------------------------------
+
+
+class TestDynamicRuleModel:
+    """Unit tests for the DynamicRule ORM model (no DB required)."""
+
+    def test_tablename(self):
+        """__tablename__ must be 'dynamic_rules'."""
+        assert db.DynamicRule.__tablename__ == "dynamic_rules"
+
+    def test_instantiation_with_required_fields(self):
+        """DynamicRule can be created with the three required fields."""
+        rule = db.DynamicRule(
+            dynamic_server_id="server-uuid-1234",
+            rule_type="tag",
+            entity_type="tool",
+            value="finance",
+        )
+        assert rule.rule_type == "tag"
+        assert rule.entity_type == "tool"
+        assert rule.value == "finance"
+        assert rule.dynamic_server_id == "server-uuid-1234"
+
+    def test_explicit_id_is_respected(self):
+        """Supplying an explicit id overrides the default generator."""
+        rule = db.DynamicRule(
+            id="my-custom-id",
+            dynamic_server_id="server-uuid",
+            rule_type="llm",
+            entity_type="prompt",
+            value="Summarise in one sentence",
+        )
+        assert rule.id == "my-custom-id"
+
+    def test_uuid_default_callable_generates_32_char_hex(self):
+        """The id column's Python default is a callable that returns a 32-char hex string."""
+        col_default = db.DynamicRule.__table__.c.id.default
+        assert col_default is not None
+        # SQLAlchemy wraps the callable to accept a context arg; pass None for testing
+        generated = col_default.arg(None)
+        assert isinstance(generated, str)
+        assert len(generated) == 32
+        # Must be valid hex
+        int(generated, 16)
+
+    def test_uuid_default_callable_is_unique(self):
+        """Calling the id default twice yields different values."""
+        col_default = db.DynamicRule.__table__.c.id.default
+        gen1 = col_default.arg(None)
+        gen2 = col_default.arg(None)
+        assert gen1 != gen2
+
+    def test_created_at_default_callable_returns_utc(self):
+        """created_at default is utc_now which returns a UTC-aware datetime."""
+        col_default = db.DynamicRule.__table__.c.created_at.default
+        assert col_default is not None
+        before = db.utc_now()
+        result = col_default.arg(None)
+        after = db.utc_now()
+        assert result.tzinfo is not None
+        assert result >= before
+        assert result <= after
+
+    def test_all_rule_type_values(self):
+        """All three rule_type values can be stored."""
+        for rtype in ("tag", "regex", "llm"):
+            rule = db.DynamicRule(dynamic_server_id="s", rule_type=rtype, entity_type="tool", value="v")
+            assert rule.rule_type == rtype
+
+    def test_all_entity_type_values(self):
+        """All three entity_type values can be stored."""
+        for etype in ("tool", "resource", "prompt"):
+            rule = db.DynamicRule(dynamic_server_id="s", rule_type="tag", entity_type=etype, value="v")
+            assert rule.entity_type == etype
+
+    def test_has_server_relationship(self):
+        """DynamicRule exposes a back-reference 'server' relationship."""
+        assert hasattr(db.DynamicRule, "server")
+
+    def test_column_types_present(self):
+        """All expected columns exist in the mapper."""
+        cols = {c.key for c in db.DynamicRule.__mapper__.columns}
+        assert {"id", "dynamic_server_id", "rule_type", "entity_type", "value", "created_at"} <= cols
+
+    def test_dynamic_server_id_column_is_indexed(self):
+        """dynamic_server_id column has an index (for FK lookup performance)."""
+        col = db.DynamicRule.__table__.c.dynamic_server_id
+        assert col.index is True
+
+
+# ---------------------------------------------------------------------------
+# DynamicServer ORM model
+# ---------------------------------------------------------------------------
+
+
+class TestDynamicServerModel:
+    """Unit tests for the DynamicServer ORM model (no DB required)."""
+
+    def test_tablename(self):
+        """__tablename__ must be 'dynamic_servers'."""
+        assert db.DynamicServer.__tablename__ == "dynamic_servers"
+
+    def test_instantiation_minimal(self):
+        """DynamicServer can be created with only a name."""
+        server = db.DynamicServer(name="finance-tools")
+        assert server.name == "finance-tools"
+
+    def test_default_enabled_is_true_via_column_default(self):
+        """enabled column's Python default is True."""
+        col = db.DynamicServer.__table__.c.enabled
+        assert col.default.arg is True
+
+    def test_default_visibility_via_column_default(self):
+        """visibility column's Python default is 'public'."""
+        col = db.DynamicServer.__table__.c.visibility
+        assert col.default.arg == "public"
+
+    def test_default_version_via_column_default(self):
+        """version column's Python default is 1."""
+        col = db.DynamicServer.__table__.c.version
+        assert col.default.arg == 1
+
+    def test_uuid_default_callable_generates_32_char_hex(self):
+        """The id column's Python default is a callable that returns a 32-char hex string."""
+        col_default = db.DynamicServer.__table__.c.id.default
+        assert col_default is not None
+        # SQLAlchemy wraps the callable to accept a context arg; pass None for testing
+        generated = col_default.arg(None)
+        assert isinstance(generated, str)
+        assert len(generated) == 32
+        int(generated, 16)  # must be valid hex
+
+    def test_uuid_default_callable_is_unique(self):
+        """Calling the id default twice yields different values."""
+        col_default = db.DynamicServer.__table__.c.id.default
+        gen1 = col_default.arg(None)
+        gen2 = col_default.arg(None)
+        assert gen1 != gen2
+
+    def test_explicit_id_is_respected(self):
+        """Supplying an explicit id overrides the default generator."""
+        server = db.DynamicServer(id="fixed-id", name="s")
+        assert server.id == "fixed-id"
+
+    def test_created_at_default_callable_returns_utc(self):
+        """created_at default callable returns a UTC-aware datetime."""
+        col_default = db.DynamicServer.__table__.c.created_at.default
+        assert col_default is not None
+        before = db.utc_now()
+        result = col_default.arg(None)
+        after = db.utc_now()
+        assert result.tzinfo is not None
+        assert result >= before
+        assert result <= after
+
+    def test_updated_at_default_callable_returns_utc(self):
+        """updated_at default callable returns a UTC-aware datetime."""
+        col_default = db.DynamicServer.__table__.c.updated_at.default
+        assert col_default is not None
+        result = col_default.arg(None)
+        assert result.tzinfo is not None
+
+    def test_all_fields_assignable(self):
+        """All documented fields can be set at construction time."""
+        server = db.DynamicServer(
+            name="test-server",
+            description="My description",
+            enabled=False,
+            refresh_interval=300,
+            visibility="private",
+            team_id="team-uuid",
+            owner_email="owner@example.com",
+            created_by="admin@example.com",
+            modified_by="editor@example.com",
+            version=3,
+        )
+        assert server.name == "test-server"
+        assert server.description == "My description"
+        assert server.enabled is False
+        assert server.refresh_interval == 300
+        assert server.visibility == "private"
+        assert server.team_id == "team-uuid"
+        assert server.owner_email == "owner@example.com"
+        assert server.created_by == "admin@example.com"
+        assert server.modified_by == "editor@example.com"
+        assert server.version == 3
+
+    def test_optional_fields_default_to_none(self):
+        """Optional fields (description, team_id, owner_email, etc.) default to None."""
+        server = db.DynamicServer(name="s")
+        assert server.description is None
+        assert server.team_id is None
+        assert server.owner_email is None
+        assert server.created_by is None
+        assert server.modified_by is None
+        assert server.refresh_interval is None
+
+    def test_rules_relationship_attribute_exists(self):
+        """DynamicServer exposes a 'rules' relationship."""
+        assert hasattr(db.DynamicServer, "rules")
+
+    def test_table_args_has_unique_constraint(self):
+        """__table_args__ includes the UniqueConstraint on (team_id, owner_email, name)."""
+        # Standard
+        from sqlalchemy import UniqueConstraint as UC
+        constraints = [arg for arg in db.DynamicServer.__table_args__ if isinstance(arg, UC)]
+        assert len(constraints) == 1
+        uc = constraints[0]
+        assert uc.name == "uq_dynamic_servers_team_owner_name"
+        col_names = {c.name for c in uc.columns}
+        assert col_names == {"team_id", "owner_email", "name"}
+
+    def test_table_args_has_created_at_id_index(self):
+        """__table_args__ includes the composite index on (created_at, id)."""
+        # Standard
+        from sqlalchemy import Index as Idx
+        indexes = [arg for arg in db.DynamicServer.__table_args__ if isinstance(arg, Idx)]
+        assert len(indexes) == 1
+        idx = indexes[0]
+        assert idx.name == "idx_dynamic_servers_created_at_id"
+        col_names = {c.name for c in idx.columns}
+        assert col_names == {"created_at", "id"}
+
+    def test_column_types_present(self):
+        """All expected columns exist in the mapper."""
+        cols = {c.key for c in db.DynamicServer.__mapper__.columns}
+        expected = {
+            "id", "name", "description", "enabled", "refresh_interval",
+            "visibility", "team_id", "owner_email",
+            "created_at", "updated_at", "created_by", "modified_by", "version",
+        }
+        assert expected <= cols
+
+    def test_team_id_column_is_indexed(self):
+        """team_id column has an index (for FK lookup performance)."""
+        col = db.DynamicServer.__table__.c.team_id
+        assert col.index is True
+
+
+# ---------------------------------------------------------------------------
+# DynamicServer + DynamicRule — in-memory SQLite persistence tests
+#
+# We create a minimal stub for email_teams (referenced by DynamicServer.team_id
+# FK) so that PRAGMA foreign_keys=ON works correctly.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def dynamic_sqlite_engine():
+    """SQLite in-memory engine with stub tables and FK enforcement enabled."""
+    engine = _create_engine("sqlite:///:memory:", echo=False)
+
+    # Enable FK enforcement for every connection from this engine
+    from sqlalchemy import event as _sa_event
+
+    @_sa_event.listens_for(engine, "connect")
+    def _set_fk_pragma(dbapi_conn, connection_record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    # Create minimal email_teams stub so the FK in DynamicServer is resolvable
+    with engine.connect() as conn:
+        conn.execute(_sa_text(
+            "CREATE TABLE IF NOT EXISTS email_teams "
+            "(id VARCHAR(36) PRIMARY KEY)"
+        ))
+        conn.commit()
+
+    db.DynamicServer.__table__.create(engine, checkfirst=True)
+    db.DynamicRule.__table__.create(engine, checkfirst=True)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture()
+def dyn_session(dynamic_sqlite_engine):
+    """Provide a Session per test; always rolls back after the test."""
+    session = _Session(dynamic_sqlite_engine)
+    try:
+        yield session
+    finally:
+        session.rollback()
+        session.close()
+
+
+class TestDynamicServerPersistence:
+    """Round-trip persistence tests using an in-memory SQLite database."""
+
+    def test_server_round_trip(self, dyn_session):
+        """DynamicServer can be persisted and retrieved with all fields intact."""
+        server = db.DynamicServer(
+            name="finance-server",
+            description="Finance tools",
+            owner_email="owner@corp.com",
+            visibility="private",
+            refresh_interval=120,
+        )
+        dyn_session.add(server)
+        dyn_session.flush()
+
+        retrieved = dyn_session.query(db.DynamicServer).filter_by(name="finance-server").one()
+        assert retrieved.id == server.id
+        assert retrieved.name == "finance-server"
+        assert retrieved.description == "Finance tools"
+        assert retrieved.owner_email == "owner@corp.com"
+        assert retrieved.visibility == "private"
+        assert retrieved.refresh_interval == 120
+        # Defaults are applied at INSERT/flush time
+        assert retrieved.enabled is True
+        assert retrieved.version == 1
+
+    def test_server_created_at_persisted(self, dyn_session):
+        """created_at is stored and can be retrieved."""
+        before = db.utc_now()
+        server = db.DynamicServer(name="ts-server")
+        dyn_session.add(server)
+        dyn_session.flush()
+        after = db.utc_now()
+
+        retrieved = dyn_session.query(db.DynamicServer).filter_by(name="ts-server").one()
+        ts = retrieved.created_at
+        # SQLite may return a naive datetime; normalise for comparison
+        if ts is not None and ts.tzinfo is None:
+            from datetime import timezone as _tz
+            ts = ts.replace(tzinfo=_tz.utc)
+        if ts is not None:
+            assert ts >= before
+            assert ts <= after
+
+    def test_rule_round_trip(self, dyn_session):
+        """DynamicRule can be persisted and retrieved with all fields intact."""
+        server = db.DynamicServer(name="rule-owner")
+        dyn_session.add(server)
+        dyn_session.flush()
+
+        rule = db.DynamicRule(
+            dynamic_server_id=server.id,
+            rule_type="regex",
+            entity_type="resource",
+            value="^finance.*",
+        )
+        dyn_session.add(rule)
+        dyn_session.flush()
+
+        retrieved = dyn_session.query(db.DynamicRule).filter_by(dynamic_server_id=server.id).one()
+        assert retrieved.rule_type == "regex"
+        assert retrieved.entity_type == "resource"
+        assert retrieved.value == "^finance.*"
+
+    def test_multiple_rules_per_server(self, dyn_session):
+        """A single DynamicServer can own multiple DynamicRules."""
+        server = db.DynamicServer(name="multi-rule-server")
+        dyn_session.add(server)
+        dyn_session.flush()
+
+        rules = [
+            db.DynamicRule(dynamic_server_id=server.id, rule_type="tag", entity_type="tool", value="tag-a"),
+            db.DynamicRule(dynamic_server_id=server.id, rule_type="regex", entity_type="tool", value=".*"),
+            db.DynamicRule(dynamic_server_id=server.id, rule_type="llm", entity_type="prompt", value="pick best"),
+        ]
+        dyn_session.add_all(rules)
+        dyn_session.flush()
+
+        count = dyn_session.query(db.DynamicRule).filter_by(dynamic_server_id=server.id).count()
+        assert count == 3
+
+    def test_cascade_delete_removes_rules(self, dyn_session):
+        """Deleting a DynamicServer via ORM cascade also removes its DynamicRules."""
+        server = db.DynamicServer(name="cascade-server")
+        dyn_session.add(server)
+        dyn_session.flush()
+        server_id = server.id
+
+        rule = db.DynamicRule(
+            dynamic_server_id=server_id,
+            rule_type="tag",
+            entity_type="tool",
+            value="deleteme",
+        )
+        dyn_session.add(rule)
+        dyn_session.flush()
+
+        assert dyn_session.query(db.DynamicRule).filter_by(dynamic_server_id=server_id).count() == 1
+
+        # ORM cascade="all, delete-orphan" deletes children before the parent
+        dyn_session.delete(server)
+        dyn_session.flush()
+
+        assert dyn_session.query(db.DynamicRule).filter_by(dynamic_server_id=server_id).count() == 0
+        assert dyn_session.query(db.DynamicServer).filter_by(id=server_id).count() == 0
+
+    def test_unique_constraint_same_team_owner_name_raises(self, dyn_session):
+        """Inserting two servers with the same (team_id, owner_email, name) raises IntegrityError.
+
+        SQLite treats NULL != NULL in UNIQUE constraints, so we must use a non-NULL team_id.
+        Insert a row into the email_teams stub first to satisfy the FK.
+        """
+        dyn_session.execute(_sa_text("INSERT INTO email_teams (id) VALUES ('team-uc-test')"))
+
+        server1 = db.DynamicServer(name="dup-name", team_id="team-uc-test", owner_email="a@example.com")
+        dyn_session.add(server1)
+        dyn_session.flush()
+
+        server2 = db.DynamicServer(name="dup-name", team_id="team-uc-test", owner_email="a@example.com")
+        dyn_session.add(server2)
+        with pytest.raises(_IntegrityError):
+            dyn_session.flush()
+
+    def test_different_owners_same_name_allowed(self, dyn_session):
+        """Same name is allowed when owner_email differs."""
+        server1 = db.DynamicServer(name="shared-name", team_id=None, owner_email="alice@example.com")
+        server2 = db.DynamicServer(name="shared-name", team_id=None, owner_email="bob@example.com")
+        dyn_session.add_all([server1, server2])
+        dyn_session.flush()  # must not raise
+
+        count = dyn_session.query(db.DynamicServer).filter_by(name="shared-name").count()
+        assert count == 2
+
+    def test_disabled_server_persisted(self, dyn_session):
+        """enabled=False is persisted correctly."""
+        server = db.DynamicServer(name="disabled-server", enabled=False)
+        dyn_session.add(server)
+        dyn_session.flush()
+
+        retrieved = dyn_session.query(db.DynamicServer).filter_by(name="disabled-server").one()
+        assert retrieved.enabled is False
+
+    def test_version_field_persisted(self, dyn_session):
+        """version field is persisted and retrieved correctly."""
+        server = db.DynamicServer(name="versioned-server", version=5)
+        dyn_session.add(server)
+        dyn_session.flush()
+
+        retrieved = dyn_session.query(db.DynamicServer).filter_by(name="versioned-server").one()
+        assert retrieved.version == 5
+
+
+class TestDynamicRuleFKConstraint:
+    """Tests that verify FK enforcement between DynamicRule and DynamicServer."""
+
+    def test_rule_requires_existing_server(self, dyn_session):
+        """Inserting a DynamicRule with a non-existent dynamic_server_id raises IntegrityError."""
+        rule = db.DynamicRule(
+            id=_uuid_mod.uuid4().hex,
+            dynamic_server_id="does-not-exist",
+            rule_type="tag",
+            entity_type="tool",
+            value="orphan",
+        )
+        dyn_session.add(rule)
+        with pytest.raises(_IntegrityError):
+            dyn_session.flush()
