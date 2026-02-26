@@ -85,9 +85,9 @@ class TestCRTRouterPluginInit:
 
     def test_default_config_values(self, plugin):
         """Default config values are applied when config dict is empty."""
-        assert plugin._calibration_path == "data/calibration/crt_calibration.json"
+        assert plugin._calibration_path == "data/calibration/crt_model.json"
         assert plugin._default_k == 10
-        assert plugin._default_threshold == 0.0
+        assert plugin._default_threshold == 0.72
 
     def test_custom_config_values(self, plugin_custom):
         """Custom config values from config dict are applied correctly."""

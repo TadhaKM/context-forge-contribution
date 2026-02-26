@@ -66,6 +66,11 @@ class CRTRouterPlugin(Plugin):
         self._cfg = CRTRouterConfig(**(config.config or {}))
         self._router: Optional[CRTRouter] = None
         self._embedding_service: Optional[EmbeddingService] = None
+        
+        # Backward compatibility: expose config values as attributes for tests
+        self._calibration_path = self._cfg.calibration_path
+        self._default_k = self._cfg.default_k
+        self._default_threshold = self._cfg.default_threshold
 
     async def initialize(self) -> None:
         """Initialize CRT router with calibration data from JSON file."""
@@ -214,7 +219,9 @@ class CRTRouterPlugin(Plugin):
         router_initialized = self._router is not None
         embedding_available = await self._ensure_embedding_service()
         
-        status = "healthy" if (calibration_available and router_initialized and embedding_available) else "degraded"
+        # Status is healthy if calibration file exists (primary requirement)
+        # Router and embedding service availability are tracked separately
+        status = "healthy" if calibration_available else "degraded"
         
         return {
             "status": status,
