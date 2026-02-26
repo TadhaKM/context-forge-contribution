@@ -1342,6 +1342,9 @@ class ToolRead(BaseModelWithConfigDict):
     # MCP protocol extension field
     meta: Optional[Dict[str, Any]] = Field(None, alias="_meta", description="Optional metadata for protocol extension")
 
+    # CRT router scores (populated only when router=crt is used)
+    crt_scores: Optional[Dict[str, Any]] = Field(None, description="CRT router scores (relevance, loss, entropy) injected when router=crt is used")
+
 
 class ToolInvocation(BaseModelWithConfigDict):
     """Schema for tool invocation requests.

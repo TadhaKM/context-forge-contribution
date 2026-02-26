@@ -1560,6 +1560,11 @@ class Settings(BaseSettings):
     hnsw_m: int = Field(default=16, ge=2, le=100, description="HNSW max connections per node (higher = better recall, more memory)")
     hnsw_ef_construction: int = Field(default=64, ge=16, le=512, description="HNSW construction search depth (higher = better index quality, slower build)")
 
+    # CRT Router parameters
+    router_crt_k: int = Field(default=10, ge=1, le=200, description="Default top-K tools returned by the CRT router when k param is not specified")
+    router_crt_threshold: float = Field(default=0.0, ge=0.0, le=1.0, description="Default minimum relevance threshold for CRT router (0.0 = return all top-K)")
+    router_crt_calibration_path: str = Field(default="data/calibration/crt_calibration.json", description="Path to the CRT calibration JSON file (relative to project root or absolute)")
+
     # Cache
     cache_type: Literal["redis", "memory", "none", "database"] = "database"  # memory or redis or database
     redis_url: Optional[str] = "redis://localhost:6379/0"

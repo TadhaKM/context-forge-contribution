@@ -1017,6 +1017,22 @@ plugins:
         timeout_ms: 1000
         parallel_evaluation: true
 
+  # CRT Semantic Tool Router — filters and ranks tool lists by relevance to a user prompt
+  - name: "CRTRouterPlugin"
+    kind: "plugins.crt_router.crt_router.CRTRouterPlugin"
+    description: "CRT-based semantic tool router for filtering and ranking tools by relevance"
+    version: "1.0.0"
+    author: "MCP Gateway Team"
+    hooks: []
+    tags: ["routing", "semantic", "crt", "tool-selection"]
+    mode: "permissive"
+    priority: 999
+    conditions: []
+    config:
+      calibration_path: "data/calibration/crt_calibration.json"
+      default_k: 10
+      default_threshold: 0.0
+
   # JWT Claims Extraction — extracts claims for downstream Cedar/OPA authorization
   - name: "JwtClaimsExtractionPlugin"
     kind: "plugins.jwt_claims_extraction.jwt_claims_extraction.JwtClaimsExtractionPlugin"
