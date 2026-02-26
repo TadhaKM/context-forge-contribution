@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Set
 from sqlalchemy import or_
 
 # First-Party
+from mcpgateway.db import get_db, Tool, ToolEmbedding
 from mcpgateway.meta_server.schemas import (
     DescribeToolResponse,
     ExecuteToolResponse,
@@ -50,8 +51,6 @@ from mcpgateway.meta_server.schemas import (
     ServerType,
     ToolSummary,
 )
-
-from mcpgateway.db import Tool, ToolEmbedding, get_db
 from mcpgateway.schemas import ToolSearchResult
 from mcpgateway.services.semantic_search_service import get_semantic_search_service
 from mcpgateway.services.vector_search_service import VectorSearchService
@@ -183,7 +182,7 @@ class MetaServerService:
         """
         handlers = {
             "search_tools": self._search_tools,
-            "list_tools": self._stub_list_tools,
+            "list_tools": self._list_tools,
             "describe_tool": self._stub_describe_tool,
             "execute_tool": self._stub_execute_tool,
             "get_tool_categories": self._stub_get_tool_categories,
@@ -230,7 +229,6 @@ class MetaServerService:
         tags = arguments.get("tags", [])
         include_metrics = arguments.get("include_metrics", False)
 
-
         # -- Step 1: Semantic search --
         semantic_results = []
         try:
@@ -238,9 +236,9 @@ class MetaServerService:
             semantic_results = await semantic_service.search_tools(query=query, limit=limit)
         except Exception as e:
             logger.error(f"Semantic search failed: {e}")
-            # Proceed with empty semantic results as fallback   
+            # Proceed with empty semantic results as fallback
 
-        #-- Step 2: Keyword fallback search --
+        # -- Step 2: Keyword fallback search --
         keyword_results = []
         try:
             db_gen = get_db()
@@ -305,14 +303,11 @@ class MetaServerService:
 
         # -- Step 6: Apply tag filter from request args --
         if tags:
-            filtered_results = [
-                r for r in filtered_results
-                if r.tool_name in self._get_tools_matching_tags(tags)
-            ]
+            filtered_results = [r for r in filtered_results if r.tool_name in self._get_tools_matching_tags(tags)]
 
         # -- Step 7: Paginate --
         total_count = len(filtered_results)
-        paginated = filtered_results[offset: offset + limit]
+        paginated = filtered_results[offset : offset + limit]
         has_more = total_count > offset + limit
 
         # -- Step 8: Map results to ToolSummary objects --
@@ -424,10 +419,7 @@ class MetaServerService:
             logger.warning(f"Vector search for similar tools failed: {e}")
 
         # -- Step 4: Filter out the reference tool itself --
-        similar_results = [
-            r for r in similar_results
-            if r.tool_name != tool_name
-        ][:limit]
+        similar_results = [r for r in similar_results if r.tool_name != tool_name][:limit]
 
         # -- Step 5: Apply scope filtering --
         filtered_results = self._apply_scope_filtering(similar_results, arguments.get("scope"))
@@ -536,11 +528,7 @@ class MetaServerService:
             db_gen = get_db()
             db = next(db_gen)
             try:
-                tools = (
-                    db.query(Tool)
-                    .filter(Tool._computed_name.in_(tool_names))
-                    .all()
-                )
+                tools = db.query(Tool).filter(Tool._computed_name.in_(tool_names)).all()
                 for tool in tools:
                     metadata[tool.name] = {
                         "tags": tool.tags or [],
@@ -622,24 +610,134 @@ class MetaServerService:
         return summaries
 
     # ------------------------------------------------------------------
+    # Implemented handlers
+    # ------------------------------------------------------------------
+
+    async def _list_tools(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """List tools with pagination, sorting, and scope filtering.
+
+        Performs paginated tool listing:
+        1. Queries tools from database using ToolService
+        2. Applies scope filtering (last gate)
+        3. Supports sorting by name, created_at, or execution_count
+        4. Returns paginated response with metadata
+
+        Args:
+            arguments: List parameters dict with keys:
+                - limit (int): Max results to return (default 50)
+                - offset (int): Pagination offset (default 0)
+                - tags (List[str]): Optional tag filter
+                - server_id (str): Optional server ID filter
+                - include_metrics (bool): Whether to include execution metrics
+                - sort_by (str): Field to sort by (name, created_at, execution_count)
+                - sort_order (str): Sort order (asc, desc)
+                - include_schema (bool): Whether to include input/output schemas
+
+        Returns:
+            ListToolsResponse as dict with tools, total_count, and pagination metadata.
+        """
+        # -- Parse request params --
+        limit = arguments.get("limit", 50)
+        offset = arguments.get("offset", 0)
+        tags = arguments.get("tags", [])
+        server_id = arguments.get("server_id")
+        include_metrics = arguments.get("include_metrics", False)
+        sort_by = arguments.get("sort_by", "created_at")
+        sort_order = arguments.get("sort_order", "desc")
+        include_schema = arguments.get("include_schema", False)
+
+        # -- Step 1: Query tools from database using ToolService --
+        # First-Party
+        from mcpgateway.services.tool_service import ToolService
+
+        tool_service = ToolService()
+        all_tools = []
+
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                # Query with offset+limit+1 to determine has_more
+                query_limit = limit + offset + 1
+
+                # Call ToolService.list_tools with appropriate parameters
+                result = await tool_service.list_tools(
+                    db=db,
+                    include_inactive=False,
+                    tags=tags if tags else None,
+                    gateway_id=server_id,
+                    limit=query_limit,
+                    sort_by=sort_by,
+                    sort_order=sort_order,
+                    include_schema=include_schema,
+                )
+
+                # Extract tools from result (could be tuple or dict)
+                if isinstance(result, tuple):
+                    all_tools, _ = result
+                elif isinstance(result, dict):
+                    all_tools = result.get("data", [])
+                else:
+                    all_tools = result
+
+            finally:
+                db_gen.close()
+        except Exception as e:
+            logger.error(f"Failed to query tools from database: {e}")
+            # Return empty result on error
+            return ListToolsResponse(
+                tools=[],
+                total_count=0,
+                has_more=False,
+            ).model_dump(by_alias=True)
+
+        # -- Step 2: Convert to tool search results for scope filtering --
+        # (Scope filtering expects ToolSearchResult objects)
+        # First-Party
+        from mcpgateway.schemas import ToolSearchResult
+
+        search_results = []
+        for tool in all_tools:
+            server_name = None
+            server_id_val = None
+            if hasattr(tool, "gateway") and tool.gateway:
+                server_name = tool.gateway.name
+                server_id_val = tool.gateway.id
+            elif hasattr(tool, "gateway_name"):
+                server_name = tool.gateway_name
+                server_id_val = getattr(tool, "gateway_id", None)
+
+            search_results.append(
+                ToolSearchResult(
+                    tool_name=tool.name,
+                    description=tool.description or "",
+                    server_id=server_id_val,
+                    server_name=server_name,
+                    similarity_score=1.0,  # Not relevant for listing
+                )
+            )
+
+        # -- Step 3: Apply scope filtering (must be last gate) --
+        filtered_results = self._apply_scope_filtering(search_results, arguments.get("scope"))
+
+        # -- Step 4: Paginate --
+        total_count = len(filtered_results)
+        paginated = filtered_results[offset : offset + limit]
+        has_more = total_count > offset + limit
+
+        # -- Step 5: Map results to ToolSummary objects --
+        tool_summaries = self._map_to_tool_summaries(paginated, include_metrics)
+
+        return ListToolsResponse(
+            tools=tool_summaries,
+            total_count=total_count,
+            has_more=has_more,
+        ).model_dump(by_alias=True)
+
+    # ------------------------------------------------------------------
     # Stub handlers — return placeholder responses
     # Business logic will be implemented by other teams.
     # ------------------------------------------------------------------
-
-    async def _stub_list_tools(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Stub handler for list_tools meta-tool.
-
-        Args:
-            arguments: List parameters.
-
-        Returns:
-            Placeholder ListToolsResponse as dict.
-        """
-        return ListToolsResponse(
-            tools=[],
-            total_count=0,
-            has_more=False,
-        ).model_dump(by_alias=True)
 
     async def _stub_describe_tool(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
         """Stub handler for describe_tool meta-tool.

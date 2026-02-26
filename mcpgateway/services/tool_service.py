@@ -1824,13 +1824,10 @@ class ToolService:
         elif sort_by == "execution_count":
             # For execution_count sorting, we need to join with metrics and aggregate
             # This is more complex and requires a subquery
+            # First-Party
             from mcpgateway.db import ToolMetric
 
-            metrics_subq = (
-                select(ToolMetric.tool_id, func.count(ToolMetric.id).label("exec_count"))
-                .group_by(ToolMetric.tool_id)
-                .subquery()
-            )
+            metrics_subq = select(ToolMetric.tool_id, func.count(ToolMetric.id).label("exec_count")).group_by(ToolMetric.tool_id).subquery()
             query = query.outerjoin(metrics_subq, DbTool.id == metrics_subq.c.tool_id)
             order_col = func.coalesce(metrics_subq.c.exec_count, 0)
         else:  # Default to created_at
@@ -2138,8 +2135,7 @@ class ToolService:
 
         # Build categories from tags (treating tags as categories)
         categories = [
-            {"name": tag, "description": f"Tools tagged with {tag}", "tool_count": count}
-            for tag, count in sorted(tag_counts.items(), key=lambda x: (-x[1], x[0]))  # Sort by count desc, then name
+            {"name": tag, "description": f"Tools tagged with {tag}", "tool_count": count} for tag, count in sorted(tag_counts.items(), key=lambda x: (-x[1], x[0]))  # Sort by count desc, then name
         ]
 
         # Build tag frequency list

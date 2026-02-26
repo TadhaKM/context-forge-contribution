@@ -1046,3 +1046,19 @@ plugins:
     conditions: []
     config:
       context_key: jwt_claims
+
+  # CRT-based semantic tool router plugin
+  - name: "CRTRouter"
+    kind: "plugins.crt_router.crt_router.CRTRouterPlugin"
+    description: "CRT-based semantic tool router"
+    author: "Johnston"
+    version: "1.0.0"
+    hooks: ["tool_pre_invoke"]
+    mode: "permissive"
+    priority: 50
+    enabled: true
+    config:
+      calibration_path: "data/calibration/crt_model.json"
+      default_k: 10
+      default_threshold: 0.72
+      cache_enabled: true

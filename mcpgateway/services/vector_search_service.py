@@ -42,6 +42,7 @@ def _cosine_similarity_numpy(vec_a: List[float], vec_b: List[float]) -> float:
     Returns:
         Cosine similarity score clamped to [0.0, 1.0].
     """
+    # Third-Party
     import numpy as np  # noqa: E402  # Lazy import — transitive dep of pgvector, not declared in pyproject.toml
 
     a = np.asarray(vec_a, dtype=np.float64)
