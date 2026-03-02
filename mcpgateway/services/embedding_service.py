@@ -73,8 +73,7 @@ class EmbeddingService:
                 provider=self._provider_name,
                 config=OpenAIEmbeddingConfig(
                     model=self._model_name,
-                    # get_secret_value() called here — the LangChain boundary
-                    api_key=settings.embedding_api_key.get_secret_value(),
+                    api_key=settings.embedding_api_key,
                 ),
             )
             self._provider = EmbeddingProviderFactory.create(config)

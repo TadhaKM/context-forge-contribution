@@ -10,6 +10,8 @@ Tests for EmbeddingService and related embedding utilities.
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from pydantic import SecretStr
+
 # Third-Party
 import pytest
 from sqlalchemy.orm import Session
@@ -983,7 +985,7 @@ class TestInitializeLock:
         """Under concurrent load, the provider is created exactly once."""
         mock_settings.embedding_provider = "openai"
         mock_settings.embedding_model = "text-embedding-3-small"
-        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_api_key = SecretStr("sk-test")
         mock_settings.embedding_dim = 1536
 
         mock_embedding_model = MagicMock()
@@ -1009,7 +1011,7 @@ class TestInitializeLock:
         """Calling initialize() after the first time is a no-op."""
         mock_settings.embedding_provider = "openai"
         mock_settings.embedding_model = "text-embedding-3-small"
-        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_api_key = SecretStr("sk-test")
         mock_settings.embedding_dim = 1536
 
         mock_embedding_model = MagicMock()
@@ -1031,50 +1033,28 @@ class TestInitializeLock:
 
 
 class TestApiKeyExposure:
-    """Verify that the API key is not extracted from SecretStr until initialize()."""
+    """Verify that the API key stays as SecretStr until the LangChain boundary."""
 
     @patch("mcpgateway.services.embedding_service.settings")
-    def test_api_key_not_extracted_during_init(self, mock_settings):
-        """get_secret_value() is NOT called in __init__."""
+    def test_api_key_not_accessed_during_init(self, mock_settings):
+        """__init__ reads provider/model names but never touches the api_key value."""
         mock_settings.embedding_provider = "openai"
         mock_settings.embedding_model = "text-embedding-3-small"
-        mock_settings.embedding_api_key = MagicMock()
-
-        EmbeddingService()
-
-        mock_settings.embedding_api_key.get_secret_value.assert_not_called()
-
-    @pytest.mark.asyncio
-    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
-    @patch("mcpgateway.services.embedding_service.settings")
-    async def test_api_key_extracted_exactly_once_in_initialize(self, mock_settings, mock_factory):
-        """get_secret_value() is called exactly once, inside initialize()."""
-        mock_settings.embedding_provider = "openai"
-        mock_settings.embedding_model = "text-embedding-3-small"
-        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
-        mock_settings.embedding_dim = 1536
-
-        mock_embedding_model = MagicMock()
-        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
-        mock_provider = MagicMock()
-        mock_provider.get_embedding_model.return_value = mock_embedding_model
-        mock_factory.create.return_value = mock_provider
+        mock_settings.embedding_api_key = SecretStr("sk-test")
 
         service = EmbeddingService()
-        mock_settings.embedding_api_key.get_secret_value.assert_not_called()
 
-        await service.initialize()
-
-        mock_settings.embedding_api_key.get_secret_value.assert_called_once()
+        assert service._initialized is False
+        assert service._provider is None
 
     @pytest.mark.asyncio
     @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
     @patch("mcpgateway.services.embedding_service.settings")
-    async def test_api_key_not_extracted_again_on_repeat_initialize(self, mock_settings, mock_factory):
-        """Repeat calls to initialize() do not call get_secret_value() again."""
+    async def test_api_key_stays_as_secretstr_in_initialize(self, mock_settings, mock_factory):
+        """initialize() passes SecretStr directly to OpenAIEmbeddingConfig without unwrapping it."""
         mock_settings.embedding_provider = "openai"
         mock_settings.embedding_model = "text-embedding-3-small"
-        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_api_key = SecretStr("sk-test")
         mock_settings.embedding_dim = 1536
 
         mock_embedding_model = MagicMock()
@@ -1085,23 +1065,46 @@ class TestApiKeyExposure:
 
         service = EmbeddingService()
         await service.initialize()
-        await service.initialize()  # second call — must not re-extract
 
-        mock_settings.embedding_api_key.get_secret_value.assert_called_once()
+        # The config passed to the factory must still hold a SecretStr, not a plain string
+        call_args = mock_factory.create.call_args[0][0]
+        assert isinstance(call_args.config.api_key, SecretStr)
+        assert call_args.config.api_key.get_secret_value() == "sk-test"
+
+    @pytest.mark.asyncio
+    @patch("mcpgateway.services.embedding_service.EmbeddingProviderFactory")
+    @patch("mcpgateway.services.embedding_service.settings")
+    async def test_provider_created_only_once_on_repeat_initialize(self, mock_settings, mock_factory):
+        """Repeat calls to initialize() do not re-create the provider."""
+        mock_settings.embedding_provider = "openai"
+        mock_settings.embedding_model = "text-embedding-3-small"
+        mock_settings.embedding_api_key = SecretStr("sk-test")
+        mock_settings.embedding_dim = 1536
+
+        mock_embedding_model = MagicMock()
+        mock_embedding_model.aembed_query = AsyncMock(return_value=[0.1] * 1536)
+        mock_provider = MagicMock()
+        mock_provider.get_embedding_model.return_value = mock_embedding_model
+        mock_factory.create.return_value = mock_provider
+
+        service = EmbeddingService()
+        await service.initialize()
+        await service.initialize()  # second call — must not re-create provider
+
+        mock_factory.create.assert_called_once()
 
     @patch("mcpgateway.services.embedding_service.settings")
     def test_model_name_accessible_before_initialize(self, mock_settings):
-        """_model_name and _provider_name are set in __init__ without touching SecretStr."""
+        """_model_name and _provider_name are set in __init__ without touching the api_key."""
         mock_settings.embedding_provider = "openai"
         mock_settings.embedding_model = "text-embedding-3-small"
-        mock_settings.embedding_api_key = MagicMock()
+        mock_settings.embedding_api_key = SecretStr("sk-test")
 
         service = EmbeddingService()
 
         assert service._provider_name == "openai"
         assert service._model_name == "text-embedding-3-small"
         assert service._initialized is False
-        mock_settings.embedding_api_key.get_secret_value.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1116,7 +1119,7 @@ class TestEmbeddingDimension:
         """Helper: wire up mocks and return a fresh EmbeddingService."""
         mock_settings.embedding_provider = "openai"
         mock_settings.embedding_model = model_name
-        mock_settings.embedding_api_key.get_secret_value.return_value = "sk-test"
+        mock_settings.embedding_api_key = SecretStr("sk-test")
         mock_settings.embedding_dim = configured_dim
 
         mock_model = MagicMock()

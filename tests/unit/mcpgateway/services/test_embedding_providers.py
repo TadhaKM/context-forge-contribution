@@ -32,7 +32,7 @@ class TestOpenAIEmbeddingConfig:
     def test_default_values(self):
         """Test default configuration values."""
         config = svc.OpenAIEmbeddingConfig(api_key="sk-test-key")
-        assert config.api_key == "sk-test-key"
+        assert config.api_key.get_secret_value() == "sk-test-key"
         assert config.model == "text-embedding-3-small"
         assert config.dimensions is None
         assert config.base_url is None
@@ -49,7 +49,7 @@ class TestOpenAIEmbeddingConfig:
             timeout=30.0,
             max_retries=5,
         )
-        assert config.api_key == "sk-custom-key"
+        assert config.api_key.get_secret_value() == "sk-custom-key"
         assert config.model == "text-embedding-3-large"
         assert config.dimensions == 1024
         assert config.base_url == "https://custom.openai.com/v1"
@@ -184,7 +184,7 @@ class TestEmbeddingConfig:
         config = svc.EmbeddingConfig(provider="openai", config=openai_config)
         assert config.provider == "openai"
         assert isinstance(config.config, svc.OpenAIEmbeddingConfig)
-        assert config.config.api_key == "sk-test"
+        assert config.config.api_key.get_secret_value() == "sk-test"
 
     def test_openai_provider_with_dict_config(self):
         """Test creating EmbeddingConfig with OpenAI provider using dict."""
@@ -198,7 +198,7 @@ class TestEmbeddingConfig:
         )
         assert config.provider == "openai"
         assert isinstance(config.config, svc.OpenAIEmbeddingConfig)
-        assert config.config.api_key == "sk-test"
+        assert config.config.api_key.get_secret_value() == "sk-test"
         assert config.config.model == "text-embedding-3-large"
         assert config.config.dimensions == 512
 
