@@ -185,7 +185,7 @@ class MetaServerService:
             "list_tools": self._list_tools,
             "describe_tool": self._stub_describe_tool,
             "execute_tool": self._stub_execute_tool,
-            "get_tool_categories": self._stub_get_tool_categories,
+            "get_tool_categories": self._get_tool_categories,
             "get_similar_tools": self._get_similar_tools,
         }
 
@@ -278,7 +278,10 @@ class MetaServerService:
                         )
                     )
             finally:
-                db_gen.close()
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
         except Exception as e:
             logger.warning(f"Keyword search failed: {e}")
 
@@ -365,7 +368,10 @@ class MetaServerService:
                     .first()
                 )
             finally:
-                db_gen.close()
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
         except Exception as e:
             logger.warning(f"Failed to look up reference tool '{tool_name}': {e}")
 
@@ -388,7 +394,10 @@ class MetaServerService:
                 if tool_embedding is not None:
                     embedding_vector = tool_embedding.embedding
             finally:
-                db_gen.close()
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
         except Exception as e:
             logger.warning(f"Failed to retrieve embedding for tool '{tool_name}': {e}")
 
@@ -414,7 +423,10 @@ class MetaServerService:
                     db=db,
                 )
             finally:
-                db_gen.close()
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
         except Exception as e:
             logger.warning(f"Vector search for similar tools failed: {e}")
 
@@ -530,14 +542,23 @@ class MetaServerService:
             try:
                 tools = db.query(Tool).filter(Tool._computed_name.in_(tool_names)).all()
                 for tool in tools:
+                    # Extract tag strings from tag objects
+                    tags_list = tool.tags or []
+                    if tags_list and isinstance(tags_list[0], dict):
+                        # Tags are stored as dicts with 'id' and 'label', extract just the 'id'
+                        tags_list = [tag.get("id") or tag.get("label") for tag in tags_list if isinstance(tag, dict)]
+                    
                     metadata[tool.name] = {
-                        "tags": tool.tags or [],
+                        "tags": tags_list,
                         "visibility": tool.visibility or "public",
                         "team_id": tool.team_id,
                         "input_schema": tool.input_schema,
                     }
             finally:
-                db_gen.close()
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
         except Exception as e:
             logger.warning(f"Failed to fetch tool metadata for scope filtering: {e}")
 
@@ -563,7 +584,10 @@ class MetaServerService:
                     if any(t in tags for t in tool_tags):
                         matching.add(tool.name)
             finally:
-                db_gen.close()
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
         except Exception as e:
             logger.warning(f"Failed to fetch tools for tag filtering: {e}")
 
@@ -681,7 +705,10 @@ class MetaServerService:
                     all_tools = result
 
             finally:
-                db_gen.close()
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
         except Exception as e:
             logger.error(f"Failed to query tools from database: {e}")
             # Return empty result on error
@@ -740,50 +767,143 @@ class MetaServerService:
     # ------------------------------------------------------------------
 
     async def _stub_describe_tool(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Stub handler for describe_tool meta-tool.
+        """Delegate to MetaToolService for describe_tool implementation.
 
         Args:
             arguments: Describe parameters.
 
         Returns:
-            Placeholder DescribeToolResponse as dict.
+            DescribeToolResponse as dict from MetaToolService.
         """
-        tool_name = arguments.get("tool_name", "unknown")
-        return DescribeToolResponse(
-            name=tool_name,
-            description=f"Stub description for {tool_name}. Business logic not yet implemented.",
-        ).model_dump(by_alias=True)
+        # First-Party
+        from mcpgateway.services.meta_tool_service import MetaToolService
+
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                service = MetaToolService(db)
+                result = await service.describe_tool(
+                    tool_name=arguments.get("tool_name", ""),
+                    include_metrics=arguments.get("include_metrics", False),
+                    scope=arguments.get("scope"),
+                )
+                return result.model_dump(by_alias=True)
+            finally:
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
+        except Exception as e:
+            logger.error(f"Error delegating describe_tool to MetaToolService: {e}")
+            tool_name = arguments.get("tool_name", "unknown")
+            return DescribeToolResponse(
+                name=tool_name,
+                description=f"Error describing tool {tool_name}: {str(e)}",
+            ).model_dump(by_alias=True)
 
     async def _stub_execute_tool(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Stub handler for execute_tool meta-tool.
+        """Delegate to MetaToolService for execute_tool implementation.
 
         Args:
             arguments: Execution parameters.
 
         Returns:
-            Placeholder ExecuteToolResponse as dict.
+            ExecuteToolResponse as dict from MetaToolService.
         """
-        tool_name = arguments.get("tool_name", "unknown")
-        return ExecuteToolResponse(
-            tool_name=tool_name,
-            success=False,
-            result=None,
-            error="Meta-tool execute_tool is not yet implemented. Business logic pending.",
-        ).model_dump(by_alias=True)
+        # First-Party
+        from mcpgateway.services.meta_tool_service import MetaToolService
 
-    async def _stub_get_tool_categories(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Stub handler for get_tool_categories meta-tool.
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                service = MetaToolService(db)
+                result = await service.execute_tool(
+                    tool_name=arguments.get("tool_name", ""),
+                    arguments=arguments.get("arguments", {}),
+                    scope=arguments.get("scope"),
+                )
+                return result.model_dump(by_alias=True)
+            finally:
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
+        except Exception as e:
+            logger.error(f"Error delegating execute_tool to MetaToolService: {e}")
+            tool_name = arguments.get("tool_name", "unknown")
+            return ExecuteToolResponse(
+                tool_name=tool_name,
+                success=False,
+                result=None,
+                error=f"Error executing tool {tool_name}: {str(e)}",
+            ).model_dump(by_alias=True)
+
+    async def _get_tool_categories(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Get aggregated tool categories with counts from ToolService.
 
         Args:
-            arguments: Category query parameters.
+            arguments: Category query parameters (include_counts).
 
         Returns:
-            Placeholder GetToolCategoriesResponse as dict.
+            GetToolCategoriesResponse as dict with categories and counts.
         """
-        return GetToolCategoriesResponse(
-            categories=[],
-            total_categories=0,
-        ).model_dump(by_alias=True)
+        # First-Party
+        from mcpgateway.meta_server.schemas import ToolCategory
+        from mcpgateway.services.tool_service import ToolService
+
+        include_counts = arguments.get("include_counts", True)
+
+        try:
+            db_gen = get_db()
+            db = next(db_gen)
+            try:
+                tool_service = ToolService()
+                
+                # Call ToolService.get_tool_categories
+                result = tool_service.get_tool_categories(
+                    db=db,
+                    actor_scope="public_user",  # Default to public scope
+                )
+
+                # Transform to meta-tool response format
+                categories_list = []
+                if include_counts:
+                    categories_list = [
+                        ToolCategory(
+                            name=cat["name"],
+                            description=cat.get("description"),
+                            tool_count=cat.get("tool_count", 0),
+                        )
+                        for cat in result.get("categories", [])
+                    ]
+                else:
+                    # Without counts
+                    categories_list = [
+                        ToolCategory(
+                            name=cat["name"],
+                            description=cat.get("description"),
+                            tool_count=0,
+                        )
+                        for cat in result.get("categories", [])
+                    ]
+
+                return GetToolCategoriesResponse(
+                    categories=categories_list,
+                    total_categories=result.get("total_categories", 0),
+                ).model_dump(by_alias=True)
+            finally:
+                try:
+                    next(db_gen)
+                except StopIteration:
+                    pass
+        except Exception as e:
+            logger.error(f"Error getting tool categories: {e}")
+            return GetToolCategoriesResponse(
+                categories=[],
+                total_categories=0,
+            ).model_dump(by_alias=True)
 
 
 # Module-level singleton

@@ -96,6 +96,12 @@ class MetaToolService:
         if include_metrics:
             metrics = await self._fetch_tool_metrics(tool.id)
 
+        # Extract tag strings from database format
+        # Tags may be stored as [{'id': 'tag', 'label': 'tag'}, ...] or ['tag', ...]
+        tags_list = tool.tags or []
+        if tags_list and isinstance(tags_list[0], dict):
+            tags_list = [tag.get("id") or tag.get("label") for tag in tags_list if isinstance(tag, dict)]
+
         # Build response
         response = DescribeToolResponse(
             name=tool.name,
@@ -104,7 +110,7 @@ class MetaToolService:
             output_schema=tool.output_schema,
             server_id=server_id,
             server_name=server_name,
-            tags=tool.tags or [],
+            tags=tags_list,
             metrics=metrics,
             annotations=tool.annotations,
         )

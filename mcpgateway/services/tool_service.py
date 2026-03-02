@@ -2128,10 +2128,12 @@ class ToolService:
                 for tag in tool.tags:
                     if isinstance(tag, str):
                         tag_counts[tag] = tag_counts.get(tag, 0) + 1
-                    elif isinstance(tag, dict) and "name" in tag:
+                    elif isinstance(tag, dict):
                         # Support both List[str] and List[Dict] tag formats
-                        tag_name = tag["name"]
-                        tag_counts[tag_name] = tag_counts.get(tag_name, 0) + 1
+                        # Tags may have "name", "id", or "label" keys
+                        tag_name = tag.get("name") or tag.get("id") or tag.get("label")
+                        if tag_name:
+                            tag_counts[tag_name] = tag_counts.get(tag_name, 0) + 1
 
         # Build categories from tags (treating tags as categories)
         categories = [

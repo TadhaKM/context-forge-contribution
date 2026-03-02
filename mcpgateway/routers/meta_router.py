@@ -30,7 +30,16 @@ from mcpgateway.meta_server.schemas import (
     DescribeToolResponse,
     ExecuteToolRequest,
     ExecuteToolResponse,
+    GetSimilarToolsRequest,
+    GetSimilarToolsResponse,
+    GetToolCategoriesRequest,
+    GetToolCategoriesResponse,
+    ListToolsRequest,
+    ListToolsResponse,
+    SearchToolsRequest,
+    SearchToolsResponse,
 )
+from mcpgateway.meta_server.service import get_meta_server_service
 from mcpgateway.middleware.rbac import get_current_user_with_permissions
 from mcpgateway.services.logging_service import LoggingService
 from mcpgateway.services.meta_tool_service import MetaToolService
@@ -149,4 +158,168 @@ async def execute_tool(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except Exception as e:
         logger.error(f"Error executing tool {req.tool_name}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
+
+
+@router.post("/search_tools", response_model=SearchToolsResponse)
+async def search_tools(
+    req: SearchToolsRequest,
+    request: Request,
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+    x_scope: Optional[str] = Header(None, alias="X-Scope"),
+) -> SearchToolsResponse:
+    """Search for tools using hybrid semantic and keyword search.
+
+    Performs semantic search via embeddings + keyword fallback with scope filtering.
+
+    Args:
+        req: Search request parameters
+        request: FastAPI request object
+        current_user_ctx: Current user context with permissions
+        db: Database session
+        x_scope: Optional scope header for filtering
+
+    Returns:
+        SearchToolsResponse: Ranked search results
+
+    Raises:
+        HTTPException: If search fails
+    """
+    try:
+        meta_service = get_meta_server_service()
+        
+        # Build arguments dict with scope from header if provided
+        arguments = req.model_dump()
+        if x_scope:
+            try:
+                import json
+                arguments["scope"] = json.loads(x_scope)
+            except json.JSONDecodeError:
+                logger.warning(f"Invalid X-Scope header: {x_scope}")
+        
+        # Call the service handler
+        result = await meta_service._search_tools(arguments)
+        return SearchToolsResponse(**result)
+    except Exception as e:
+        logger.error(f"Error searching tools: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
+
+
+@router.post("/list_tools", response_model=ListToolsResponse)
+async def list_tools(
+    req: ListToolsRequest,
+    request: Request,
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+    x_scope: Optional[str] = Header(None, alias="X-Scope"),
+) -> ListToolsResponse:
+    """List tools with pagination, sorting, and filtering.
+
+    Args:
+        req: List request parameters
+        request: FastAPI request object
+        current_user_ctx: Current user context with permissions
+        db: Database session
+        x_scope: Optional scope header for filtering
+
+    Returns:
+        ListToolsResponse: Paginated tool list
+
+    Raises:
+        HTTPException: If listing fails
+    """
+    try:
+        meta_service = get_meta_server_service()
+        
+        # Build arguments dict with scope from header if provided
+        arguments = req.model_dump()
+        if x_scope:
+            try:
+                import json
+                arguments["scope"] = json.loads(x_scope)
+            except json.JSONDecodeError:
+                logger.warning(f"Invalid X-Scope header: {x_scope}")
+        
+        # Call the service handler
+        result = await meta_service._list_tools(arguments)
+        return ListToolsResponse(**result)
+    except Exception as e:
+        logger.error(f"Error listing tools: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
+
+
+@router.post("/get_similar_tools", response_model=GetSimilarToolsResponse)
+async def get_similar_tools(
+    req: GetSimilarToolsRequest,
+    request: Request,
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+    x_scope: Optional[str] = Header(None, alias="X-Scope"),
+) -> GetSimilarToolsResponse:
+    """Find tools similar to a reference tool using vector similarity.
+
+    Args:
+        req: Similarity search request
+        request: FastAPI request object
+        current_user_ctx: Current user context with permissions
+        db: Database session
+        x_scope: Optional scope header for filtering
+
+    Returns:
+        GetSimilarToolsResponse: Similar tools with scores
+
+    Raises:
+        HTTPException: If similarity search fails
+    """
+    try:
+        meta_service = get_meta_server_service()
+        
+        # Build arguments dict with scope from header if provided
+        arguments = req.model_dump()
+        if x_scope:
+            try:
+                import json
+                arguments["scope"] = json.loads(x_scope)
+            except json.JSONDecodeError:
+                logger.warning(f"Invalid X-Scope header: {x_scope}")
+        
+        # Call the service handler
+        result = await meta_service._get_similar_tools(arguments)
+        return GetSimilarToolsResponse(**result)
+    except Exception as e:
+        logger.error(f"Error finding similar tools: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
+
+
+@router.post("/get_tool_categories", response_model=GetToolCategoriesResponse)
+async def get_tool_categories(
+    req: GetToolCategoriesRequest,
+    request: Request,
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+) -> GetToolCategoriesResponse:
+    """Get aggregated tool categories with counts.
+
+    Args:
+        req: Category request parameters
+        request: FastAPI request object
+        current_user_ctx: Current user context with permissions
+        db: Database session
+
+    Returns:
+        GetToolCategoriesResponse: Categories with tool counts
+
+    Raises:
+        HTTPException: If category aggregation fails
+    """
+    try:
+        meta_service = get_meta_server_service()
+        
+        # Call the service handler
+        arguments = req.model_dump()
+        result = await meta_service._get_tool_categories(arguments)
+        return GetToolCategoriesResponse(**result)
+    except Exception as e:
+        logger.error(f"Error getting tool categories: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
