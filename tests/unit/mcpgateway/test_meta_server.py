@@ -413,14 +413,36 @@ class TestMetaServerService:
     def test_stub_describe_tool(self):
         """Test describe_tool stub returns placeholder response."""
         service = MetaServerService()
-        result = asyncio.run(service.handle_meta_tool_call("describe_tool", {"tool_name": "my_tool"}))
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        mock_response = DescribeToolResponse(name="my_tool", description="Stub description for my_tool")
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch("mcpgateway.services.meta_tool_service.MetaToolService.describe_tool", new_callable=AsyncMock, return_value=mock_response),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("describe_tool", {"tool_name": "my_tool"}))
         assert result["name"] == "my_tool"
         assert "Stub description" in result["description"]
 
     def test_stub_execute_tool(self):
         """Test execute_tool stub returns not-implemented response."""
         service = MetaServerService()
-        result = asyncio.run(service.handle_meta_tool_call("execute_tool", {"tool_name": "my_tool"}))
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        mock_response = ExecuteToolResponse(tool_name="my_tool", success=False, error="This action is not yet implemented")
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch("mcpgateway.services.meta_tool_service.MetaToolService.execute_tool", new_callable=AsyncMock, return_value=mock_response),
+        ):
+            result = asyncio.run(service.handle_meta_tool_call("execute_tool", {"tool_name": "my_tool"}))
         assert result["toolName"] == "my_tool"
         assert result["success"] is False
         assert "not yet implemented" in result["error"]
