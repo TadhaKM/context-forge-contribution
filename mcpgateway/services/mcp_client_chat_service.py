@@ -99,7 +99,7 @@ except ImportError:
     MistralAIEmbeddings = None  # type: ignore
 
 # Third-Party
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 # First-Party
 from mcpgateway.config import settings
@@ -603,7 +603,7 @@ class OpenAIEmbeddingConfig(BaseModel):
         'text-embedding-3-small'
     """
 
-    api_key: str = Field(..., description="OpenAI API key")
+    api_key: SecretStr = Field(..., description="OpenAI API key")
     base_url: Optional[str] = Field(None, description="Base URL for OpenAI-compatible endpoints")
     model: str = Field(default="text-embedding-3-small", description="Embedding model name")
     dimensions: Optional[int] = Field(None, gt=0, description="Embedding dimensions (for text-embedding-3 models)")
@@ -2036,7 +2036,7 @@ class OpenAIEmbeddingProvider:
         if self._embedding_model is None:
             try:
                 kwargs: Dict[str, Any] = {
-                    "api_key": self.config.api_key,
+                    "api_key": self.config.api_key.get_secret_value(),
                     "model": self.config.model,
                     "max_retries": self.config.max_retries,
                 }
