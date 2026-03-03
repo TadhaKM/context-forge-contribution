@@ -55,14 +55,110 @@
         "automountServiceAccountToken": {
           "type": "boolean",
           "description": "Mount the ServiceAccount token in pods",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "networkPolicies": {
+      "type": "object",
+      "description": "Ingress-focused NetworkPolicy controls for in-cluster services",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable NetworkPolicy resources rendered by the chart",
           "default": true
+        },
+        "postgres": {
+          "type": "object",
+          "description": "PostgreSQL NetworkPolicy controls",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowPgBouncer": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowPgAdmin": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowMigrationJob": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowUpgradeJobs": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowMonitoringExporter": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "redis": {
+          "type": "object",
+          "description": "Redis NetworkPolicy controls",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowRedisCommander": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowMonitoringExporter": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "pgbouncer": {
+          "type": "object",
+          "description": "PgBouncer NetworkPolicy controls",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowPgAdmin": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowMonitoringExporter": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "minio": {
+          "type": "object",
+          "description": "MinIO NetworkPolicy controls",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true
+            },
+            "allowUpgradeJobs": {
+              "type": "boolean",
+              "default": true
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
     },
     "mcpContextForge": {
       "type": "object",
-      "description": "MCP Context-Forge Gateway configuration",
+      "description": "ContextForge Gateway configuration",
       "properties": {
         "replicaCount": {
           "type": "integer",
@@ -330,7 +426,7 @@
             },
             "annotations": {
               "type": "object",
-              "description": "Ingress annotations",
+              "description": "Ingress annotations (merged on top of secure nginx defaults when TLS is enabled)",
               "additionalProperties": {
                 "type": "string"
               }
@@ -342,7 +438,7 @@
                 "enabled": {
                   "type": "boolean",
                   "description": "Enable TLS for ingress",
-                  "default": false
+                  "default": true
                 },
                 "secretName": {
                   "type": "string",
@@ -471,7 +567,7 @@
             "APP_NAME": {
               "type": "string",
               "description": "Application name",
-              "default": "MCP_Gateway"
+              "default": "ContextForge"
             },
             "HOST": {
               "type": "string",
@@ -628,6 +724,22 @@
               "description": "Enable air-gapped mode for UI assets (serve vendored CSS/JS files locally)",
               "default": "false"
             },
+            "MCPGATEWAY_UI_EMBEDDED": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Enable embedded UI mode (hides logout + team selector by default)",
+              "default": "false"
+            },
+            "MCPGATEWAY_UI_HIDE_SECTIONS": {
+              "type": "string",
+              "description": "CSV/JSON list of UI sections to hide (overview, servers, gateways, tools, prompts, resources, roots, mcp-registry, metrics, plugins, export-import, logs, version-info, maintenance, teams, users, agents, tokens, settings)",
+              "default": ""
+            },
+            "MCPGATEWAY_UI_HIDE_HEADER_ITEMS": {
+              "type": "string",
+              "description": "CSV/JSON list of header items to hide (logout, team_selector, user_identity, theme_toggle)",
+              "default": ""
+            },
             "MCPGATEWAY_ADMIN_API_ENABLED": {
               "type": "string",
               "enum": ["true", "false"],
@@ -783,6 +895,18 @@
               "type": "string",
               "description": "Transport types (comma-separated)",
               "default": "all"
+            },
+            "MCPGATEWAY_WS_RELAY_ENABLED": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Enable /ws JSON-RPC WebSocket relay endpoint",
+              "default": "false"
+            },
+            "MCPGATEWAY_REVERSE_PROXY_ENABLED": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Enable /reverse-proxy/* endpoints",
+              "default": "false"
             },
             "WEBSOCKET_PING_INTERVAL": {
               "type": "string",
@@ -944,6 +1068,103 @@
               "enum": ["true", "false"],
               "description": "Require authentication",
               "default": "true"
+            },
+            "ACCOUNT_LOCKOUT_NOTIFICATION_ENABLED": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Send account lockout notification emails",
+              "default": "true"
+            },
+            "PASSWORD_RESET_ENABLED": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Enable self-service forgot/reset password flow",
+              "default": "true"
+            },
+            "PASSWORD_RESET_TOKEN_EXPIRY_MINUTES": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "description": "Password reset token expiry in minutes",
+              "default": "60"
+            },
+            "PASSWORD_RESET_RATE_LIMIT": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "description": "Maximum password reset requests per email in each window",
+              "default": "5"
+            },
+            "PASSWORD_RESET_RATE_WINDOW_MINUTES": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "description": "Password reset request rate-limit window in minutes",
+              "default": "15"
+            },
+            "PASSWORD_RESET_INVALIDATE_SESSIONS": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Invalidate active sessions after successful password reset",
+              "default": "true"
+            },
+            "PASSWORD_RESET_MIN_RESPONSE_MS": {
+              "type": "string",
+              "pattern": "^[0-9]+$",
+              "description": "Minimum forgot-password response duration in milliseconds",
+              "default": "250"
+            },
+            "SMTP_ENABLED": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Enable SMTP delivery for auth notifications",
+              "default": "false"
+            },
+            "SMTP_HOST": {
+              "type": "string",
+              "description": "SMTP host",
+              "default": ""
+            },
+            "SMTP_PORT": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,4}$",
+              "description": "SMTP port",
+              "default": "587"
+            },
+            "SMTP_USER": {
+              "type": "string",
+              "description": "SMTP username",
+              "default": ""
+            },
+            "SMTP_PASSWORD": {
+              "type": "string",
+              "description": "SMTP password",
+              "default": ""
+            },
+            "SMTP_FROM_EMAIL": {
+              "type": "string",
+              "description": "Sender email for auth notifications",
+              "default": ""
+            },
+            "SMTP_FROM_NAME": {
+              "type": "string",
+              "description": "Sender display name for auth notifications",
+              "default": "ContextForge"
+            },
+            "SMTP_USE_TLS": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Use STARTTLS for SMTP connections",
+              "default": "true"
+            },
+            "SMTP_USE_SSL": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "description": "Use implicit SSL/TLS for SMTP connections",
+              "default": "false"
+            },
+            "SMTP_TIMEOUT_SECONDS": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "description": "SMTP timeout in seconds",
+              "default": "15"
             },
             "JWT_SECRET_KEY": {
               "type": "string",
@@ -1179,7 +1400,12 @@
             "storageClassName": {
               "type": "string",
               "description": "Storage class name",
-              "default": "manual"
+              "default": ""
+            },
+            "useReadWriteOncePod": {
+              "type": "boolean",
+              "description": "Prefer strict single-pod PVC mount semantics using ReadWriteOncePod when supported",
+              "default": true
             },
             "accessModes": {
               "type": "array",
@@ -1188,7 +1414,7 @@
                 "type": "string",
                 "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"]
               },
-              "default": ["ReadWriteMany"]
+              "default": ["ReadWriteOnce"]
             },
             "size": {
               "type": "string",
@@ -1243,6 +1469,31 @@
         "resources": {
           "$ref": "#/$defs/resources",
           "description": "Resource limits and requests"
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "description": "Grace period for PostgreSQL pod termination in seconds",
+          "minimum": 0,
+          "default": 120
+        },
+        "lifecycle": {
+          "type": "object",
+          "description": "Container lifecycle hooks for PostgreSQL",
+          "properties": {
+            "preStop": {
+              "type": "object",
+              "description": "PreStop hook configuration",
+              "properties": {
+                "enabled": {
+                  "type": "boolean",
+                  "description": "Run pg_ctl stop before termination",
+                  "default": true
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         },
         "probes": {
           "type": "object",
@@ -1518,6 +1769,33 @@
           },
           "additionalProperties": false
         },
+        "auth": {
+          "type": "object",
+          "description": "Redis authentication configuration",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Enable Redis password authentication",
+              "default": true
+            },
+            "existingSecret": {
+              "type": "string",
+              "description": "Existing Secret name for Redis password",
+              "default": ""
+            },
+            "passwordKey": {
+              "type": "string",
+              "description": "Secret key holding the Redis password",
+              "default": "REDIS_PASSWORD"
+            },
+            "password": {
+              "type": "string",
+              "description": "Redis password used when existingSecret is not set",
+              "default": "change-me-redis"
+            }
+          },
+          "additionalProperties": false
+        },
         "resources": {
           "$ref": "#/$defs/resources",
           "description": "Resource limits and requests"
@@ -1593,7 +1871,7 @@
         "enabled": {
           "type": "boolean",
           "description": "Enable PgAdmin",
-          "default": true
+          "default": false
         },
         "image": {
           "type": "object",
@@ -1695,7 +1973,7 @@
         "enabled": {
           "type": "boolean",
           "description": "Enable Redis Commander",
-          "default": true
+          "default": false
         },
         "image": {
           "type": "object",
@@ -1859,6 +2137,22 @@
           "maximum": 65535,
           "default": 8080
         },
+        "command": {
+          "type": "array",
+          "description": "Optional command override",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "args": {
+          "type": "array",
+          "description": "Optional args override",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "ingress": {
           "type": "object",
           "description": "Fast Time Server ingress configuration",
@@ -1898,7 +2192,7 @@
             },
             "annotations": {
               "type": "object",
-              "description": "Ingress annotations",
+              "description": "Ingress annotations (merged on top of secure nginx defaults when TLS is enabled)",
               "additionalProperties": { "type": "string" },
               "default": {}
             },
@@ -1909,7 +2203,7 @@
                 "enabled": {
                   "type": "boolean",
                   "description": "Enable TLS for ingress",
-                  "default": false
+                  "default": true
                 },
                 "secretName": {
                   "type": "string",
@@ -1943,6 +2237,36 @@
         }
       },
       "additionalProperties": false
+    },
+    "nginxProxy": {
+      "type": "object",
+      "description": "Optional nginx reverse-proxy profile values",
+      "additionalProperties": true
+    },
+    "monitoring": {
+      "type": "object",
+      "description": "Optional monitoring profile values",
+      "additionalProperties": true
+    },
+    "testing": {
+      "type": "object",
+      "description": "Optional testing profile values",
+      "additionalProperties": true
+    },
+    "benchmark": {
+      "type": "object",
+      "description": "Optional benchmark profile values",
+      "additionalProperties": true
+    },
+    "tls": {
+      "type": "object",
+      "description": "Optional TLS profile values",
+      "additionalProperties": true
+    },
+    "inspector": {
+      "type": "object",
+      "description": "Optional MCP inspector profile values",
+      "additionalProperties": true
     }
   },
   "$defs": {
