@@ -1,4 +1,4 @@
-# 🧪 ContextForge Testing Guide
+# 🧪 MCP Gateway Testing Guide
 
 This repository includes a comprehensive test suite organized by test type and purpose:
 

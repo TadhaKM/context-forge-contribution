@@ -1,14 +1,6 @@
 # Output Schema Test MCP Server
 
-> Authors: Teryl Taylor, Jonathan Springer
-
-A test MCP server for validating outputSchema field support in ContextForge.
-
-> **Warning:** This is an unsupported sample server for demonstration and testing only.
-> Never run untrusted MCP servers directly on your local filesystem — always use a
-> sandbox, container, or microVM (e.g. Docker, gVisor, Firecracker) with restricted
-> capabilities. Perform your own security evaluation before registering any remote MCP
-> server, including servers from public catalogs.
+A test MCP server for validating outputSchema field support in the MCP Gateway.
 
 ## Purpose
 
@@ -90,7 +82,7 @@ This will:
 
 ## Testing Output Schema Support
 
-### 1. Register with ContextForge
+### 1. Register with MCP Gateway
 
 ```bash
 # Add as a gateway peer
@@ -199,7 +191,7 @@ Add to `claude_desktop_config.json`:
 }
 ```
 
-### Via ContextForge
+### Via MCP Gateway
 
 Register as a gateway peer (see Testing section above).
 

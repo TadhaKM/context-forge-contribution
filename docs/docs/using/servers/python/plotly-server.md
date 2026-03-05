@@ -225,13 +225,13 @@ List supported chart types and features.
 
 ## Integration
 
-### With ContextForge
+### With MCP Gateway
 
 ```bash
 # Start the Plotly server via HTTP
 make serve-http
 
-# Register with ContextForge
+# Register with MCP Gateway
 curl -X POST http://localhost:8000/gateways \
   -H "Content-Type: application/json" \
   -d '{

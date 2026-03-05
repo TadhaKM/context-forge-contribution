@@ -1,2 +1,2 @@
 # -*- coding: utf-8 -*-
-"""Locust load testing package for ContextForge."""
+"""Locust load testing package for MCP Gateway."""

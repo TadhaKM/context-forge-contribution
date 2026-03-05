@@ -21,17 +21,11 @@ Examples:
 """
 
 # Standard
-import asyncio
 import base64
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-import hashlib
-import hmac
+from datetime import datetime, timezone
 import re
-import secrets
-import time
 from typing import Optional
-import urllib.parse
 import warnings
 
 # Third-Party
@@ -42,38 +36,17 @@ from sqlalchemy.orm import Session
 
 # First-Party
 from mcpgateway.config import settings
-from mcpgateway.db import (
-    EmailAuthEvent,
-    EmailTeam,
-    EmailTeamInvitation,
-    EmailTeamJoinRequest,
-    EmailTeamMember,
-    EmailTeamMemberHistory,
-    EmailUser,
-    PasswordResetToken,
-    PendingUserApproval,
-    Role,
-    SSOAuthSession,
-    TokenRevocation,
-    UserRole,
-    utc_now,
-)
+from mcpgateway.db import EmailAuthEvent, EmailTeam, EmailTeamMember, EmailUser, utc_now
 from mcpgateway.schemas import PaginationLinks, PaginationMeta
 from mcpgateway.services.argon2_service import Argon2PasswordService
-from mcpgateway.services.email_notification_service import AuthEmailNotificationService
 from mcpgateway.services.logging_service import LoggingService
-from mcpgateway.services.metrics import password_reset_completions_counter, password_reset_requests_counter
 from mcpgateway.utils.pagination import unified_paginate
 
 # Initialize logging
 logging_service = LoggingService()
 logger = logging_service.get_logger(__name__)
 
-# Strong references to background tasks to prevent GC before completion
-_background_tasks: set[asyncio.Task] = set()
-
 _GET_ALL_USERS_LIMIT = 10000
-_DUMMY_ARGON2_HASH = "$argon2id$v=19$m=65536,t=3,p=1$9x/nTs9D0R97+BI7BWP2Tg$V/40qCuaGh4i+94HpGpxJESEVs3IDpLzUqtNqRPuty4"
 
 
 @dataclass(frozen=True)
@@ -84,14 +57,6 @@ class UsersListResult:
     next_cursor: Optional[str] = None
     pagination: Optional[PaginationMeta] = None
     links: Optional[PaginationLinks] = None
-
-
-@dataclass(frozen=True)
-class PasswordResetRequestResult:
-    """Result for forgot-password requests."""
-
-    rate_limited: bool
-    email_sent: bool
 
 
 class EmailValidationError(Exception):
@@ -169,7 +134,6 @@ class EmailAuthService:
         """
         self.db = db
         self.password_service = Argon2PasswordService()
-        self.email_notification_service = AuthEmailNotificationService()
         self._role_service = None
         logger.debug("EmailAuthService initialized")
 
@@ -325,159 +289,6 @@ class EmailAuthService:
             raise PasswordValidationError("Password must contain at least one special character")
 
         return True
-
-    @staticmethod
-    def _hash_reset_token(token: str) -> str:
-        """Hash a plaintext password-reset token using SHA-256.
-
-        Args:
-            token: Plaintext reset token.
-
-        Returns:
-            str: Hex-encoded SHA-256 digest.
-        """
-        return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-    @staticmethod
-    def _minimum_reset_response_seconds() -> float:
-        """Get minimum forgot-password response duration.
-
-        Returns:
-            float: Minimum response duration in seconds.
-        """
-        min_ms = max(0, int(getattr(settings, "password_reset_min_response_ms", 250)))
-        return min_ms / 1000.0
-
-    @staticmethod
-    def _minimum_login_failure_seconds() -> float:
-        """Get minimum failed-login response duration.
-
-        Returns:
-            float: Minimum failure response duration in seconds.
-        """
-        min_ms = max(0, int(getattr(settings, "failed_login_min_response_ms", 250)))
-        return min_ms / 1000.0
-
-    async def _apply_failed_login_floor(self, start_time: float) -> None:
-        """Apply minimum failed-login response duration.
-
-        Args:
-            start_time: Monotonic timestamp when login processing started.
-        """
-        remaining = self._minimum_login_failure_seconds() - (time.monotonic() - start_time)
-        if remaining > 0:
-            await asyncio.sleep(remaining)
-
-    async def _verify_dummy_password_for_timing(self, password: str) -> None:
-        """Run dummy Argon2 verification to reduce observable timing differences.
-
-        Args:
-            password: User-supplied password candidate.
-        """
-        try:
-            await self.password_service.verify_password_async(password, _DUMMY_ARGON2_HASH)
-        except Exception as exc:  # nosec B110
-            logger.debug("Dummy password verification failed: %s", exc)
-
-    @staticmethod
-    def _build_forgot_password_url() -> str:
-        """Build the absolute forgot-password page URL.
-
-        Returns:
-            str: Absolute forgot-password URL.
-        """
-        app_domain = str(getattr(settings, "app_domain", "http://localhost:4444")).rstrip("/")
-        root_path = str(getattr(settings, "app_root_path", "")).rstrip("/")
-        return f"{app_domain}{root_path}/admin/forgot-password"
-
-    @staticmethod
-    def _build_reset_password_url(token: str) -> str:
-        """Build the absolute reset-password URL for a token.
-
-        Args:
-            token: Plaintext reset token.
-
-        Returns:
-            str: Absolute reset-password URL.
-        """
-        safe_token = urllib.parse.quote(token, safe="")
-        app_domain = str(getattr(settings, "app_domain", "http://localhost:4444")).rstrip("/")
-        root_path = str(getattr(settings, "app_root_path", "")).rstrip("/")
-        return f"{app_domain}{root_path}/admin/reset-password/{safe_token}"
-
-    async def _invalidate_user_auth_cache(self, email: str) -> None:
-        """Invalidate cached authentication data for a user.
-
-        Args:
-            email: User email for cache invalidation.
-        """
-        try:
-            # First-Party
-            from mcpgateway.cache.auth_cache import auth_cache  # pylint: disable=import-outside-toplevel
-
-            await asyncio.wait_for(asyncio.shield(auth_cache.invalidate_user(email)), timeout=5.0)
-        except asyncio.TimeoutError:
-            logger.warning("Auth cache invalidation timed out for %s - continuing", email)
-        except Exception as cache_error:  # nosec B110
-            logger.debug("Failed to invalidate auth cache for %s: %s", email, cache_error)
-
-    def _log_auth_event(
-        self,
-        event_type: str,
-        success: bool,
-        user_email: Optional[str],
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-        failure_reason: Optional[str] = None,
-        details: Optional[dict] = None,
-    ) -> None:
-        """Persist a custom authentication/security event.
-
-        Args:
-            event_type: Event type identifier.
-            success: Whether the event succeeded.
-            user_email: Related user email, if available.
-            ip_address: Source IP address.
-            user_agent: Source user agent string.
-            failure_reason: Failure detail when `success` is False.
-            details: Additional structured event payload.
-        """
-        try:
-            event = EmailAuthEvent(
-                user_email=user_email,
-                event_type=event_type,
-                success=success,
-                ip_address=ip_address,
-                user_agent=user_agent,
-                failure_reason=failure_reason,
-                details=orjson.dumps(details).decode() if details else None,
-            )
-            self.db.add(event)
-            self.db.commit()
-        except Exception as exc:
-            self.db.rollback()
-            logger.warning("Failed to persist auth event %s for %s: %s", event_type, user_email, exc)
-
-    def _recent_password_reset_request_count(self, email: str, now: datetime) -> int:
-        """Count recent password-reset requests for rate limiting.
-
-        Args:
-            email: Email to count requests for.
-            now: Current UTC timestamp.
-
-        Returns:
-            int: Number of reset requests in the current rate-limit window.
-        """
-        window_minutes = int(getattr(settings, "password_reset_rate_window_minutes", 15))
-        window_start = now - timedelta(minutes=window_minutes)
-        stmt = (
-            select(func.count(EmailAuthEvent.id))  # pylint: disable=not-callable
-            .where(EmailAuthEvent.event_type == "PASSWORD_RESET_REQUESTED")
-            .where(EmailAuthEvent.user_email == email)
-            .where(EmailAuthEvent.timestamp >= window_start)
-        )
-        count = self.db.execute(stmt).scalar()
-        return int(count or 0)
 
     async def get_user_by_email(self, email: str) -> Optional[EmailUser]:
         """Get user by email address.
@@ -675,7 +486,6 @@ class EmailAuthService:
             # await service.authenticate_user("user@example.com", "wrong_password")  # Returns: None
         """
         email = email.lower().strip()
-        start_time = time.monotonic()
 
         # Get user from database
         user = await self.get_user_by_email(email)
@@ -688,66 +498,43 @@ class EmailAuthService:
             if not user:
                 failure_reason = "User not found"
                 logger.info(f"Authentication failed for {email}: user not found")
-                await self._verify_dummy_password_for_timing(password)
-                await self._apply_failed_login_floor(start_time)
                 return None
 
             if not user.is_active:
                 failure_reason = "Account is disabled"
                 logger.info(f"Authentication failed for {email}: account disabled")
-                await self._verify_dummy_password_for_timing(password)
-                await self._apply_failed_login_floor(start_time)
                 return None
 
             is_protected_admin = user.is_admin and settings.protect_all_admins
 
-            # Enforce lockout for all accounts.  Protected admins are allowed
-            # to continue attempting login (feature-flagged via protect_all_admins)
-            # but their failed attempts are still tracked for audit purposes.
             if user.is_account_locked() and not is_protected_admin:
                 failure_reason = "Account is locked"
                 logger.info(f"Authentication failed for {email}: account locked")
-                await self._verify_dummy_password_for_timing(password)
-                await self._apply_failed_login_floor(start_time)
                 return None
+
+            # Clear lockout for protected admins so they can always attempt login
+            if is_protected_admin and user.is_account_locked():
+                logger.info(f"Clearing lockout for protected admin {email}")
+                user.reset_failed_attempts()
+                self.db.commit()
 
             # Verify password
             if not await self.password_service.verify_password_async(password, user.password_hash):
                 failure_reason = "Invalid password"
 
-                # Always increment failed attempts — including for protected admins
-                max_attempts = getattr(settings, "max_failed_login_attempts", 5)
-                lockout_duration = getattr(settings, "account_lockout_duration_minutes", 30)
+                # Increment failed attempts (skip for protected admins)
+                if not is_protected_admin:
+                    max_attempts = getattr(settings, "max_failed_login_attempts", 5)
+                    lockout_duration = getattr(settings, "account_lockout_duration_minutes", 30)
 
-                is_locked = user.increment_failed_attempts(max_attempts, lockout_duration)
+                    is_locked = user.increment_failed_attempts(max_attempts, lockout_duration)
 
-                if is_locked:
-                    logger.warning(f"Account locked for {email} after {max_attempts} failed attempts")
-                    failure_reason = "Account locked due to too many failed attempts"
-                    lockout_notifications_enabled = getattr(settings, "account_lockout_notification_enabled", True)
-                    if isinstance(lockout_notifications_enabled, bool) and lockout_notifications_enabled:
-                        locked_until_iso = user.locked_until.isoformat() if user.locked_until else "unknown"
-                        try:
-                            await self.email_notification_service.send_account_lockout_email(
-                                to_email=user.email,
-                                full_name=user.full_name,
-                                locked_until_iso=locked_until_iso,
-                                reset_url=self._build_forgot_password_url(),
-                            )
-                        except Exception as email_exc:
-                            logger.warning("Failed to send lockout notification for %s: %s", email, email_exc)
-                    self._log_auth_event(
-                        event_type="ACCOUNT_LOCKED",
-                        success=True,
-                        user_email=email,
-                        ip_address=ip_address,
-                        user_agent=user_agent,
-                        details={"locked_until": user.locked_until.isoformat() if user.locked_until else None},
-                    )
+                    if is_locked:
+                        logger.warning(f"Account locked for {email} after {max_attempts} failed attempts")
+                        failure_reason = "Account locked due to too many failed attempts"
 
                 self.db.commit()
                 logger.info(f"Authentication failed for {email}: invalid password")
-                await self._apply_failed_login_floor(start_time)
                 return None
 
             # Authentication successful
@@ -764,240 +551,6 @@ class EmailAuthService:
             auth_event = EmailAuthEvent.create_login_attempt(user_email=email, success=auth_success, ip_address=ip_address, user_agent=user_agent, failure_reason=failure_reason)
             self.db.add(auth_event)
             self.db.commit()
-
-    async def request_password_reset(self, email: str, ip_address: Optional[str] = None, user_agent: Optional[str] = None) -> PasswordResetRequestResult:
-        """Create a password reset token and send reset email when user exists.
-
-        The function intentionally returns generic outcomes to avoid account
-        enumeration while still allowing rate-limit enforcement.
-
-        Args:
-            email: User email requesting password reset.
-            ip_address: Source IP address.
-            user_agent: Source user agent string.
-
-        Returns:
-            PasswordResetRequestResult: Reset request processing outcome.
-        """
-        start_time = time.monotonic()
-        normalized_email = (email or "").lower().strip()
-        now = utc_now()
-        _ = self._hash_reset_token(secrets.token_urlsafe(32))
-
-        rate_limit = int(getattr(settings, "password_reset_rate_limit", 5))
-        is_rate_limited = bool(normalized_email and self._recent_password_reset_request_count(normalized_email, now) >= rate_limit)
-        if is_rate_limited:
-            password_reset_requests_counter.labels(outcome="rate_limited").inc()
-            self._log_auth_event(
-                event_type="PASSWORD_RESET_RATE_LIMITED",
-                success=False,
-                user_email=normalized_email or None,
-                ip_address=ip_address,
-                user_agent=user_agent,
-            )
-            remaining = self._minimum_reset_response_seconds() - (time.monotonic() - start_time)
-            if remaining > 0:
-                await asyncio.sleep(remaining)
-            return PasswordResetRequestResult(rate_limited=True, email_sent=False)
-
-        user = await self.get_user_by_email(normalized_email) if normalized_email else None
-        self._log_auth_event(
-            event_type="PASSWORD_RESET_REQUESTED",
-            success=True,
-            user_email=normalized_email or None,
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        email_sent = False
-        if user and user.is_active:
-            token_plaintext = secrets.token_urlsafe(48)
-            token_hash = self._hash_reset_token(token_plaintext)
-            expires_minutes = int(getattr(settings, "password_reset_token_expiry_minutes", 60))
-            expires_at = now + timedelta(minutes=expires_minutes)
-
-            existing_stmt = select(PasswordResetToken).where(PasswordResetToken.user_email == user.email).where(PasswordResetToken.used_at.is_(None)).where(PasswordResetToken.expires_at > now)
-            for existing in self.db.execute(existing_stmt).scalars().all():
-                existing.used_at = now
-
-            token_record = PasswordResetToken(
-                user_email=user.email,
-                token_hash=token_hash,
-                expires_at=expires_at,
-                ip_address=ip_address,
-                user_agent=user_agent,
-            )
-            self.db.add(token_record)
-            self.db.commit()
-
-            try:
-                email_sent = await self.email_notification_service.send_password_reset_email(
-                    to_email=user.email,
-                    full_name=user.full_name,
-                    reset_url=self._build_reset_password_url(token_plaintext),
-                    expires_minutes=expires_minutes,
-                )
-            except Exception as exc:
-                logger.warning("Failed to send password reset email to %s: %s", user.email, exc)
-
-            password_reset_requests_counter.labels(outcome="accepted").inc()
-            self._log_auth_event(
-                event_type="PASSWORD_RESET_EMAIL_SENT",
-                success=True,
-                user_email=user.email,
-                ip_address=ip_address,
-                user_agent=user_agent,
-                details={"token_hash": token_hash, "expires_at": expires_at.isoformat(), "email_sent": email_sent},
-            )
-        else:
-            password_reset_requests_counter.labels(outcome="accepted").inc()
-
-        remaining = self._minimum_reset_response_seconds() - (time.monotonic() - start_time)
-        if remaining > 0:
-            await asyncio.sleep(remaining)
-        return PasswordResetRequestResult(rate_limited=False, email_sent=email_sent)
-
-    async def validate_password_reset_token(self, token: str, ip_address: Optional[str] = None, user_agent: Optional[str] = None) -> PasswordResetToken:
-        """Validate a one-time password reset token.
-
-        Args:
-            token: Plaintext password reset token.
-            ip_address: Source IP address.
-            user_agent: Source user agent string.
-
-        Returns:
-            PasswordResetToken: Matching valid reset token record.
-
-        Raises:
-            AuthenticationError: If token is missing, invalid, used, or expired.
-        """
-        if not token:
-            password_reset_completions_counter.labels(outcome="invalid_token").inc()
-            self._log_auth_event("PASSWORD_RESET_ATTEMPTED", False, None, ip_address, user_agent, failure_reason="Missing token")
-            raise AuthenticationError("This reset link is invalid")
-
-        token_hash = self._hash_reset_token(token)
-        stmt = select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
-        reset_token = self.db.execute(stmt).scalar_one_or_none()
-
-        if not reset_token:
-            password_reset_completions_counter.labels(outcome="invalid_token").inc()
-            self._log_auth_event("PASSWORD_RESET_ATTEMPTED", False, None, ip_address, user_agent, failure_reason="Invalid token hash")
-            raise AuthenticationError("This reset link is invalid")
-
-        if not hmac.compare_digest(reset_token.token_hash, token_hash):
-            password_reset_completions_counter.labels(outcome="invalid_token").inc()
-            self._log_auth_event("PASSWORD_RESET_ATTEMPTED", False, reset_token.user_email, ip_address, user_agent, failure_reason="Token hash mismatch")
-            raise AuthenticationError("This reset link is invalid")
-
-        if reset_token.is_used():
-            password_reset_completions_counter.labels(outcome="used_token").inc()
-            self._log_auth_event("PASSWORD_RESET_ATTEMPTED", False, reset_token.user_email, ip_address, user_agent, failure_reason="Token already used")
-            raise AuthenticationError("This reset link has already been used")
-
-        if reset_token.is_expired():
-            password_reset_completions_counter.labels(outcome="expired_token").inc()
-            self._log_auth_event("PASSWORD_RESET_TOKEN_EXPIRED", False, reset_token.user_email, ip_address, user_agent, details={"token_hash": token_hash})
-            self._log_auth_event("PASSWORD_RESET_ATTEMPTED", False, reset_token.user_email, ip_address, user_agent, failure_reason="Token expired")
-            raise AuthenticationError("This reset link has expired")
-
-        self._log_auth_event("PASSWORD_RESET_ATTEMPTED", True, reset_token.user_email, ip_address, user_agent)
-        return reset_token
-
-    async def reset_password_with_token(self, token: str, new_password: str, ip_address: Optional[str] = None, user_agent: Optional[str] = None) -> bool:
-        """Complete password reset using a validated one-time token.
-
-        Args:
-            token: Plaintext password reset token.
-            new_password: New password value.
-            ip_address: Source IP address.
-            user_agent: Source user agent string.
-
-        Returns:
-            bool: True when password reset completed successfully.
-
-        Raises:
-            AuthenticationError: If token or associated user is invalid.
-            PasswordValidationError: If new password violates policy or reuse checks.
-        """
-        reset_token = await self.validate_password_reset_token(token, ip_address=ip_address, user_agent=user_agent)
-        user = await self.get_user_by_email(reset_token.user_email)
-        if not user or not user.is_active:
-            password_reset_completions_counter.labels(outcome="invalid_user").inc()
-            raise AuthenticationError("This reset link is invalid")
-
-        self.validate_password(new_password)
-        if getattr(settings, "password_prevent_reuse", True) and await self.password_service.verify_password_async(new_password, user.password_hash):
-            password_reset_completions_counter.labels(outcome="reused_password").inc()
-            raise PasswordValidationError("New password must be different from current password")
-
-        now = utc_now()
-        user.password_hash = await self.password_service.hash_password_async(new_password)
-        user.password_change_required = False
-        user.password_changed_at = now
-        user.failed_login_attempts = 0
-        user.locked_until = None
-
-        reset_token.used_at = now
-        outstanding_stmt = select(PasswordResetToken).where(PasswordResetToken.user_email == user.email).where(PasswordResetToken.id != reset_token.id).where(PasswordResetToken.used_at.is_(None))
-        for outstanding in self.db.execute(outstanding_stmt).scalars().all():
-            outstanding.used_at = now
-
-        self.db.commit()
-
-        if getattr(settings, "password_reset_invalidate_sessions", True):
-            await self._invalidate_user_auth_cache(user.email)
-
-        email_sent = False
-        try:
-            email_sent = await self.email_notification_service.send_password_reset_confirmation_email(to_email=user.email, full_name=user.full_name)
-        except Exception as exc:
-            logger.warning("Failed to send password reset confirmation for %s: %s", user.email, exc)
-
-        password_reset_completions_counter.labels(outcome="success").inc()
-        self._log_auth_event(
-            event_type="PASSWORD_RESET_COMPLETED",
-            success=True,
-            user_email=user.email,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            details={"email_sent": email_sent},
-        )
-        return True
-
-    async def unlock_user_account(self, email: str, unlocked_by: Optional[str] = None, ip_address: Optional[str] = None, user_agent: Optional[str] = None) -> EmailUser:
-        """Clear lockout state for a user account.
-
-        Args:
-            email: User email to unlock.
-            unlocked_by: Admin/user identifier who performed unlock.
-            ip_address: Source IP address.
-            user_agent: Source user agent string.
-
-        Returns:
-            EmailUser: Updated user record after unlock.
-
-        Raises:
-            ValueError: If the target user cannot be found.
-        """
-        normalized_email = email.lower().strip()
-        user = await self.get_user_by_email(normalized_email)
-        if not user:
-            raise ValueError(f"User {normalized_email} not found")
-
-        user.failed_login_attempts = 0
-        user.locked_until = None
-        user.updated_at = utc_now()
-        self.db.commit()
-        self._log_auth_event(
-            event_type="ACCOUNT_UNLOCKED",
-            success=True,
-            user_email=user.email,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            details={"unlocked_by": unlocked_by},
-        )
-        return user
 
     async def change_password(self, email: str, old_password: Optional[str], new_password: str, ip_address: Optional[str] = None, user_agent: Optional[str] = None) -> bool:
         """Change a user's password.
@@ -1059,9 +612,22 @@ class EmailAuthService:
 
             # Invalidate auth cache for user
             try:
-                await self._invalidate_user_auth_cache(email)
-            except Exception as cache_error:  # nosec B110 - best effort cache invalidation
-                logger.debug("Failed to invalidate auth cache on password change: %s", cache_error)
+                # Standard
+                import asyncio  # pylint: disable=import-outside-toplevel
+
+                # First-Party
+                from mcpgateway.cache.auth_cache import auth_cache  # pylint: disable=import-outside-toplevel
+
+                # Ensure cache invalidation runs before returning to avoid stale
+                # auth context being used by subsequent requests. Use a timeout
+                # to prevent blocking if Redis is slow or unresponsive.
+                # Shield the task to prevent cancellation on timeout - allows Redis
+                # operations to complete in background even if we stop waiting.
+                await asyncio.wait_for(asyncio.shield(auth_cache.invalidate_user(email)), timeout=5.0)
+            except asyncio.TimeoutError:
+                logger.warning(f"Auth cache invalidation timed out for {email} - continuing in background")
+            except Exception as cache_error:
+                logger.debug(f"Failed to invalidate auth cache on password change: {cache_error}")
 
             logger.info(f"Password changed successfully for {email}")
 
@@ -1761,27 +1327,6 @@ class EmailAuthService:
             except Exception as e:
                 logger.warning(f"Failed to delete role assignments for {email}: {e}")
 
-            # Reassign non-null audit FKs to another user so deleting this user does not
-            # break referential integrity for historical records.
-            replacement_row = self.db.query(EmailUser.email).filter(EmailUser.email != email).order_by(EmailUser.is_admin.desc(), EmailUser.created_at.asc()).first()
-            replacement_email = replacement_row[0] if replacement_row else None
-
-            if replacement_email:
-                self.db.query(EmailTeamInvitation).filter(EmailTeamInvitation.invited_by == email).update({EmailTeamInvitation.invited_by: replacement_email}, synchronize_session=False)
-                self.db.query(Role).filter(Role.created_by == email).update({Role.created_by: replacement_email}, synchronize_session=False)
-                self.db.query(UserRole).filter(UserRole.granted_by == email).update({UserRole.granted_by: replacement_email}, synchronize_session=False)
-                self.db.query(TokenRevocation).filter(TokenRevocation.revoked_by == email).update({TokenRevocation.revoked_by: replacement_email}, synchronize_session=False)
-
-            # Nullify nullable actor references.
-            self.db.query(EmailTeamMember).filter(EmailTeamMember.invited_by == email).update({EmailTeamMember.invited_by: None}, synchronize_session=False)
-            self.db.query(EmailTeamMemberHistory).filter(EmailTeamMemberHistory.action_by == email).update({EmailTeamMemberHistory.action_by: None}, synchronize_session=False)
-            self.db.query(EmailTeamJoinRequest).filter(EmailTeamJoinRequest.reviewed_by == email).update({EmailTeamJoinRequest.reviewed_by: None}, synchronize_session=False)
-            self.db.query(PendingUserApproval).filter(PendingUserApproval.approved_by == email).update({PendingUserApproval.approved_by: None}, synchronize_session=False)
-            self.db.query(SSOAuthSession).filter(SSOAuthSession.user_email == email).update({SSOAuthSession.user_email: None}, synchronize_session=False)
-
-            # Remove rows where this user is the primary subject.
-            self.db.query(EmailTeamJoinRequest).filter(EmailTeamJoinRequest.user_email == email).delete(synchronize_session=False)
-
             # Delete related auth events
             auth_events_stmt = delete(EmailAuthEvent).where(EmailAuthEvent.user_email == email)
             self.db.execute(auth_events_stmt)
@@ -1796,13 +1341,15 @@ class EmailAuthService:
 
             # Invalidate all auth caches for deleted user
             try:
+                # Standard
+                import asyncio  # pylint: disable=import-outside-toplevel
+
                 # First-Party
                 from mcpgateway.cache.auth_cache import auth_cache  # pylint: disable=import-outside-toplevel
 
-                for coro in [auth_cache.invalidate_user(email), auth_cache.invalidate_user_teams(email), auth_cache.invalidate_team_membership(email)]:
-                    task = asyncio.create_task(coro)
-                    _background_tasks.add(task)
-                    task.add_done_callback(_background_tasks.discard)
+                asyncio.create_task(auth_cache.invalidate_user(email))
+                asyncio.create_task(auth_cache.invalidate_user_teams(email))
+                asyncio.create_task(auth_cache.invalidate_team_membership(email))
             except Exception as cache_error:
                 logger.debug(f"Failed to invalidate cache on user delete: {cache_error}")
 

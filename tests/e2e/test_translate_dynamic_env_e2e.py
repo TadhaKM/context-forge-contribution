@@ -831,13 +831,8 @@ sys.stdout.flush()
         process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
         try:
-            # Poll until process exits or timeout (fast when it exits quickly, robust on slow CI)
-            timeout = 5.0
-            interval = 0.05
-            elapsed = 0.0
-            while process.poll() is None and elapsed < timeout:
-                await asyncio.sleep(interval)
-                elapsed += interval
+            # Wait longer to see if process exits
+            await asyncio.sleep(3)
 
             # Check if process is still running
             return_code = process.poll()

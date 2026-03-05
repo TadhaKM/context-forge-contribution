@@ -142,7 +142,7 @@ def _encode_float(obj: float) -> str:
         TOON float representation.
     """
     # Handle special float values - per TOON spec, these must be null
-    if obj != obj:  # noqa: PLR0124 - NaN check  # pylint: disable=comparison-with-itself
+    if obj != obj:  # NaN
         return "null"
     if obj == float("inf") or obj == float("-inf"):
         return "null"
@@ -802,7 +802,9 @@ def _decode_array(s: str) -> List[Any]:
     # Get remaining content, preserving indentation
     remaining = s[match.end():]
     # Strip just the leading space/newline after colon (": " or ":\n")
-    if remaining[:1] in (" ", "\n"):
+    if remaining.startswith(" "):
+        remaining = remaining[1:]
+    elif remaining.startswith("\n"):
         remaining = remaining[1:]
     remaining_stripped = remaining.strip()
 

@@ -31,8 +31,8 @@ import io
 import logging
 import os
 import pstats
-from pstats import SortKey
 import sys
+from pstats import SortKey
 from typing import Any, Dict, Tuple
 
 # Disable security warnings
@@ -227,11 +227,7 @@ async def profile_all_plugins(manager: PluginManager, show_details: bool = False
     plugins_info = []
     for plugin_config in manager.config.plugins:
         if plugin_config.mode != "disabled":
-            plugin_ref = manager.get_plugin(plugin_config.name)
-            if plugin_ref is None:
-                print(f"  Warning: Enabled plugin '{plugin_config.name}' not found in registry, skipping")
-                continue
-            plugins_info.append((plugin_config.name, plugin_ref.hooks))
+            plugins_info.append((plugin_config.name, plugin_config.hooks))
 
     print(f"\nProfiling {len(plugins_info)} enabled plugins...")
     print(f"Iterations per hook: {ITERATIONS}")

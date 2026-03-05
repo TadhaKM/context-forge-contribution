@@ -2,7 +2,7 @@
 """Location: ./tests/unit/mcpgateway/test_translate_grpc.py
 Copyright 2025
 SPDX-License-Identifier: Apache-2.0
-Authors: ContextForge Contributors
+Authors: MCP Gateway Contributors
 
 Tests for gRPC to MCP translation module.
 """

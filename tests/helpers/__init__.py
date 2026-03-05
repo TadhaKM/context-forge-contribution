@@ -1,2 +1,2 @@
 # -*- coding: utf-8 -*-
-"""Test helpers for ContextForge."""
+"""Test helpers for MCP Gateway."""

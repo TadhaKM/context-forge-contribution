@@ -46,7 +46,6 @@ from mcpgateway.plugins.framework.external.grpc.server.server import GrpcHealthS
 from mcpgateway.plugins.framework.external.grpc.tls_utils import create_server_credentials
 from mcpgateway.plugins.framework.external.mcp.server.server import ExternalPluginServer
 from mcpgateway.plugins.framework.models import GRPCServerConfig
-from mcpgateway.plugins.framework.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -237,7 +236,7 @@ async def run_server(
 def main() -> None:
     """Main entry point for the gRPC plugin server."""
     parser = argparse.ArgumentParser(
-        description="gRPC server for ContextForge external plugins",
+        description="gRPC server for MCP Gateway external plugins",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -261,7 +260,7 @@ Examples:
         "--config",
         "-c",
         type=str,
-        default=None,
+        default=os.environ.get("PLUGINS_CONFIG_PATH"),
         help="Path to plugins configuration file",
     )
     parser.add_argument(
@@ -296,11 +295,10 @@ Examples:
     )
 
     # Run the server
-    config_path = args.config or get_settings().config_path
     try:
         asyncio.run(
             run_server(
-                config_path=config_path,
+                config_path=args.config,
                 host=args.host,
                 port=args.port,
             )

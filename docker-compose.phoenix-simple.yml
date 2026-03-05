@@ -1,9 +1,9 @@
-# Simplified Phoenix Observability Stack for ContextForge
+# Simplified Phoenix Observability Stack for MCP Gateway
 #
 # Usage:
 #   Start Phoenix: docker-compose -f docker-compose.phoenix-simple.yml up -d
 #   Stop Phoenix: docker-compose -f docker-compose.phoenix-simple.yml down
-#   With ContextForge: docker-compose -f docker-compose.yml -f docker-compose.phoenix-simple.yml up -d
+#   With MCP Gateway: docker-compose -f docker-compose.yml -f docker-compose.phoenix-simple.yml up -d
 
 services:
   # ──────────────────────────────────────────────────────────────────────

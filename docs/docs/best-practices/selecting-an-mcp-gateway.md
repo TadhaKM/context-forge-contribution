@@ -1,20 +1,20 @@
-# How ContextForge Fits the Criteria for Selecting an Enterprise AI, Agent and MCP Gateway
+# How ContextForge Fits the Criteria for Selecting an Enterprise MCP Gateway
 
 A practical framework for evaluating MCP gateways, and how ContextForge addresses each criterion.
 
 ---
 
-## Why ContextForge?
+## Why an MCP Gateway?
 
-Organizations deploying AI agents face fragmented tool ecosystems, inconsistent security controls, and no centralized governance across agent interactions. What's needed is a way to federate tools, enforce policy, and deliver visibility across your AI infrastructure. ContextForge addresses this — an open source registry and proxy that centralizes governance, discovery, routing, and observability for MCP, A2A, and REST/gRPC services while optimizing agent and tool calling.
+Organizations deploying AI agents face fragmented tool ecosystems, inconsistent security controls, and no centralized governance across agent interactions. An MCP gateway provides the unified control plane: federating tools, enforcing policy, and delivering visibility across your AI infrastructure.
 
 This framework outlines what to evaluate and why each criterion matters.
 
 ---
 
-## MCP Gateway Landscape
+## The MCP Gateway Landscape
 
-The MCP gateway market has matured rapidly. Options range from managed SaaS platforms (Composio, MintMCP, Apigee MCP Hub) to cloud-native solutions (Azure API Management, Docker MCP Toolkit) to self-hosted open source (ContextForge, Lasso Security, Bifrost).
+The MCP gateway market has matured rapidly. Options range from managed SaaS platforms (Composio, MintMCP, Apigee MCP Gateway) to cloud-native solutions (Azure MCP Gateway, Docker MCP Gateway) to self-hosted open source (ContextForge, Lasso Security, Bifrost).
 
 ```mermaid
 flowchart TB
@@ -23,11 +23,11 @@ flowchart TB
         subgraph managed["Managed SaaS"]
             composio["Composio"]
             mintmcp["MintMCP"]
-            apigee["Apigee MCP Hub"]
+            apigee["Apigee MCP Gateway"]
         end
         subgraph cloud["Cloud-Native"]
-            azure["Azure API Management"]
-            docker["Docker MCP Toolkit"]
+            azure["Azure MCP Gateway"]
+            docker["Docker MCP Gateway"]
         end
         subgraph selfhosted["Self-Hosted Open Source"]
             contextforge["ContextForge"]
@@ -137,7 +137,7 @@ flowchart LR
 
     subgraph gate2["Gate 2: MCP Layer"]
         direction TB
-        gateway["ContextForge"]
+        gateway["MCP Gateway"]
         authz["Tool Authorization"]
         validate["Argument Validation"]
     end

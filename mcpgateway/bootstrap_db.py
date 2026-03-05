@@ -4,7 +4,7 @@ Copyright 2025
 SPDX-License-Identifier: Apache-2.0
 Authors: Madhav Kandukuri
 
-Database bootstrap/upgrade entry-point for ContextForge.
+Database bootstrap/upgrade entry-point for MCP Gateway.
 The script:
 
 1. Creates a synchronous SQLAlchemy ``Engine`` from ``settings.database_url``.
@@ -87,12 +87,7 @@ def _schema_looks_current(inspector) -> bool:
     Returns:
         True when expected columns exist for a recent schema version.
     """
-    return (
-        _column_exists(inspector, "tools", "display_name")
-        and _column_exists(inspector, "gateways", "oauth_config")
-        and _column_exists(inspector, "prompts", "custom_name")
-        and _column_exists(inspector, "sso_providers", "jwks_uri")
-    )
+    return _column_exists(inspector, "tools", "display_name") and _column_exists(inspector, "gateways", "oauth_config") and _column_exists(inspector, "prompts", "custom_name")
 
 
 @contextmanager
@@ -262,8 +257,6 @@ async def bootstrap_default_roles(conn: Connection) -> None:
                         "tools.execute",
                         "resources.read",
                         "prompts.read",
-                        "llm.read",
-                        "llm.invoke",
                         "a2a.read",
                         "gateways.create",
                         "servers.create",
@@ -300,14 +293,11 @@ async def bootstrap_default_roles(conn: Connection) -> None:
                         "gateways.read",
                         "servers.read",
                         "servers.use",
-                        "teams.read",
                         "teams.join",
                         "tools.read",
                         "tools.execute",
                         "resources.read",
                         "prompts.read",
-                        "llm.read",
-                        "llm.invoke",
                         "a2a.read",
                         "gateways.create",
                         "servers.create",
@@ -328,10 +318,6 @@ async def bootstrap_default_roles(conn: Connection) -> None:
                         "prompts.delete",
                         "a2a.delete",
                         "a2a.invoke",
-                        "tokens.create",
-                        "tokens.read",
-                        "tokens.update",
-                        "tokens.revoke",
                     ],
                     "is_system_role": True,
                 },
@@ -339,44 +325,14 @@ async def bootstrap_default_roles(conn: Connection) -> None:
                     "name": "viewer",
                     "description": "Read-only access to resources and admin UI",
                     "scope": "team",
-                    "permissions": [
-                        "admin.dashboard",
-                        "gateways.read",
-                        "servers.read",
-                        "teams.read",
-                        "teams.join",
-                        "tools.read",
-                        "resources.read",
-                        "prompts.read",
-                        "llm.read",
-                        "a2a.read",
-                        "tokens.create",
-                        "tokens.read",
-                        "tokens.update",
-                        "tokens.revoke",
-                    ],
+                    "permissions": ["admin.dashboard", "gateways.read", "servers.read", "teams.join", "tools.read", "resources.read", "prompts.read", "a2a.read"],
                     "is_system_role": True,
                 },
                 {
                     "name": "platform_viewer",
                     "description": "Read-only access to resources and admin UI",
                     "scope": "global",
-                    "permissions": [
-                        "admin.dashboard",
-                        "gateways.read",
-                        "servers.read",
-                        "teams.read",
-                        "teams.join",
-                        "tools.read",
-                        "resources.read",
-                        "prompts.read",
-                        "llm.read",
-                        "a2a.read",
-                        "tokens.create",
-                        "tokens.read",
-                        "tokens.update",
-                        "tokens.revoke",
-                    ],
+                    "permissions": ["admin.dashboard", "gateways.read", "servers.read", "teams.join", "tools.read", "resources.read", "prompts.read", "a2a.read"],
                     "is_system_role": True,
                 },
             ]

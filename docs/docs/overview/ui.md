@@ -1,6 +1,6 @@
 # Admin UI
 
-ContextForge includes a built-in Admin UI for managing all entities in real time via a web browser.
+MCP Gateway includes a built-in Admin UI for managing all entities in real time via a web browser.
 
 ---
 

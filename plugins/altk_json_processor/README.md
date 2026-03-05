@@ -1,4 +1,4 @@
-# ALTKJsonProcessor for ContextForge
+# ALTKJsonProcessor for Context Forge MCP Gateway
 
 > Author: Jason Tsay
 > Version: 0.1.0

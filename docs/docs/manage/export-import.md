@@ -1,12 +1,12 @@
 # Configuration Export & Import
 
-ContextForge provides comprehensive configuration export and import capabilities for backup, disaster recovery, environment promotion, and configuration management workflows.
+MCP Gateway provides comprehensive configuration export and import capabilities for backup, disaster recovery, environment promotion, and configuration management workflows.
 
 ---
 
 ## 🎯 Overview
 
-The export/import system enables complete backup and restoration of your ContextForge configuration including:
+The export/import system enables complete backup and restoration of your MCP Gateway configuration including:
 
 - **Tools** (locally created REST API tools)
 - **Gateways** (peer gateway connections)

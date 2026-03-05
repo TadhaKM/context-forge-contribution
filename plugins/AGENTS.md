@@ -99,7 +99,7 @@ plugins:
 
 ```bash
 PLUGINS_ENABLED=true
-PLUGINS_CONFIG_FILE=plugins/config.yaml
+PLUGIN_CONFIG_FILE=plugins/config.yaml
 ```
 
 ## Configuration Schema

@@ -4,7 +4,7 @@ Copyright 2025
 SPDX-License-Identifier: Apache-2.0
 Authors: Mihai Criveti
 
-Middleware package for ContextForge.
+Middleware package for MCP Gateway.
 Contains various middleware components for request processing.
 """
 

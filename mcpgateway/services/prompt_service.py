@@ -18,6 +18,7 @@ It handles:
 import binascii
 from datetime import datetime, timezone
 from functools import lru_cache
+import os
 from string import Formatter
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Union
@@ -39,10 +40,9 @@ from mcpgateway.db import get_for_update
 from mcpgateway.db import Prompt as DbPrompt
 from mcpgateway.db import PromptMetric, PromptMetricsHourly, server_prompt_association
 from mcpgateway.observability import create_span
-from mcpgateway.plugins.framework import get_plugin_manager, GlobalContext, PluginContextTable, PluginManager, PromptHookType, PromptPosthookPayload, PromptPrehookPayload
+from mcpgateway.plugins.framework import GlobalContext, PluginContextTable, PluginManager, PromptHookType, PromptPosthookPayload, PromptPrehookPayload
 from mcpgateway.schemas import PromptCreate, PromptRead, PromptUpdate, TopPerformer
 from mcpgateway.services.audit_trail_service import get_audit_trail_service
-from mcpgateway.services.base_service import BaseService
 from mcpgateway.services.event_service import EventService
 from mcpgateway.services.logging_service import LoggingService
 from mcpgateway.services.metrics_cleanup_service import delete_metrics_in_batches, pause_rollup_during_purge
@@ -171,7 +171,7 @@ class PromptLockConflictError(PromptError):
     """
 
 
-class PromptService(BaseService):
+class PromptService:
     """Service for managing prompt templates.
 
     Handles:
@@ -181,8 +181,6 @@ class PromptService(BaseService):
     - Resource embedding
     - Active/inactive status management
     """
-
-    _visibility_model_cls = DbPrompt
 
     def __init__(self) -> None:
         """
@@ -204,7 +202,15 @@ class PromptService(BaseService):
         self._event_service = EventService(channel_name="mcpgateway:prompt_events")
         # Use the module-level singleton for template caching
         self._jinja_env = _get_jinja_env()
-        self._plugin_manager: PluginManager | None = get_plugin_manager()
+        # Initialize plugin manager with env overrides for testability
+        env_flag = os.getenv("PLUGINS_ENABLED")
+        if env_flag is not None:
+            env_enabled = env_flag.strip().lower() in {"1", "true", "yes", "on"}
+            plugins_enabled = env_enabled
+        else:
+            plugins_enabled = settings.plugins_enabled
+        config_file = os.getenv("PLUGIN_CONFIG_FILE", getattr(settings, "plugin_config_file", "plugins/config.yaml"))
+        self._plugin_manager: PluginManager | None = PluginManager(config_file) if plugins_enabled else None
 
     async def initialize(self) -> None:
         """Initialize the service."""
@@ -575,6 +581,7 @@ class PromptService(BaseService):
                     "prompt_name": db_prompt.name,
                     "visibility": visibility,
                 },
+                db=db,
             )
 
             db_prompt.team = self._get_team_name(db, db_prompt.team_id)
@@ -608,6 +615,7 @@ class PromptService(BaseService):
                 user_email=owner_email,
                 error=ie,
                 custom_fields={"prompt_name": prompt.name},
+                db=db,
             )
             raise ie
         except PromptNameConflictError as se:
@@ -621,6 +629,7 @@ class PromptService(BaseService):
                 user_id=created_by,
                 user_email=owner_email,
                 custom_fields={"prompt_name": prompt.name, "visibility": visibility},
+                db=db,
             )
             raise se
         except Exception as e:
@@ -635,6 +644,7 @@ class PromptService(BaseService):
                 user_email=owner_email,
                 error=e,
                 custom_fields={"prompt_name": prompt.name},
+                db=db,
             )
             raise PromptError(f"Failed to register prompt: {str(e)}")
 
@@ -951,6 +961,7 @@ class PromptService(BaseService):
                 "visibility": visibility,
                 "conflict_strategy": conflict_strategy,
             },
+            db=db,
         )
 
         return stats
@@ -1032,10 +1043,48 @@ class PromptService(BaseService):
         if not include_inactive:
             query = query.where(DbPrompt.enabled)
 
-        query = await self._apply_access_control(query, db, user_email, token_teams, team_id)
+        # Apply team-based access control if user_email is provided OR token_teams is explicitly set
+        # This ensures unauthenticated requests with token_teams=[] only see public prompts
+        if user_email is not None or token_teams is not None:  # empty-string user_email -> public-only filtering (secure default)
+            # Use token_teams if provided (for MCP/API token access), otherwise look up from DB
+            if token_teams is not None:
+                team_ids = token_teams
+            elif user_email:
+                team_service = TeamManagementService(db)
+                user_teams = await team_service.get_user_teams(user_email)
+                team_ids = [team.id for team in user_teams]
+            else:
+                team_ids = []
 
-        if visibility:
-            query = query.where(DbPrompt.visibility == visibility)
+            # Check if this is a public-only token (empty teams array)
+            # Public-only tokens can ONLY see public resources - no owner access
+            is_public_only_token = token_teams is not None and len(token_teams) == 0
+
+            if team_id:
+                # User requesting specific team - verify access
+                if team_id not in team_ids:
+                    return ([], None)
+                access_conditions = [
+                    and_(DbPrompt.team_id == team_id, DbPrompt.visibility.in_(["team", "public"])),
+                ]
+                # Only include owner access for non-public-only tokens with user_email
+                if not is_public_only_token and user_email:
+                    access_conditions.append(and_(DbPrompt.team_id == team_id, DbPrompt.owner_email == user_email))
+                query = query.where(or_(*access_conditions))
+            else:
+                # General access: public prompts + team prompts (+ owner prompts if not public-only token)
+                access_conditions = [
+                    DbPrompt.visibility == "public",
+                ]
+                # Only include owner access for non-public-only tokens with user_email
+                if not is_public_only_token and user_email:
+                    access_conditions.append(DbPrompt.owner_email == user_email)
+                if team_ids:
+                    access_conditions.append(and_(DbPrompt.team_id.in_(team_ids), DbPrompt.visibility.in_(["team", "public"])))
+                query = query.where(or_(*access_conditions))
+
+            if visibility:
+                query = query.where(DbPrompt.visibility == visibility)
 
         # Add tag filtering if tags are provided (supports both List[str] and List[Dict] formats)
         if tags:
@@ -1364,8 +1413,8 @@ class PromptService(BaseService):
         if is_public_only_token:
             return False  # Already checked public above
 
-        # Owner can access their own private prompts
-        if visibility == "private" and prompt_owner_email and prompt_owner_email == user_email:
+        # Owner can always access their own prompts
+        if prompt_owner_email and prompt_owner_email == user_email:
             return True
 
         # Team prompts: check team membership (matches list_prompts behavior)
@@ -1623,6 +1672,7 @@ class PromptService(BaseService):
                         "tenant_id": tenant_id,
                         "server_id": server_id,
                     },
+                    db=db,
                 )
 
                 # Set success attributes on span
@@ -1731,7 +1781,7 @@ class PromptService(BaseService):
 
             visibility = prompt_update.visibility or prompt.visibility
             team_id = prompt_update.team_id or prompt.team_id
-            owner_email = prompt.owner_email or user_email
+            owner_email = prompt_update.owner_email or prompt.owner_email or user_email
 
             candidate_custom_name = prompt.custom_name
 
@@ -1854,6 +1904,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt.id),
                 custom_fields={"prompt_name": prompt.name, "version": prompt.version},
+                db=db,
             )
 
             prompt.team = self._get_team_name(db, prompt.team_id)
@@ -1881,6 +1932,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=pe,
+                db=db,
             )
             raise
         except IntegrityError as ie:
@@ -1896,6 +1948,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=ie,
+                db=db,
             )
             raise ie
         except PromptNotFoundError as e:
@@ -1911,6 +1964,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=e,
+                db=db,
             )
             raise e
         except PromptNameConflictError as pnce:
@@ -1926,6 +1980,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=pnce,
+                db=db,
             )
             raise pnce
         except Exception as e:
@@ -1940,6 +1995,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=e,
+                db=db,
             )
             raise PromptError(f"Failed to update prompt: {str(e)}")
 
@@ -2041,6 +2097,7 @@ class PromptService(BaseService):
                     resource_type="prompt",
                     resource_id=str(prompt.id),
                     custom_fields={"prompt_name": prompt.name, "enabled": prompt.enabled},
+                    db=db,
                 )
 
             prompt.team = self._get_team_name(db, prompt.team_id)
@@ -2055,6 +2112,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=e,
+                db=db,
             )
             raise e
         except PromptLockConflictError:
@@ -2075,6 +2133,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=e,
+                db=db,
             )
             raise PromptError(f"Failed to set prompt state: {str(e)}")
 
@@ -2138,6 +2197,7 @@ class PromptService(BaseService):
                 "prompt_name": prompt.name,
                 "include_inactive": include_inactive,
             },
+            db=db,
         )
 
         return prompt_data
@@ -2229,6 +2289,7 @@ class PromptService(BaseService):
                     "prompt_name": prompt_name,
                     "purge_metrics": purge_metrics,
                 },
+                db=db,
             )
 
             # Invalidate cache after successful deletion
@@ -2252,6 +2313,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=pe,
+                db=db,
             )
             raise
         except Exception as e:
@@ -2267,6 +2329,7 @@ class PromptService(BaseService):
                     resource_type="prompt",
                     resource_id=str(prompt_id),
                     error=e,
+                    db=db,
                 )
                 raise e
 
@@ -2280,6 +2343,7 @@ class PromptService(BaseService):
                 resource_type="prompt",
                 resource_id=str(prompt_id),
                 error=e,
+                db=db,
             )
             raise PromptError(f"Failed to delete prompt: {str(e)}")
 

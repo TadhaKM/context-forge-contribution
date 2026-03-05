@@ -1,7 +1,7 @@
 # HTTPX Client Benchmarks
 
 Benchmark suite for testing HTTPX client performance patterns, connection pooling,
-and optimal configuration for high-concurrency ContextForge deployments.
+and optimal configuration for high-concurrency MCP Gateway deployments.
 
 ## Overview
 
@@ -168,7 +168,7 @@ Based on extensive benchmarking:
 
 ## Recommended Configuration
 
-Based on benchmarks, for ContextForge:
+Based on benchmarks, for MCP Gateway:
 
 ```bash
 # Optimal for high-throughput
@@ -215,7 +215,7 @@ Ensure your test server is running:
 # Start fast-time-server
 ./fast-time-server -transport=dual -port 8101
 
-# Or start ContextForge
+# Or start MCP Gateway
 make dev
 ```
 

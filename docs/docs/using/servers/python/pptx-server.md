@@ -51,10 +51,10 @@ make serve-combined
 make serve-http-only
 ```
 
-### Integration with ContextForge
+### Integration with MCP Gateway
 
 ```bash
-# Register with ContextForge
+# Register with MCP Gateway
 curl -X POST http://localhost:4444/servers \
   -H "Content-Type: application/json" \
   -d '{

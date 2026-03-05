@@ -1,6 +1,6 @@
 # Deployment Overview
 
-This section explains how to deploy ContextForge in various environments - from local development to cloud-native platforms like Kubernetes, IBM Code Engine, AWS, and Azure.
+This section explains how to deploy MCP Gateway in various environments - from local development to cloud-native platforms like Kubernetes, IBM Code Engine, AWS, and Azure.
 
 ---
 
@@ -18,7 +18,7 @@ This section explains how to deploy ContextForge in various environments - from 
 
 ## 🗺 Deployment Options
 
-ContextForge supports multiple deployment strategies:
+MCP Gateway supports multiple deployment strategies:
 
 | Method                                | Description                                                                               |
 | ------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -38,7 +38,7 @@ ContextForge supports multiple deployment strategies:
 
 ## 🛠 Runtime Configuration
 
-ContextForge loads configuration from:
+MCP Gateway loads configuration from:
 
 - `.env` file (in project root or mounted at `/app/.env`)
 - Environment variables (overrides `.env`)

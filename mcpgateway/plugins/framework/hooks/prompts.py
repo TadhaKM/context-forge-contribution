@@ -2,7 +2,7 @@
 """Location: ./mcpgateway/plugins/hooks/prompts.py
 Copyright 2025
 SPDX-License-Identifier: Apache-2.0
-Authors: Teryl Taylor, Fred Araujo
+Authors: Teryl Taylor
 
 Pydantic models for prompt plugins.
 This module implements the pydantic models associated with
@@ -11,15 +11,14 @@ the base plugin layer including configurations, and contexts.
 
 # Standard
 from enum import Enum
-from typing import Any, Optional
+from typing import Optional
 
 # Third-Party
-from pydantic import Field, field_validator
+from pydantic import Field
 
 # First-Party
+from mcpgateway.common.models import PromptResult
 from mcpgateway.plugins.framework.models import PluginPayload, PluginResult
-from mcpgateway.plugins.framework.protocols import PromptResultLike  # noqa: F401  # pylint: disable=unused-import
-from mcpgateway.plugins.framework.utils import coerce_nested
 
 
 class PromptHookType(str, Enum):
@@ -80,39 +79,27 @@ class PromptPosthookPayload(PluginPayload):
 
     Attributes:
         prompt_id (str): The prompt ID.
-        result (Any): The prompt result (accepts any PromptResultLike-satisfying object).
+        result (PromptResult): The prompt after its template is rendered.
 
-    Examples:
-        >>> from types import SimpleNamespace
-        >>> result = SimpleNamespace(messages=[], description=None)
+     Examples:
+        >>> from mcpgateway.common.models import PromptResult, Message, TextContent
+        >>> msg = Message(role="user", content=TextContent(type="text", text="Hello World"))
+        >>> result = PromptResult(messages=[msg])
         >>> payload = PromptPosthookPayload(prompt_id="123", result=result)
         >>> payload.prompt_id
+        '123'
+        >>> payload.result.messages[0].content.text
+        'Hello World'
+        >>> from mcpgateway.common.models import PromptResult, Message, TextContent
+        >>> msg = Message(role="assistant", content=TextContent(type="text", text="Test output"))
+        >>> r = PromptResult(messages=[msg])
+        >>> p = PromptPosthookPayload(prompt_id="123", result=r)
+        >>> p.prompt_id
         '123'
     """
 
     prompt_id: str
-    result: Any  # Satisfies PromptResultLike protocol (messages, description attributes)
-
-    @field_validator("result", mode="before")
-    @classmethod
-    def _coerce_result(cls, v: Any) -> Any:
-        """Convert nested dicts to objects with attribute access.
-
-        When deserializing from JSON (external server flows), ``result``
-        arrives as a plain dict.  This validator converts it to a
-        :class:`~mcpgateway.plugins.framework.utils.StructuredData` so
-        that plugin code like ``payload.result.messages[0].content.text``
-        works regardless of the transport.
-
-        Args:
-            v: The raw value for the ``result`` field.
-
-        Returns:
-            The coerced value with attribute access, or the original value.
-        """
-        if isinstance(v, dict):
-            return coerce_nested(v)
-        return v
+    result: PromptResult
 
 
 PromptPrehookResult = PluginResult[PromptPrehookPayload]

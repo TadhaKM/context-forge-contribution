@@ -85,7 +85,7 @@ config:
   payload_templates:
     violation: |
       {
-        "alert": "ContextForge Violation",
+        "alert": "MCP Gateway Violation",
         "severity": "warning",
         "message": "{{violation.reason}}: {{violation.description}}",
         "plugin": "{{plugin_name}}",

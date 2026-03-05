@@ -1,11 +1,11 @@
-# ContextForge Performance Testing Makefile
+# MCP Gateway Performance Testing Makefile
 # Simple entrypoint for all performance testing operations
 
 .PHONY: help install check test quick heavy baseline compare clean list
 
 # Default target
 help:
-	@echo "ContextForge Performance Testing"
+	@echo "MCP Gateway Performance Testing"
 	@echo "================================"
 	@echo ""
 	@echo "Quick Start:"
