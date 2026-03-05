@@ -6281,6 +6281,132 @@ class AuditTrail(Base):
         Index("idx_audit_review", "requires_review", "timestamp"),
     )
 
+# ---------------------------------------------------------------------------
+# Dynamic Server models
+# ---------------------------------------------------------------------------
+
+
+class DynamicRule(Base):
+    """A single filtering rule attached to a DynamicServer.
+
+    Rules define how tools, resources, and prompts are selected when a
+    dynamic server's catalog is evaluated at query time.  Three matching
+    strategies are supported:
+
+    * ``"tag"``   — match entities whose tags contain *value*.
+    * ``"regex"`` — match entities whose name or description matches *value*
+      as a regular-expression pattern.
+    * ``"llm"``   — use *value* as an LLM prompt for semantic selection.
+
+    Attributes:
+        id: UUID primary key.
+        dynamic_server_id: FK → DynamicServer; cascades on delete.
+        rule_type: One of ``"tag"``, ``"regex"``, ``"llm"``.
+        entity_type: One of ``"tool"``, ``"resource"``, ``"prompt"``.
+        value: The tag label, regex pattern, or LLM prompt string.
+        created_at: UTC timestamp of creation.
+
+    Examples:
+        >>> rule = DynamicRule(
+        ...     dynamic_server_id="server-uuid",
+        ...     rule_type="tag",
+        ...     entity_type="tool",
+        ...     value="finance",
+        ... )
+        >>> rule.rule_type
+        'tag'
+    """
+
+    __tablename__ = "dynamic_rules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    dynamic_server_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("dynamic_servers.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    rule_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    # Back-reference to parent server
+    server: Mapped["DynamicServer"] = relationship("DynamicServer", back_populates="rules")
+
+
+class DynamicServer(Base):
+    """A virtual MCP server whose catalog is computed from rules at query time.
+
+    A dynamic server does not directly own tools, resources, or prompts.
+    Instead its :attr:`rules` list is evaluated against the live entity
+    catalog whenever the server is queried, producing a filtered view.
+
+    Attributes:
+        id: UUID primary key.
+        name: Human-readable server name; unique per (team_id, owner_email).
+        description: Optional free-text description.
+        enabled: Whether the server is active (soft-disable flag).
+        refresh_interval: Optional catalog refresh interval in seconds.
+        visibility: Access visibility level — ``"public"`` or ``"private"``.
+        team_id: FK → email_teams; ``SET NULL`` on team deletion.
+        owner_email: Email address of the owning user.
+        created_at: UTC creation timestamp.
+        updated_at: UTC last-modified timestamp.
+        created_by: Username/email of the creator.
+        modified_by: Username/email of the last modifier.
+        version: Optimistic-lock version counter.
+        rules: One-to-many relationship to :class:`DynamicRule`; cascade
+            delete removes all rules when the server is deleted.
+
+    Examples:
+        >>> server = DynamicServer(name="finance-tools", owner_email="a@example.com")
+        >>> server.name
+        'finance-tools'
+        >>> server.owner_email
+        'a@example.com'
+    """
+
+    __tablename__ = "dynamic_servers"
+
+    # Primary key
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+
+    # Core fields
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    refresh_interval: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    # Access control
+    visibility: Mapped[str] = mapped_column(String(20), nullable=False, default="public")
+    team_id: Mapped[Optional[str]] = mapped_column(
+        String(36),
+        ForeignKey("email_teams.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    owner_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+    # Audit fields
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+    created_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    modified_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+    # Relationships
+    rules: Mapped[List["DynamicRule"]] = relationship(
+        "DynamicRule",
+        back_populates="server",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    __table_args__ = (
+        UniqueConstraint("team_id", "owner_email", "name", name="uq_dynamic_servers_team_owner_name"),
+        Index("idx_dynamic_servers_created_at_id", "created_at", "id"),
+    )
 
 if __name__ == "__main__":
     # Wait for database to be ready before initializing
