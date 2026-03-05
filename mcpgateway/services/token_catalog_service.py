@@ -15,7 +15,6 @@ Examples:
 """
 
 # Standard
-import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import math
@@ -27,7 +26,6 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 # First-Party
-from mcpgateway.config import settings
 from mcpgateway.db import EmailApiToken, EmailUser, TokenRevocation, TokenUsageLog, utc_now
 from mcpgateway.services.logging_service import LoggingService
 from mcpgateway.utils.create_jwt_token import create_jwt_token
@@ -35,9 +33,6 @@ from mcpgateway.utils.create_jwt_token import create_jwt_token
 # Initialize logging
 logging_service = LoggingService()
 logger = logging_service.get_logger(__name__)
-
-# Strong references to background tasks to prevent GC before completion
-_background_tasks: set[asyncio.Task] = set()
 
 
 class TokenScope:
@@ -225,7 +220,7 @@ class TokenCatalogService:
 
         This internal method creates a properly formatted JWT token with all
         necessary claims including user identity, scopes, team membership,
-        and expiration. The token follows ContextForge JWT structure.
+        and expiration. The token follows the MCP Gateway JWT structure.
 
         Args:
             user_email: User's email address for the token subject
@@ -453,27 +448,18 @@ class TokenCatalogService:
             if not membership:
                 raise ValueError(f"User {user_email} is not an active member of team {team_id}. Only team members can create tokens for the team.")
 
-        # Check for duplicate active token name for this user within the same team scope,
-        # matching DB constraint uq_email_api_tokens_user_name_team (user_email, name, team_id).
-        # team_id=None tokens are scoped to the global (no-team) bucket.
-        if team_id:
-            name_check = and_(EmailApiToken.user_email == user_email, EmailApiToken.name == name, EmailApiToken.team_id == team_id, EmailApiToken.is_active.is_(True))
-        else:
-            name_check = and_(EmailApiToken.user_email == user_email, EmailApiToken.name == name, EmailApiToken.team_id.is_(None), EmailApiToken.is_active.is_(True))
-        existing_token = self.db.execute(select(EmailApiToken).where(name_check)).scalar_one_or_none()
+        # Check for duplicate active token name for this user+team
+        existing_token = self.db.execute(
+            select(EmailApiToken).where(and_(EmailApiToken.user_email == user_email, EmailApiToken.name == name, EmailApiToken.team_id == team_id, EmailApiToken.is_active.is_(True)))
+        ).scalar_one_or_none()
 
         if existing_token:
-            scope_label = f"team '{team_id}'" if team_id else "the global scope (no team)"
-            raise ValueError(f"Token with name '{name}' already exists for user {user_email} in {scope_label}. Token names must be unique per user per team. Please choose a different name.")
+            raise ValueError(f"Token with name '{name}' already exists for user {user_email} in team {team_id}. Please choose a different name.")
 
         # CALCULATE EXPIRATION DATE
         expires_at = None
         if expires_in_days:
             expires_at = utc_now() + timedelta(days=expires_in_days)
-
-        # Enforce expiration requirement if configured
-        if settings.require_token_expiration and not expires_at:
-            raise ValueError("Token expiration is required by server policy (REQUIRE_TOKEN_EXPIRATION=true). Please specify an expiration date for the token.")
 
         jti = str(uuid.uuid4())  # Unique JWT ID
         # Generate JWT token with all necessary claims
@@ -846,12 +832,13 @@ class TokenCatalogService:
 
         # Invalidate auth cache for revoked token
         try:
+            # Standard
+            import asyncio  # pylint: disable=import-outside-toplevel
+
             # First-Party
             from mcpgateway.cache.auth_cache import auth_cache  # pylint: disable=import-outside-toplevel
 
-            task = asyncio.create_task(auth_cache.invalidate_revocation(token.jti))
-            _background_tasks.add(task)
-            task.add_done_callback(_background_tasks.discard)
+            asyncio.create_task(auth_cache.invalidate_revocation(token.jti))
         except Exception as cache_error:
             logger.debug(f"Failed to invalidate auth cache for revoked token: {cache_error}")
 
@@ -888,12 +875,13 @@ class TokenCatalogService:
         self.db.commit()
 
         try:
+            # Standard
+            import asyncio  # pylint: disable=import-outside-toplevel
+
             # First-Party
             from mcpgateway.cache.auth_cache import auth_cache  # pylint: disable=import-outside-toplevel
 
-            task = asyncio.create_task(auth_cache.invalidate_revocation(token.jti))
-            _background_tasks.add(task)
-            task.add_done_callback(_background_tasks.discard)
+            asyncio.create_task(auth_cache.invalidate_revocation(token.jti))
         except Exception as cache_error:
             logger.debug(f"Failed to invalidate auth cache: {cache_error}")
 
@@ -963,6 +951,13 @@ class TokenCatalogService:
 
         self.db.add(usage_log)
         self.db.commit()
+
+        # Update token last_used timestamp
+        token = self.db.execute(select(EmailApiToken).where(EmailApiToken.jti == jti)).scalar_one_or_none()
+
+        if token:
+            token.last_used = utc_now()
+            self.db.commit()
 
     async def get_token_usage_stats(self, user_email: str, token_id: Optional[str] = None, days: int = 30) -> dict:
         """Get token usage statistics.

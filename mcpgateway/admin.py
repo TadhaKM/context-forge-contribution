@@ -4,8 +4,8 @@ Copyright 2025
 SPDX-License-Identifier: Apache-2.0
 Authors: Mihai Criveti
 
-Admin UI Routes for ContextForge AI Gateway.
-This module contains all the administrative UI endpoints for ContextForge AI Gateway.
+Admin UI Routes for MCP Gateway.
+This module contains all the administrative UI endpoints for the MCP Gateway.
 It provides a comprehensive interface for managing servers, tools, resources,
 prompts, gateways, and roots through RESTful API endpoints. The module handles
 all aspects of CRUD operations for these entities, including creation,
@@ -23,17 +23,14 @@ import binascii
 from collections import defaultdict
 import csv
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache, wraps
+from functools import wraps
 import html
-import inspect
 import io
-import json
 import logging
 import math
 import os
 from pathlib import Path
 import re
-import secrets
 import tempfile
 import time
 from typing import Any
@@ -68,7 +65,7 @@ from mcpgateway.cache.a2a_stats_cache import a2a_stats_cache
 from mcpgateway.cache.global_config_cache import global_config_cache
 from mcpgateway.common.models import LogLevel
 from mcpgateway.common.validators import SecurityValidator
-from mcpgateway.config import settings, UI_HIDABLE_HEADER_ITEMS, UI_HIDABLE_SECTIONS, UI_HIDE_SECTION_ALIASES
+from mcpgateway.config import settings
 from mcpgateway.db import A2AAgent as DbA2AAgent
 from mcpgateway.db import EmailApiToken, EmailTeam, extract_json_field
 from mcpgateway.db import Gateway as DbGateway
@@ -124,6 +121,7 @@ from mcpgateway.services.argon2_service import Argon2PasswordService
 from mcpgateway.services.audit_trail_service import get_audit_trail_service
 from mcpgateway.services.catalog_service import catalog_service
 from mcpgateway.services.email_auth_service import AuthenticationError, EmailAuthService, PasswordValidationError
+from mcpgateway.services.embedding_service import index_tool_fire_and_forget
 from mcpgateway.services.encryption_service import get_encryption_service
 from mcpgateway.services.export_service import ExportError, ExportService
 from mcpgateway.services.gateway_service import GatewayConnectionError, GatewayDuplicateConflictError, GatewayNameConflictError, GatewayNotFoundError, GatewayService
@@ -134,7 +132,6 @@ from mcpgateway.services.logging_service import LoggingService
 from mcpgateway.services.mcp_session_pool import get_mcp_session_pool
 from mcpgateway.services.oauth_manager import OAuthManager
 from mcpgateway.services.performance_service import get_performance_service
-from mcpgateway.services.permission_service import PermissionService
 from mcpgateway.services.plugin_service import get_plugin_service
 from mcpgateway.services.prompt_service import PromptNameConflictError, PromptNotFoundError, PromptService
 from mcpgateway.services.resource_service import ResourceNotFoundError, ResourceService, ResourceURIConflictError
@@ -154,7 +151,6 @@ from mcpgateway.utils.passthrough_headers import PassthroughHeadersError
 from mcpgateway.utils.retry_manager import ResilientHttpClient
 from mcpgateway.utils.security_cookies import clear_auth_cookie, CookieTooLargeError, set_auth_cookie
 from mcpgateway.utils.services_auth import decode_auth
-from mcpgateway.utils.sqlalchemy_modifier import json_contains_tag_expr
 from mcpgateway.utils.validate_signature import sign_data
 from mcpgateway.utils.verify_credentials import verify_jwt_token_cached
 
@@ -188,113 +184,6 @@ except ImportError:
 # This will be set by main.py when it imports admin_router
 logging_service: Optional[LoggingService] = None
 LOGGER: logging.Logger = logging.getLogger("mcpgateway.admin")
-
-UI_SECTION_TO_TABS: Dict[str, tuple[str, ...]] = {
-    "overview": ("overview",),
-    "servers": ("catalog",),
-    "gateways": ("gateways",),
-    "tools": ("tools", "tool-ops"),
-    "prompts": ("prompts",),
-    "resources": ("resources",),
-    "roots": ("roots",),
-    "mcp-registry": ("mcp-registry",),
-    "metrics": ("metrics",),
-    "plugins": ("plugins",),
-    "export-import": ("export-import",),
-    "logs": ("logs",),
-    "version-info": ("version-info",),
-    "maintenance": ("maintenance",),
-    "teams": ("teams",),
-    "users": ("users",),
-    "agents": ("a2a-agents", "grpc-services"),
-    "tokens": ("tokens",),
-    "settings": ("llm-settings",),
-}
-UI_EMBEDDED_DEFAULT_HIDDEN_HEADER_ITEMS: frozenset[str] = frozenset({"logout", "team_selector"})
-UI_HIDE_SECTIONS_COOKIE_NAME = "mcpgateway_ui_hide_sections"
-UI_HIDE_SECTIONS_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 days
-
-
-def _normalize_ui_hide_values(raw: Any, valid_values: frozenset[str], aliases: Optional[Dict[str, str]] = None) -> set[str]:
-    """Normalize UI hide values from CSV/list input into a validated set.
-
-    Args:
-        raw: Source value (CSV string, iterable, or ``None``).
-        valid_values: Allowed normalized values.
-        aliases: Optional alias mapping to canonical values.
-
-    Returns:
-        set[str]: Lowercase validated values with aliases resolved.
-    """
-    if raw is None:
-        return set()
-
-    tokens: list[str] = []
-    if isinstance(raw, str):
-        tokens = [item.strip() for item in raw.split(",")]
-    elif isinstance(raw, (list, tuple, set)):
-        tokens = [str(item).strip() for item in raw]
-    else:
-        return set()
-
-    normalized: set[str] = set()
-    for token in tokens:
-        if not token:
-            continue
-        item = token.lower()
-        if aliases:
-            item = aliases.get(item, item)
-        if item in valid_values:
-            normalized.add(item)
-    return normalized
-
-
-def get_ui_visibility_config(request: Request) -> Dict[str, Any]:
-    """Build final UI visibility settings for the current admin request.
-
-    Args:
-        request: Incoming FastAPI request.
-
-    Returns:
-        Dict[str, Any]: Hidden sections/header items/tabs plus cookie update intent.
-    """
-    hidden_sections = _normalize_ui_hide_values(getattr(settings, "mcpgateway_ui_hide_sections", []), UI_HIDABLE_SECTIONS, UI_HIDE_SECTION_ALIASES)
-    hidden_header_items = _normalize_ui_hide_values(getattr(settings, "mcpgateway_ui_hide_header_items", []), UI_HIDABLE_HEADER_ITEMS)
-
-    if bool(getattr(settings, "mcpgateway_ui_embedded", False)):
-        hidden_header_items.update(UI_EMBEDDED_DEFAULT_HIDDEN_HEADER_ITEMS)
-
-    query_ui_hide_raw = request.query_params.get("ui_hide")
-    query_ui_hide_values = _normalize_ui_hide_values(query_ui_hide_raw, UI_HIDABLE_SECTIONS, UI_HIDE_SECTION_ALIASES) if query_ui_hide_raw is not None else set()
-
-    if query_ui_hide_raw is not None:
-        # Query override is additive and also becomes the persisted session value.
-        hidden_sections.update(query_ui_hide_values)
-    else:
-        cookie_ui_hide_raw = request.cookies.get(UI_HIDE_SECTIONS_COOKIE_NAME)
-        hidden_sections.update(_normalize_ui_hide_values(cookie_ui_hide_raw, UI_HIDABLE_SECTIONS, UI_HIDE_SECTION_ALIASES))
-
-    hidden_tabs: set[str] = set()
-    for section in hidden_sections:
-        hidden_tabs.update(UI_SECTION_TO_TABS.get(section, ()))
-
-    cookie_action: Optional[str] = None
-    cookie_value: Optional[str] = None
-    if query_ui_hide_raw is not None:
-        # Empty query clears persisted overrides.
-        if query_ui_hide_values:
-            cookie_action = "set"
-            cookie_value = ",".join(sorted(query_ui_hide_values))
-        else:
-            cookie_action = "delete"
-
-    return {
-        "hidden_sections": sorted(hidden_sections),
-        "hidden_header_items": sorted(hidden_header_items),
-        "hidden_tabs": sorted(hidden_tabs),
-        "cookie_action": cookie_action,
-        "cookie_value": cookie_value,
-    }
 
 
 def set_logging_service(service: LoggingService):
@@ -361,27 +250,6 @@ grpc_service_mgr: Optional[Any] = GrpcService() if (settings.mcpgateway_grpc_ena
 rate_limit_storage = defaultdict(list)
 
 
-@lru_cache(maxsize=1)
-def load_sri_hashes() -> Dict[str, str]:
-    """Load SRI hashes from sri_hashes.json file.
-
-    Uses lru_cache to ensure the file is only read once per process.
-
-    Returns:
-        Dict[str, str]: Dictionary mapping resource names to SRI hash strings.
-                       Returns empty dict if file not found or invalid.
-    """
-    try:
-        sri_file = Path(__file__).parent / "sri_hashes.json"
-        if sri_file.exists():
-            with sri_file.open("r") as f:
-                return json.load(f)
-    except Exception as e:
-        LOGGER.warning("Failed to load SRI hashes: %s", e)
-
-    return {}
-
-
 def _normalize_team_id(team_id: Optional[str]) -> Optional[str]:
     """Validate and normalize team IDs for UI endpoints.
 
@@ -418,34 +286,6 @@ def _validated_team_id_param(team_id: Optional[str] = Query(None, description="F
         return _normalize_team_id(team_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid team ID") from exc
-
-
-def _build_admin_redirect(root_path: str, fragment: str, *, error: Optional[str] = None, include_inactive: bool = False, team_id: Optional[str] = None) -> str:
-    """Build an admin redirect URL preserving query parameters.
-
-    Args:
-        root_path: The root path prefix for the application.
-        fragment: The URL fragment/hash (e.g. "tools", "catalog").
-        error: Optional error message to include as a query parameter.
-        include_inactive: Whether the include_inactive flag was set.
-        team_id: Optional team ID to preserve in the redirect.
-
-    Returns:
-        A fully constructed redirect URL string.
-    """
-    params: dict[str, str] = {}
-    if error:
-        params["error"] = error
-    if include_inactive:
-        params["include_inactive"] = "true"
-    if team_id:
-        try:
-            params["team_id"] = _normalize_team_id(team_id)
-        except ValueError:
-            pass
-    query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote) if params else ""
-    sep = "/?" if query else ""
-    return f"{root_path}/admin{sep}{query}#{fragment}"
 
 
 def get_client_ip(request: Request) -> str:
@@ -582,8 +422,6 @@ def rate_limit(requests_per_minute: Optional[int] = None):
         Returns:
             The wrapped function with rate limiting applied
         """
-        signature_params = inspect.signature(func_to_wrap).parameters.values()
-        accepts_request = any(param.name == "request" or param.kind == inspect.Parameter.VAR_KEYWORD for param in signature_params)
 
         @wraps(func_to_wrap)
         async def wrapper(*args, request: Optional[Request] = None, **kwargs):
@@ -619,9 +457,8 @@ def rate_limit(requests_per_minute: Optional[int] = None):
                     detail=f"Rate limit exceeded. Maximum {limit} requests per minute.",
                 )
             rate_limit_storage[client_ip].append(current_time)
-            if accepts_request:
-                return await func_to_wrap(*args, request=request, **kwargs)
-            return await func_to_wrap(*args, **kwargs)
+            # IMPORTANT: forward request to the real endpoint
+            return await func_to_wrap(*args, request=request, **kwargs)
 
         return wrapper
 
@@ -1017,540 +854,11 @@ def validate_password_strength(password: str) -> tuple[bool, str]:
     return True, ""
 
 
-ADMIN_CSRF_COOKIE_NAME = "mcpgateway_csrf_token"
-ADMIN_CSRF_HEADER_NAME = "x-csrf-token"
-ADMIN_CSRF_FORM_FIELD = "csrf_token"
-
-
-def _resolve_root_path(request: Request) -> str:
-    """Resolve the application root path from the request scope with fallback.
-
-    Some embedded/proxy deployments do not populate ``scope["root_path"]``
-    consistently.  This helper checks the ASGI scope first and falls back
-    to ``settings.app_root_path`` when the scope value is empty.
-
-    Args:
-        request: Incoming request used to read ASGI ``root_path``.
-
-    Returns:
-        Normalized root path (leading ``/``, no trailing ``/``), or empty
-        string when no root path is configured.
-    """
-    root_path = request.scope.get("root_path", "") or ""
-    if not root_path or not str(root_path).strip():
-        root_path = settings.app_root_path or ""
-    root_path = str(root_path).strip()
-    if root_path:
-        root_path = "/" + root_path.lstrip("/")
-    return root_path.rstrip("/")
-
-
-def _admin_cookie_path(request: Request) -> str:
-    """Build admin cookie path honoring ASGI root_path.
-
-    Args:
-        request: Incoming request used to read ASGI ``root_path``.
-
-    Returns:
-        Admin cookie path scoped under the deployed app root.
-    """
-    root_path = _resolve_root_path(request)
-    return f"{root_path}/admin" if root_path else "/admin"
-
-
-def _normalize_origin_parts(scheme: str, netloc: str) -> tuple[str, str, int]:
-    """Normalize origin components for exact same-origin comparisons.
-
-    Args:
-        scheme: URL scheme (for example ``http`` or ``https``).
-        netloc: URL authority component (host and optional port).
-
-    Returns:
-        Tuple of normalized scheme, hostname, and resolved port.
-    """
-    parsed = urllib.parse.urlparse(f"{scheme}://{netloc}")
-    normalized_scheme = (parsed.scheme or scheme or "http").lower()
-    normalized_host = (parsed.hostname or "").lower()
-    normalized_port = parsed.port
-    if normalized_port is None:
-        normalized_port = 443 if normalized_scheme == "https" else 80
-    return normalized_scheme, normalized_host, normalized_port
-
-
-def _request_origin_matches(request: Request) -> bool:
-    """Return ``True`` when Origin/Referer matches this request origin.
-
-    Args:
-        request: Incoming request carrying Origin/Referer and host headers.
-
-    Returns:
-        ``True`` when candidate origin exactly matches request origin; otherwise ``False``.
-
-    Note:
-        When the service is deployed behind a reverse proxy, this check relies on
-        ``X-Forwarded-Proto`` / ``X-Forwarded-Host`` values emitted by that proxy.
-        The deployment boundary must sanitize and overwrite forwarded headers.
-    """
-    origin = request.headers.get("origin")
-    referer = request.headers.get("referer")
-
-    candidate_origin = origin
-    if not candidate_origin and referer:
-        try:
-            parsed_referer = urllib.parse.urlparse(referer)
-            if parsed_referer.scheme and parsed_referer.netloc:
-                candidate_origin = f"{parsed_referer.scheme}://{parsed_referer.netloc}"
-        except Exception:  # nosec B110 - invalid Referer should fail closed below
-            candidate_origin = None
-
-    if not candidate_origin:
-        return False
-
-    parsed_candidate = urllib.parse.urlparse(candidate_origin)
-    if not parsed_candidate.scheme or not parsed_candidate.netloc:
-        return False
-
-    forwarded_proto = request.headers.get("x-forwarded-proto")
-    forwarded_host = request.headers.get("x-forwarded-host")
-    request_scheme = (forwarded_proto.split(",")[0].strip() if forwarded_proto else request.url.scheme) or "http"
-    request_netloc = (forwarded_host.split(",")[0].strip() if forwarded_host else request.headers.get("host")) or request.url.netloc
-
-    candidate_parts = _normalize_origin_parts(parsed_candidate.scheme, parsed_candidate.netloc)
-    request_parts = _normalize_origin_parts(request_scheme, request_netloc)
-    return candidate_parts == request_parts
-
-
-def _set_admin_csrf_cookie(request: Request, response: Response) -> str:
-    """Set or refresh admin CSRF cookie and return token value.
-
-    Args:
-        request: Incoming request used for existing token and path scoping.
-        response: Outgoing response where the cookie will be written.
-
-    Returns:
-        CSRF token value stored in the response cookie.
-    """
-    existing_token = request.cookies.get(ADMIN_CSRF_COOKIE_NAME)
-    csrf_token = existing_token if isinstance(existing_token, str) and len(existing_token) >= 32 else secrets.token_urlsafe(32)
-
-    use_secure = (settings.environment == "production") or settings.secure_cookies
-    max_age = max(300, int(getattr(settings, "token_expiry", 60)) * 60)
-    response.set_cookie(
-        key=ADMIN_CSRF_COOKIE_NAME,
-        value=csrf_token,
-        max_age=max_age,
-        path=_admin_cookie_path(request),
-        httponly=False,
-        secure=use_secure,
-        samesite="strict",
-    )
-    return csrf_token
-
-
-def _clear_admin_csrf_cookie(request: Request, response: Response) -> None:
-    """Clear admin CSRF cookie.
-
-    Args:
-        request: Incoming request used to compute cookie path.
-        response: Outgoing response where cookie deletion is applied.
-    """
-    use_secure = (settings.environment == "production") or settings.secure_cookies
-    response.delete_cookie(
-        key=ADMIN_CSRF_COOKIE_NAME,
-        path=_admin_cookie_path(request),
-        secure=use_secure,
-        httponly=False,
-        samesite="strict",
-    )
-
-
-async def enforce_admin_csrf(request: Request) -> None:
-    """Enforce CSRF protections for cookie-authenticated admin mutations.
-
-    Args:
-        request: Incoming admin request to validate.
-
-    Returns:
-        ``None`` when validation passes.
-
-    Raises:
-        HTTPException: If origin validation fails or CSRF token validation fails.
-    """
-    if request.method.upper() in {"GET", "HEAD", "OPTIONS", "TRACE"}:
-        return
-
-    jwt_cookie = request.cookies.get("jwt_token")
-    if not jwt_cookie:
-        # CSRF is relevant only for browser cookie auth. Token-auth API calls
-        # without session cookies are not subject to browser CSRF.
-        return
-
-    if not _request_origin_matches(request):
-        raise HTTPException(status_code=403, detail="CSRF origin validation failed")
-
-    csrf_cookie = request.cookies.get(ADMIN_CSRF_COOKIE_NAME)
-    if not isinstance(csrf_cookie, str) or not csrf_cookie:
-        raise HTTPException(status_code=403, detail="CSRF token cookie missing")
-
-    submitted_token = request.headers.get(ADMIN_CSRF_HEADER_NAME)
-    if not submitted_token:
-        content_type = (request.headers.get("content-type") or "").lower()
-        if "application/x-www-form-urlencoded" in content_type:
-            try:
-                form = await request.form()
-                form_token = form.get(ADMIN_CSRF_FORM_FIELD)
-                if isinstance(form_token, str):
-                    submitted_token = form_token
-            except Exception:
-                submitted_token = None
-
-    if not isinstance(submitted_token, str) or not submitted_token or not secrets.compare_digest(submitted_token, csrf_cookie):
-        raise HTTPException(status_code=403, detail="CSRF token validation failed")
-
-
-admin_router = APIRouter(
-    prefix="/admin",
-    tags=["Admin UI"],
-    dependencies=[Depends(enforce_admin_csrf)],
-)
+admin_router = APIRouter(prefix="/admin", tags=["Admin UI"])
 
 ####################
 # Admin UI Routes  #
 ####################
-
-
-def _escape_like(value: str) -> str:
-    """Escape SQL LIKE wildcard characters.
-
-    Args:
-        value (str): Raw search string.
-
-    Returns:
-        str: Escaped string safe for use in ``LIKE`` expressions with ``ESCAPE '\\'``.
-    """
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _like_contains(column, value: str):
-    """Case-insensitive substring match with proper LIKE wildcard escaping.
-
-    Wraps the escaped *value* with ``%`` wildcards and adds an explicit
-    ``ESCAPE '\\\\'`` clause so that ``%`` and ``_`` in the search term are
-    treated literally on all backends (SQLite requires the clause).
-
-    Args:
-        column: SQLAlchemy column expression (pre-wrapped with ``func.lower``
-            / ``coalesce`` as needed by the caller).
-        value: Raw search term — escaping is applied internally.
-
-    Returns:
-        A SQLAlchemy binary expression suitable for ``.where()``.
-    """
-    return column.like("%" + _escape_like(value) + "%", escape="\\")
-
-
-async def _get_user_team_ids(user: dict, db: Session) -> list:
-    """Return team IDs for the authenticated user.
-
-    When called from :func:`admin_unified_search`, the user dict carries a
-    ``_cached_team_ids`` key so the expensive lookup is executed only once
-    per request instead of once per entity type.
-
-    If the auth context includes explicit ``token_teams`` (API tokens), the
-    returned IDs are derived from that token scope so search endpoints cannot
-    return entities outside the token's team restrictions.
-
-    Args:
-        user (dict): Authenticated user context.
-        db (Session): Database session.
-
-    Returns:
-        list: Team ID list for the user.
-    """
-    cached = user.get("_cached_team_ids")
-    if cached is not None:
-        return cached
-
-    if "token_teams" in user:
-        token_teams = user.get("token_teams")
-        if token_teams is not None:
-            team_ids: list[str] = []
-            for team in token_teams:
-                if isinstance(team, dict):
-                    team_id = team.get("id")
-                    if isinstance(team_id, str) and team_id:
-                        team_ids.append(team_id)
-                elif isinstance(team, str) and team:
-                    team_ids.append(team)
-            return team_ids
-
-    user_email = get_user_email(user)
-    team_service = TeamManagementService(db)
-    user_teams = await team_service.get_user_teams(user_email)
-    return [t.id for t in user_teams]
-
-
-def _check_public_visibility_allowed(visibility: str, team_id: Optional[str] = None) -> None:
-    """Raise HTTP 422 if public visibility is disabled and the request is team-scoped.
-
-    Public visibility is only restricted when a team_id is present — on the
-    global admin view (no team) public entities are still permitted.
-
-    Args:
-        visibility: The visibility value from the incoming form or request body.
-        team_id: The team ID from the form or request body, if any.
-
-    Raises:
-        HTTPException: 422 when flag is false, team_id is set, and visibility is 'public'.
-    """
-    if not settings.allow_public_visibility and visibility == "public" and team_id:
-        raise HTTPException(
-            status_code=422,
-            detail="Public visibility is disabled by platform configuration (ALLOW_PUBLIC_VISIBILITY=false).",
-        )
-
-
-def _is_explicit_token_team_scope(user: Any) -> bool:
-    """Return whether the auth context carries explicit token team scope.
-
-    Tokens with ``token_teams`` present and not ``None`` are scope-constrained
-    (including public-only tokens with ``[]``). ``None`` denotes admin bypass.
-
-    Args:
-        user (Any): Authenticated user context.
-
-    Returns:
-        bool: True when ``token_teams`` is present and not ``None``.
-    """
-    if not isinstance(user, dict):
-        return False
-    return "token_teams" in user and user.get("token_teams") is not None
-
-
-def _owner_access_condition(owner_column, team_column, *, user_email: str, team_ids: list[str], user: Any):
-    """Build owner visibility predicate honoring token team scoping.
-
-    For explicit token scopes, owner visibility is constrained to token teams.
-    For legacy/session contexts without explicit scope (or admin bypass), keep
-    existing owner visibility semantics.
-
-    Args:
-        owner_column: SQLAlchemy owner-email column expression.
-        team_column: SQLAlchemy team-id column expression.
-        user_email (str): Current user email.
-        team_ids (list[str]): Team IDs visible to this auth context.
-        user (Any): Authenticated user context.
-
-    Returns:
-        Any: SQLAlchemy boolean predicate for owner visibility.
-    """
-    if _is_explicit_token_team_scope(user):
-        if not team_ids:
-            return false()
-        return and_(owner_column == user_email, team_column.in_(team_ids))
-    return owner_column == user_email
-
-
-async def _has_permission(
-    *,
-    db: Session,
-    user: dict,
-    permission: str,
-    team_id: Optional[str] = None,
-    allow_admin_bypass: bool = False,
-    check_any_team: bool = False,
-) -> bool:
-    """Check a permission for the current user context.
-
-    Args:
-        db (Session): Database session.
-        user (dict): Authenticated user context.
-        permission (str): Permission to evaluate.
-        team_id (Optional[str]): Optional team scope for the permission check.
-        allow_admin_bypass (bool): Whether admin bypass is allowed.
-        check_any_team (bool): Whether to check across all team-scoped roles.
-
-    Returns:
-        bool: True when permission is granted.
-    """
-    permission_service = PermissionService(db)
-    return await permission_service.check_permission(
-        user_email=get_user_email(user),
-        permission=permission,
-        team_id=team_id,
-        token_teams=user.get("token_teams"),
-        ip_address=user.get("ip_address"),
-        user_agent=user.get("user_agent"),
-        allow_admin_bypass=allow_admin_bypass,
-        check_any_team=check_any_team,
-    )
-
-
-def _normalize_search_query(query: Optional[str]) -> str:
-    """Normalize search query values for consistent filtering.
-
-    Args:
-        query (Optional[str]): Raw query value or FastAPI ``Query`` wrapper.
-
-    Returns:
-        str: Lowercased, trimmed query string (empty string when unset).
-    """
-    if query is None:
-        return ""
-    if isinstance(query, str):
-        return query.strip().lower()
-
-    # Support direct unit-test invocation where FastAPI Query(...) defaults
-    # can be passed through instead of resolved string values.
-    default_value = getattr(query, "default", None)
-    if default_value is None:
-        return ""
-    if isinstance(default_value, str):
-        return default_value.strip().lower()
-    return str(default_value).strip().lower()
-
-
-def _normalize_tags_query(tags: Any) -> str:
-    """Normalize tags query values.
-
-    Handles plain strings and FastAPI `Query(...)` defaults when handlers are
-    called directly in unit tests.
-
-    Args:
-        tags (Any): Raw tags value or FastAPI ``Query`` wrapper.
-
-    Returns:
-        str: Trimmed tags expression (empty string when unset).
-    """
-    if tags is None:
-        return ""
-    if isinstance(tags, str):
-        return tags.strip()
-
-    default_value = getattr(tags, "default", None)
-    if default_value is None:
-        return ""
-    if isinstance(default_value, str):
-        return default_value.strip()
-    return str(default_value).strip()
-
-
-def _normalize_int_query(value: Any, fallback: int) -> int:
-    """Normalize integer query values, including FastAPI Query defaults.
-
-    Args:
-        value (Any): Raw integer value or FastAPI ``Query`` wrapper.
-        fallback (int): Fallback value when normalization fails.
-
-    Returns:
-        int: Normalized integer value.
-    """
-    if isinstance(value, int):
-        return value
-
-    default_value = getattr(value, "default", None)
-    if isinstance(default_value, int):
-        return default_value
-
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return fallback
-
-
-_TAG_MAX_GROUPS = 20
-_TAG_MAX_TERMS_PER_GROUP = 10
-
-
-def _parse_tag_filter_groups(tags: Optional[str]) -> list[list[str]]:
-    """Parse tag filter expressions.
-
-    Expression syntax:
-    - `,` separates OR groups (capped at :data:`_TAG_MAX_GROUPS`)
-    - `+` separates AND terms inside a group (capped at :data:`_TAG_MAX_TERMS_PER_GROUP`)
-
-    Examples:
-      - `"prod,staging"` => [["prod"], ["staging"]]
-      - `"mcp+critical"` => [["mcp", "critical"]]
-      - `"mcp+critical,ui"` => [["mcp", "critical"], ["ui"]]
-
-    Args:
-        tags (Optional[str]): Tag expression with comma-separated OR groups and
-            plus-separated AND terms.
-
-    Returns:
-        list[list[str]]: Parsed tag groups ready for SQL filter construction.
-    """
-    if not tags:
-        return []
-
-    groups: list[list[str]] = []
-    for raw_group in tags.split(","):
-        if len(groups) >= _TAG_MAX_GROUPS:
-            break
-        candidate = [term.strip() for term in raw_group.split("+") if term.strip()][:_TAG_MAX_TERMS_PER_GROUP]
-        if candidate:
-            groups.append(candidate)
-    return groups
-
-
-def _apply_tag_filter_groups(query: Any, db: Session, column: Any, tag_groups: list[list[str]]) -> Any:
-    """Apply parsed tag filter groups to a SQLAlchemy query.
-
-    Args:
-        query (Any): SQLAlchemy ``select`` query to update.
-        db (Session): Database session.
-        column (Any): SQLAlchemy model column containing tags.
-        tag_groups (list[list[str]]): Parsed OR-of-AND tag groups.
-
-    Returns:
-        Any: Updated query with tag filters applied.
-    """
-    if not tag_groups:
-        return query
-
-    group_exprs = []
-    for group in tag_groups:
-        # Single term group => OR semantics (term exists)
-        # Multi-term group => AND semantics (all terms exist)
-        group_exprs.append(json_contains_tag_expr(db, column, group, match_any=len(group) == 1))
-
-    if len(group_exprs) == 1:
-        return query.where(group_exprs[0])
-    return query.where(or_(*group_exprs))
-
-
-def _build_search_response(
-    *,
-    entity_key: str,
-    entity_type: str,
-    items: list[dict[str, Any]],
-    query: str,
-    tags: str,
-    tag_groups: list[list[str]],
-) -> dict[str, Any]:
-    """Build a consistent search response while preserving legacy keys.
-
-    Args:
-        entity_key (str): Legacy entity key (for example ``tools``).
-        entity_type (str): Canonical entity type label.
-        items (list[dict[str, Any]]): Serialized entity items.
-        query (str): Normalized free-text query.
-        tags (str): Normalized tag expression.
-        tag_groups (list[list[str]]): Parsed tag groups.
-
-    Returns:
-        dict[str, Any]: Unified search payload with legacy and standard keys.
-    """
-    filters_applied = {"q": query, "tags": tags, "tag_groups": tag_groups}
-    return {
-        entity_key: items,  # legacy key for backward compatibility
-        "items": items,
-        "count": len(items),
-        "entity_type": entity_type,
-        "query": query,
-        "filters_applied": filters_applied,
-    }
 
 
 @admin_router.get("/overview/partial")
@@ -1564,7 +872,7 @@ async def get_overview_partial(
 
     This endpoint returns a rendered HTML partial containing an architecture
     diagram showing ContextForge inputs (Virtual Servers), middleware (Plugins),
-    and outputs (A2A Agents, Gateways, Tools, etc.) along with key metrics.
+    and outputs (A2A Agents, MCP Gateways, Tools, etc.) along with key metrics.
 
     Args:
         request: FastAPI request object
@@ -1583,7 +891,7 @@ async def get_overview_partial(
         servers_total = db.query(func.count(DbServer.id)).scalar() or 0  # pylint: disable=not-callable
         servers_active = db.query(func.count(DbServer.id)).filter(DbServer.enabled.is_(True)).scalar() or 0  # pylint: disable=not-callable
 
-        # Gateways - uses 'enabled' field
+        # MCP Gateways - uses 'enabled' field
         gateways_total = db.query(func.count(DbGateway.id)).scalar() or 0  # pylint: disable=not-callable
         gateways_active = db.query(func.count(DbGateway.id)).filter(DbGateway.enabled.is_(True)).scalar() or 0  # pylint: disable=not-callable
 
@@ -1670,7 +978,7 @@ async def get_overview_partial(
         # Prepare context
         context = {
             "request": request,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             # Inputs
             "servers_total": servers_total,
             "servers_active": servers_active,
@@ -2095,7 +1403,7 @@ async def get_configuration_settings(
             "mcpgateway_bulk_import_enabled": settings.mcpgateway_bulk_import_enabled,
             "mcpgateway_a2a_enabled": settings.mcpgateway_a2a_enabled,
             "mcpgateway_catalog_enabled": settings.mcpgateway_catalog_enabled,
-            "plugins_enabled": settings.plugins.enabled,
+            "plugins_enabled": settings.plugins_enabled,
             "well_known_enabled": settings.well_known_enabled,
             "mcpgateway_direct_proxy_enabled": settings.mcpgateway_direct_proxy_enabled,
         },
@@ -2217,8 +1525,6 @@ async def admin_servers_partial_html(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     per_page: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Items per page"),
-    q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     render: Optional[str] = Query(None),
     team_id: Optional[str] = Depends(_validated_team_id_param),
@@ -2238,8 +1544,6 @@ async def admin_servers_partial_html(
         request (Request): FastAPI request object used by the template engine.
         page (int): Page number (1-indexed).
         per_page (int): Number of items per page (bounded by settings).
-        q (str): Free-text query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): If True, include inactive servers in results.
         render (Optional[str]): Render mode; one of None, "controls", "selector".
         team_id (Optional[str]): Filter by team ID.
@@ -2253,9 +1557,6 @@ async def admin_servers_partial_html(
         encoded server data when templates expect it.
     """
     LOGGER.debug(f"User {get_user_email(user)} requested servers HTML partial (page={page}, per_page={per_page}, include_inactive={include_inactive}, render={render}, team_id={team_id})")
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
 
     # Normalize per_page within configured bounds
     per_page = max(settings.pagination_min_page_size, min(per_page, settings.pagination_max_page_size))
@@ -2263,7 +1564,9 @@ async def admin_servers_partial_html(
     user_email = get_user_email(user)
 
     # Team scoping
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     # Build base query with eager loading to avoid N+1 queries
     query = select(DbServer).options(
@@ -2297,22 +1600,11 @@ async def admin_servers_partial_html(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbServer.owner_email, DbServer.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbServer.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbServer.team_id.in_(team_ids), DbServer.visibility.in_(["team", "public"])))
         access_conditions.append(DbServer.visibility == "public")
         query = query.where(or_(*access_conditions))
-
-    if search_query:
-        query = query.where(
-            or_(
-                _like_contains(func.lower(DbServer.id), search_query),
-                _like_contains(func.lower(DbServer.name), search_query),
-                _like_contains(func.lower(coalesce(DbServer.description, "")), search_query),
-            )
-        )
-
-    query = _apply_tag_filter_groups(query, db, DbServer.tags, tag_groups)
 
     # Apply pagination ordering for cursor support
     query = query.order_by(desc(DbServer.created_at), desc(DbServer.id))
@@ -2323,13 +1615,9 @@ async def admin_servers_partial_html(
         query_params["include_inactive"] = "true"
     if team_id:
         query_params["team_id"] = team_id
-    if search_query:
-        query_params["q"] = search_query
-    if normalized_tags:
-        query_params["tags"] = normalized_tags
 
     # Use unified pagination function
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     base_url = f"{root_path}/admin/servers/partial"
     paginated_result = await paginate_query(
         db=db,
@@ -2376,7 +1664,7 @@ async def admin_servers_partial_html(
                 "hx_target": "#servers-table-body",
                 "hx_indicator": "#servers-loading",
                 "query_params": query_params,
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -2388,7 +1676,7 @@ async def admin_servers_partial_html(
                 "request": request,
                 "data": data,
                 "pagination": pagination.model_dump(),
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -2402,9 +1690,8 @@ async def admin_servers_partial_html(
             "data": data,
             "pagination": pagination.model_dump(),
             "links": links.model_dump() if links else None,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "include_inactive": include_inactive,
-            "query_params": query_params,
             "current_user_email": user_email,
             "is_admin": _is_admin,
             "user_team_roles": _team_roles,
@@ -2473,9 +1760,6 @@ async def admin_add_server(request: Request, db: Session = Depends(get_db), user
     Returns:
         JSONResponse: A JSON response indicating success or failure of the server creation operation.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> # Test function exists and has correct name
         >>> from mcpgateway.admin import admin_add_server
@@ -2487,17 +1771,16 @@ async def admin_add_server(request: Request, db: Session = Depends(get_db), user
         True
     """
     form = await request.form()
+    # root_path = request.scope.get("root_path", "")
     # is_inactive_checked = form.get("is_inactive_checked", "false")
 
     # Parse tags from comma-separated string
     tags_str = str(form.get("tags", ""))
     tags: list[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
 
-    visibility = str(form.get("visibility", "private"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
-
     try:
         LOGGER.debug(f"User {get_user_email(user)} is adding a new server with name: {form['name']}")
+        visibility = str(form.get("visibility", "private"))
 
         # Handle "Select All" for tools
         associated_tools_list = form.getlist("associatedTools")
@@ -2650,9 +1933,6 @@ async def admin_edit_server(
     Returns:
         JSONResponse: A JSON response indicating success or failure of the server update operation.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_edit_server)
         True
@@ -2667,7 +1947,6 @@ async def admin_edit_server(
     try:
         LOGGER.debug(f"User {get_user_email(user)} is editing server ID {server_id} with name: {form.get('name')}")
         visibility = str(form.get("visibility", "private"))
-        _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
         user_email = get_user_email(user)
         team_id_raw = form.get("team_id", None)
         team_id = str(team_id_raw) if team_id_raw is not None else None
@@ -2782,8 +2061,6 @@ async def admin_edit_server(
     except PermissionError as e:
         LOGGER.info(f"Permission denied for user {get_user_email(user)}: {e}")
         return ORJSONResponse(content={"message": str(e), "success": False}, status_code=403)
-    except HTTPException:
-        raise
     except Exception as ex:
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
 
@@ -2838,10 +2115,18 @@ async def admin_set_server_state(
         LOGGER.error(f"Error setting server status: {e}")
         error_message = "Error setting server status. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "catalog", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#catalog", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#catalog", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#catalog", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#catalog", status_code=303)
 
 
 @admin_router.post("/servers/{server_id}/delete")
@@ -2884,10 +2169,18 @@ async def admin_delete_server(server_id: str, request: Request, db: Session = De
         LOGGER.error(f"Error deleting server: {e}")
         error_message = "Failed to delete server. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "catalog", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#catalog", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#catalog", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#catalog", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#catalog", status_code=303)
 
 
 @admin_router.get("/resources", response_model=PaginatedResponse)
@@ -3096,10 +2389,18 @@ async def admin_set_gateway_state(
         LOGGER.error(f"Error setting gateway state: {e}")
         error_message = "Failed to set gateway state. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "gateways", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#gateways", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#gateways", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#gateways", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#gateways", status_code=303)
 
 
 @admin_router.get("/", name="admin_home", response_class=HTMLResponse)
@@ -3146,30 +2447,13 @@ async def admin_ui(
     """
     LOGGER.debug(f"User {get_user_email(user)} accessed the admin UI (team_id={team_id})")
     user_email = get_user_email(user)
-    ui_visibility_config = get_ui_visibility_config(request)
-    hidden_sections = set(ui_visibility_config["hidden_sections"])
-    hidden_header_items = set(ui_visibility_config["hidden_header_items"])
 
     # --------------------------------------------------------------------------------
     # Load user teams so we can validate team_id
     # --------------------------------------------------------------------------------
     user_teams = []
     team_service = None
-    sections_requiring_user_teams = {
-        "teams",
-        "tokens",
-        "users",
-        "tools",
-        "servers",
-        "resources",
-        "prompts",
-        "gateways",
-        "agents",
-    }
-    should_load_user_teams = getattr(settings, "email_auth_enabled", False) and (
-        team_id is not None or "team_selector" not in hidden_header_items or bool(sections_requiring_user_teams - hidden_sections)
-    )
-    if should_load_user_teams:
+    if getattr(settings, "email_auth_enabled", False):
         try:
             team_service = TeamManagementService(db)
             if user_email and "@" in user_email:
@@ -3379,53 +2663,48 @@ async def admin_ui(
     # For each returned list, try to produce consistent "model_dump(by_alias=True)" dicts,
     # applying server-side filtering as a fallback if the service didn't accept team_id.
     # --------------------------------------------------------------------------------
-    raw_tools = []
-    if "tools" not in hidden_sections:
-        try:
-            raw_tools = await _call_list_with_team_support(tool_service.list_tools, db, include_inactive=include_inactive, user_email=user_email, limit=0)
-            if isinstance(raw_tools, tuple):
-                raw_tools = raw_tools[0]
-        except Exception as e:
-            LOGGER.exception("Failed to load tools for user: %s", e)
+    try:
+        raw_tools = await _call_list_with_team_support(tool_service.list_tools, db, include_inactive=include_inactive, user_email=user_email, limit=0)
+        if isinstance(raw_tools, tuple):
+            raw_tools = raw_tools[0]
+    except Exception as e:
+        LOGGER.exception("Failed to load tools for user: %s", e)
+        raw_tools = []
 
-    raw_servers = []
-    if "servers" not in hidden_sections:
-        try:
-            raw_servers = await _call_list_with_team_support(server_service.list_servers, db, include_inactive=include_inactive, user_email=user_email, limit=0)
-            # Handle tuple return (list, cursor)
-            if isinstance(raw_servers, tuple):
-                raw_servers = raw_servers[0]
-        except Exception as e:
-            LOGGER.exception("Failed to load servers for user: %s", e)
+    try:
+        raw_servers = await _call_list_with_team_support(server_service.list_servers, db, include_inactive=include_inactive, user_email=user_email, limit=0)
+        # Handle tuple return (list, cursor)
+        if isinstance(raw_servers, tuple):
+            raw_servers = raw_servers[0]
+    except Exception as e:
+        LOGGER.exception("Failed to load servers for user: %s", e)
+        raw_servers = []
 
-    raw_resources = []
-    if "resources" not in hidden_sections:
-        try:
-            raw_resources = await _call_list_with_team_support(resource_service.list_resources, db, include_inactive=include_inactive, user_email=user_email, limit=0)
-            if isinstance(raw_resources, tuple):
-                raw_resources = raw_resources[0]
-        except Exception as e:
-            LOGGER.exception("Failed to load resources for user: %s", e)
+    try:
+        raw_resources = await _call_list_with_team_support(resource_service.list_resources, db, include_inactive=include_inactive, user_email=user_email, limit=0)
+        if isinstance(raw_resources, tuple):
+            raw_resources = raw_resources[0]
+    except Exception as e:
+        LOGGER.exception("Failed to load resources for user: %s", e)
+        raw_resources = []
 
-    raw_prompts = []
-    if "prompts" not in hidden_sections:
-        try:
-            raw_prompts = await _call_list_with_team_support(prompt_service.list_prompts, db, include_inactive=include_inactive, user_email=user_email, limit=0)
-            # Handle tuple return (list, cursor)
-            if isinstance(raw_prompts, tuple):
-                raw_prompts = raw_prompts[0]
-        except Exception as e:
-            LOGGER.exception("Failed to load prompts for user: %s", e)
+    try:
+        raw_prompts = await _call_list_with_team_support(prompt_service.list_prompts, db, include_inactive=include_inactive, user_email=user_email, limit=0)
+        # Handle tuple return (list, cursor)
+        if isinstance(raw_prompts, tuple):
+            raw_prompts = raw_prompts[0]
+    except Exception as e:
+        LOGGER.exception("Failed to load prompts for user: %s", e)
+        raw_prompts = []
 
-    gateways_raw = []
-    if "gateways" not in hidden_sections:
-        try:
-            gateways_raw = await _call_list_with_team_support(gateway_service.list_gateways, db, include_inactive=include_inactive, user_email=user_email, limit=0)
-            # Handle tuple return (list, cursor)
-            if isinstance(gateways_raw, tuple):
-                gateways_raw = gateways_raw[0]
-        except Exception as e:
-            LOGGER.exception("Failed to load gateways: %s", e)
+    try:
+        gateways_raw = await _call_list_with_team_support(gateway_service.list_gateways, db, include_inactive=include_inactive, user_email=user_email, limit=0)
+        # Handle tuple return (list, cursor)
+        if isinstance(gateways_raw, tuple):
+            gateways_raw = gateways_raw[0]
+    except Exception as e:
+        LOGGER.exception("Failed to load gateways: %s", e)
+        gateways_raw = []
 
     # Convert models to dicts and filter as needed
     def _to_dict_and_filter(raw_list):
@@ -3501,7 +2780,7 @@ async def admin_ui(
 
     # Load A2A agents if enabled
     a2a_agents = []
-    if "agents" not in hidden_sections and a2a_service and settings.mcpgateway_a2a_enabled:
+    if a2a_service and settings.mcpgateway_a2a_enabled:
         a2a_agents_raw = await a2a_service.list_agents_for_user(
             db,
             user_info=user_email,
@@ -3513,7 +2792,7 @@ async def admin_ui(
     # Load gRPC services if enabled and available
     grpc_services = []
     try:
-        if "agents" not in hidden_sections and GRPC_AVAILABLE and grpc_service_mgr and settings.mcpgateway_grpc_enabled:
+        if GRPC_AVAILABLE and grpc_service_mgr and settings.mcpgateway_grpc_enabled:
             grpc_services_raw = await grpc_service_mgr.list_services(
                 db,
                 include_inactive=include_inactive,
@@ -3563,21 +2842,14 @@ async def admin_ui(
             "is_admin": bool(user.get("is_admin", False) if isinstance(user, dict) else getattr(user, "is_admin", False)),
             "user_teams": user_teams,
             "mcpgateway_ui_tool_test_timeout": settings.mcpgateway_ui_tool_test_timeout,
-            "allow_public_visibility": settings.allow_public_visibility,
             "selected_team_id": selected_team_id,
             "ui_airgapped": settings.mcpgateway_ui_airgapped,
-            "ui_hidden_sections": ui_visibility_config["hidden_sections"],
-            "ui_hidden_header_items": ui_visibility_config["hidden_header_items"],
-            "ui_hidden_tabs": ui_visibility_config["hidden_tabs"],
             # Password policy flags for frontend templates
             "password_min_length": getattr(settings, "password_min_length", 8),
             "password_require_uppercase": getattr(settings, "password_require_uppercase", False),
             "password_require_lowercase": getattr(settings, "password_require_lowercase", False),
             "password_require_numbers": getattr(settings, "password_require_numbers", False),
             "password_require_special": getattr(settings, "password_require_special", False),
-            # Token policy flags
-            "require_token_expiration": getattr(settings, "require_token_expiration", True),
-            "sri_hashes": load_sri_hashes(),
         },
     )
 
@@ -3649,32 +2921,6 @@ async def admin_ui(
         except Exception as e:
             LOGGER.warning(f"Failed to set JWT token cookie for user {user}: {e}")
 
-    cookie_action = ui_visibility_config.get("cookie_action")
-    if cookie_action:
-        scope_root_path = _resolve_root_path(request)
-        ui_cookie_path = f"{scope_root_path}/admin" if scope_root_path else "/admin"
-        use_secure = (settings.environment == "production") or settings.secure_cookies
-        samesite = settings.cookie_samesite
-        if cookie_action == "set":
-            response.set_cookie(
-                key=UI_HIDE_SECTIONS_COOKIE_NAME,
-                value=ui_visibility_config.get("cookie_value", ""),
-                max_age=UI_HIDE_SECTIONS_COOKIE_MAX_AGE,
-                path=ui_cookie_path,
-                httponly=True,
-                secure=use_secure,
-                samesite=samesite,
-            )
-        elif cookie_action == "delete":
-            response.delete_cookie(
-                key=UI_HIDE_SECTIONS_COOKIE_NAME,
-                path=ui_cookie_path,
-                secure=use_secure,
-                httponly=True,
-                samesite=samesite,
-            )
-
-    _set_admin_csrf_cookie(request, response)
     return response
 
 
@@ -3714,7 +2960,7 @@ async def admin_login_page(request: Request) -> Response:
     """
     # Check if email auth is enabled
     if not getattr(settings, "email_auth_enabled", False):
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/admin", status_code=303)
 
     root_path = settings.app_root_path
@@ -3728,21 +2974,11 @@ async def admin_login_page(request: Request) -> Response:
     prefill_email = request.query_params.get("email", "")
 
     # Use external template file
-    response = request.app.state.templates.TemplateResponse(
+    return request.app.state.templates.TemplateResponse(
         request,
         "login.html",
-        {
-            "request": request,
-            "root_path": root_path,
-            "secure_cookie_warning": secure_cookie_warning,
-            "ui_airgapped": settings.mcpgateway_ui_airgapped,
-            "prefill_email": prefill_email,
-            "password_reset_enabled": getattr(settings, "password_reset_enabled", True),
-            "sri_hashes": load_sri_hashes(),
-        },
+        {"request": request, "root_path": root_path, "secure_cookie_warning": secure_cookie_warning, "ui_airgapped": settings.mcpgateway_ui_airgapped, "prefill_email": prefill_email},
     )
-    _set_admin_csrf_cookie(request, response)
-    return response
 
 
 @admin_router.post("/login")
@@ -3785,7 +3021,7 @@ async def admin_login_handler(request: Request, db: Session = Depends(get_db)) -
         True
     """
     if not getattr(settings, "email_auth_enabled", False):
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/admin", status_code=303)
 
     try:
@@ -3796,7 +3032,7 @@ async def admin_login_handler(request: Request, db: Session = Depends(get_db)) -
         password = password_val if isinstance(password_val, str) else None
 
         if not email or not password:
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             params = "error=missing_fields"
             if email:
                 params += f"&email={urllib.parse.quote(email)}"
@@ -3813,13 +3049,8 @@ async def admin_login_handler(request: Request, db: Session = Depends(get_db)) -
 
             if not user:
                 LOGGER.warning(f"Authentication failed for {email} - user is None")
-                root_path = _resolve_root_path(request)
+                root_path = request.scope.get("root_path", "")
                 return RedirectResponse(url=f"{root_path}/admin/login?error=invalid_credentials&email={urllib.parse.quote(email)}", status_code=303)
-
-            if settings.sso_enabled and settings.sso_preserve_admin_auth and not bool(getattr(user, "is_admin", False)):
-                LOGGER.info("Blocking local password login for non-admin user %s because SSO_PRESERVE_ADMIN_AUTH is enabled", email)
-                root_path = _resolve_root_path(request)
-                return RedirectResponse(url=f"{root_path}/admin/login?error=sso_required&email={urllib.parse.quote(email)}", status_code=303)
 
             # Password change enforcement respects master switch and toggles
             needs_password_change = False
@@ -3865,27 +3096,26 @@ async def admin_login_handler(request: Request, db: Session = Depends(get_db)) -
                 token, _ = await create_access_token(user)
 
                 # Create redirect response to password change page
-                root_path = _resolve_root_path(request)
+                root_path = request.scope.get("root_path", "")
                 response = RedirectResponse(url=f"{root_path}/admin/change-password-required", status_code=303)
 
                 # Set JWT token as secure cookie for the password change process
                 try:
                     set_auth_cookie(response, token, remember_me=False)
                 except CookieTooLargeError:
-                    root_path = _resolve_root_path(request)
+                    root_path = request.scope.get("root_path", "")
                     return RedirectResponse(
                         url=f"{root_path}/admin/login?error=token_too_large&email={urllib.parse.quote(email)}",
                         status_code=303,
                     )
 
-                _set_admin_csrf_cookie(request, response)
                 return response
 
             # Create JWT token with proper audience and issuer claims
             token, _ = await create_access_token(user)  # expires_seconds not needed here
 
             # Create redirect response
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             response = RedirectResponse(url=f"{root_path}/admin", status_code=303)
 
             # Set JWT token as secure cookie
@@ -3897,7 +3127,6 @@ async def admin_login_handler(request: Request, db: Session = Depends(get_db)) -
                     status_code=303,
                 )
 
-            _set_admin_csrf_cookie(request, response)
             LOGGER.info(f"Admin user {email} logged in successfully")
             return response
 
@@ -3907,164 +3136,13 @@ async def admin_login_handler(request: Request, db: Session = Depends(get_db)) -
             if settings.secure_cookies and settings.environment == "development":
                 LOGGER.warning("Login failed - set SECURE_COOKIES to false in config for HTTP development")
 
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/login?error=invalid_credentials&email={urllib.parse.quote(email)}", status_code=303)
 
     except Exception as e:
         LOGGER.error(f"Login handler error: {e}")
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/admin/login?error=server_error", status_code=303)
-
-
-@admin_router.get("/forgot-password")
-async def admin_forgot_password_page(request: Request) -> Response:
-    """Render forgot-password page.
-
-    Args:
-        request: Incoming HTTP request.
-
-    Returns:
-        Response: Forgot-password page response.
-    """
-    root_path = settings.app_root_path
-    if not getattr(settings, "email_auth_enabled", False):
-        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
-    response = request.app.state.templates.TemplateResponse(
-        request,
-        "forgot-password.html",
-        {
-            "request": request,
-            "root_path": root_path,
-            "password_reset_enabled": getattr(settings, "password_reset_enabled", True),
-            "ui_airgapped": settings.mcpgateway_ui_airgapped,
-            "sri_hashes": load_sri_hashes(),
-        },
-    )
-    _set_admin_csrf_cookie(request, response)
-    return response
-
-
-@admin_router.post("/forgot-password")
-async def admin_forgot_password_handler(request: Request, db: Session = Depends(get_db)) -> RedirectResponse:
-    """Handle forgot-password form submission.
-
-    Args:
-        request: Incoming HTTP request with form data.
-        db: Database session dependency.
-
-    Returns:
-        RedirectResponse: Redirect to login or forgot-password page with status.
-    """
-    root_path = _resolve_root_path(request)
-    if not getattr(settings, "email_auth_enabled", False):
-        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
-    if not getattr(settings, "password_reset_enabled", True):
-        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=password_reset_disabled", status_code=303)
-
-    try:
-        form = await request.form()
-        email_val = form.get("email")
-        email = str(email_val).strip() if email_val else ""
-        if not email:
-            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=missing_email", status_code=303)
-
-        auth_service = EmailAuthService(db)
-        result = await auth_service.request_password_reset(email=email, ip_address=get_client_ip(request), user_agent=get_user_agent(request))
-        if result.rate_limited:
-            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=rate_limited", status_code=303)
-        return RedirectResponse(url=f"{root_path}/admin/login?notice=reset_email_sent", status_code=303)
-    except Exception as exc:
-        LOGGER.warning("Forgot-password request failed: %s", exc)
-        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=server_error", status_code=303)
-
-
-@admin_router.get("/reset-password/{token}")
-async def admin_reset_password_page(token: str, request: Request, db: Session = Depends(get_db)) -> Response:
-    """Render password reset form for a token.
-
-    Args:
-        token: One-time reset token.
-        request: Incoming HTTP request.
-        db: Database session dependency.
-
-    Returns:
-        Response: Reset-password page response.
-    """
-    root_path = settings.app_root_path
-    if not getattr(settings, "email_auth_enabled", False):
-        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
-    if not getattr(settings, "password_reset_enabled", True):
-        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=password_reset_disabled", status_code=303)
-
-    auth_service = EmailAuthService(db)
-    token_valid = False
-    token_error = None
-    try:
-        await auth_service.validate_password_reset_token(token=token, ip_address=get_client_ip(request), user_agent=get_user_agent(request))
-        token_valid = True
-    except AuthenticationError as exc:
-        token_error = str(exc)
-
-    response = request.app.state.templates.TemplateResponse(
-        request,
-        "reset-password.html",
-        {
-            "request": request,
-            "root_path": root_path,
-            "token": token,
-            "token_valid": token_valid,
-            "token_error": token_error,
-            "password_min_length": settings.password_min_length,
-            "ui_airgapped": settings.mcpgateway_ui_airgapped,
-            "sri_hashes": load_sri_hashes(),
-        },
-    )
-    _set_admin_csrf_cookie(request, response)
-    return response
-
-
-@admin_router.post("/reset-password/{token}")
-async def admin_reset_password_handler(token: str, request: Request, db: Session = Depends(get_db)) -> RedirectResponse:
-    """Handle password reset form submission.
-
-    Args:
-        token: One-time reset token.
-        request: Incoming HTTP request with reset form data.
-        db: Database session dependency.
-
-    Returns:
-        RedirectResponse: Redirect to login or reset page with status.
-    """
-    root_path = _resolve_root_path(request)
-    if not getattr(settings, "email_auth_enabled", False):
-        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
-    if not getattr(settings, "password_reset_enabled", True):
-        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=password_reset_disabled", status_code=303)
-
-    try:
-        form = await request.form()
-        password = str(form.get("password", ""))
-        confirm_password = str(form.get("confirm_password", ""))
-        if not password or not confirm_password:
-            return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error=missing_fields", status_code=303)
-        if password != confirm_password:
-            return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error=password_mismatch", status_code=303)
-
-        auth_service = EmailAuthService(db)
-        await auth_service.reset_password_with_token(token=token, new_password=password, ip_address=get_client_ip(request), user_agent=get_user_agent(request))
-        return RedirectResponse(url=f"{root_path}/admin/login?notice=password_reset_success", status_code=303)
-    except PasswordValidationError as exc:
-        return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error={urllib.parse.quote(str(exc))}", status_code=303)
-    except AuthenticationError as exc:
-        msg = str(exc).lower()
-        if "expired" in msg:
-            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=reset_link_expired", status_code=303)
-        if "used" in msg:
-            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=reset_link_used", status_code=303)
-        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=reset_link_invalid", status_code=303)
-    except Exception as exc:
-        LOGGER.warning("Password reset failed: %s", exc)
-        return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error=server_error", status_code=303)
 
 
 async def _admin_logout(request: Request) -> Response:
@@ -4217,7 +3295,7 @@ async def _admin_logout(request: Request) -> Response:
         return f"{logout_endpoint}?{urllib.parse.urlencode(query_params)}"
 
     LOGGER.info(f"Admin user logging out (method: {request.method})")
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
 
     # For GET requests (OIDC front-channel logout), return 200 OK per OIDC spec.
     if request.method == "GET":
@@ -4242,7 +3320,6 @@ async def _admin_logout(request: Request) -> Response:
         httponly=True,
         samesite=settings.cookie_samesite,
     )
-    _clear_admin_csrf_cookie(request, response)
     return response
 
 
@@ -4307,13 +3384,13 @@ async def change_password_required_page(request: Request) -> HTMLResponse:
         True
     """
     if not getattr(settings, "email_auth_enabled", False):
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/admin", status_code=303)
 
     # Get root path for template
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
 
-    response = request.app.state.templates.TemplateResponse(
+    return request.app.state.templates.TemplateResponse(
         request,
         "change-password-required.html",
         {
@@ -4326,11 +3403,8 @@ async def change_password_required_page(request: Request) -> HTMLResponse:
             "password_require_lowercase": getattr(settings, "password_require_lowercase", False),
             "password_require_numbers": getattr(settings, "password_require_numbers", False),
             "password_require_special": getattr(settings, "password_require_special", False),
-            "sri_hashes": load_sri_hashes(),
         },
     )
-    _set_admin_csrf_cookie(request, response)
-    return response
 
 
 @admin_router.post("/change-password-required")
@@ -4376,7 +3450,7 @@ async def change_password_required_handler(request: Request, db: Session = Depen
         True
     """
     if not getattr(settings, "email_auth_enabled", False):
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/admin", status_code=303)
 
     try:
@@ -4390,11 +3464,11 @@ async def change_password_required_handler(request: Request, db: Session = Depen
         confirm_password = confirm_password_val if isinstance(confirm_password_val, str) else None
 
         if not all([current_password, new_password, confirm_password]):
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=missing_fields", status_code=303)
 
         if new_password != confirm_password:
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=mismatch", status_code=303)
 
         # Get user from JWT token in cookie
@@ -4409,7 +3483,7 @@ async def change_password_required_handler(request: Request, db: Session = Depen
             current_user = None
 
         if not current_user:
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/login?error=session_expired", status_code=303)
 
         # Authenticate using the email auth service
@@ -4439,19 +3513,19 @@ async def change_password_required_handler(request: Request, db: Session = Depen
                         current_user = db.query(EmailUser).filter(EmailUser.email == user_email).first()
                         if current_user is None:
                             LOGGER.error(f"User {user_email} not found after successful password change - possible race condition")
-                            root_path = _resolve_root_path(request)
+                            root_path = request.scope.get("root_path", "")
                             return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=server_error", status_code=303)
                 except Exception as e:
                     # Return early to avoid creating token with empty team claims
                     LOGGER.error(f"Failed to re-attach user {user_email} to session: {e} - password changed but token creation skipped")
-                    root_path = _resolve_root_path(request)
+                    root_path = request.scope.get("root_path", "")
                     return RedirectResponse(url=f"{root_path}/admin/login?message=password_changed", status_code=303)
 
                 # Create new JWT token
                 token, _ = await create_access_token(current_user)
 
                 # Create redirect response to admin panel
-                root_path = _resolve_root_path(request)
+                root_path = request.scope.get("root_path", "")
                 response = RedirectResponse(url=f"{root_path}/admin", status_code=303)
 
                 # Update JWT token cookie
@@ -4466,24 +3540,24 @@ async def change_password_required_handler(request: Request, db: Session = Depen
                 LOGGER.info(f"User {current_user.email} successfully changed their expired password")
                 return response
 
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=change_failed", status_code=303)
 
         except AuthenticationError:
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=invalid_password", status_code=303)
         except PasswordValidationError as e:
             LOGGER.warning(f"Password validation failed for {current_user.email}: {e}")
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=weak_password", status_code=303)
         except Exception as e:
             LOGGER.error(f"Password change failed for {current_user.email}: {e}", exc_info=True)
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=server_error", status_code=303)
 
     except Exception as e:
         LOGGER.error(f"Password change handler error: {e}")
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/admin/change-password-required?error=server_error", status_code=303)
 
 
@@ -4743,7 +3817,7 @@ async def admin_search_teams(
     db: Session = Depends(get_db),
     user=Depends(get_current_user_with_permissions),
 ):
-    """Search teams by name/slug/description.
+    """Search teams by name/slug.
 
     Args:
         q (str): Search query string.
@@ -4756,7 +3830,6 @@ async def admin_search_teams(
     Returns:
         JSONResponse: List of matching teams with basic info.
     """
-    search_query = _normalize_search_query(q)
     team_service = TeamManagementService(db)
     user_email = get_user_email(user)
 
@@ -4775,7 +3848,7 @@ async def admin_search_teams(
     # The CALLER (admin.py) distinguishes.
 
     if current_user.is_admin:
-        result = await team_service.list_teams(page=1, per_page=limit, include_inactive=include_inactive, visibility_filter=visibility, include_personal=True, search_query=search_query)
+        result = await team_service.list_teams(page=1, per_page=limit, include_inactive=include_inactive, visibility_filter=visibility, include_personal=True, search_query=q)
         # Result is dict {data, pagination...} (since page provided)
         teams = result["data"]
     else:
@@ -4789,17 +3862,16 @@ async def admin_search_teams(
                 continue
             if visibility and t.visibility != visibility:
                 continue
-            if search_query:
-                description_text = (t.description or "").lower()
-                if search_query not in t.name.lower() and search_query not in t.slug.lower() and search_query not in description_text:
+            if q:
+                if q.lower() not in t.name.lower() and q.lower() not in t.slug.lower():
                     continue
             filtered.append(t)
 
         # Paginate manually
         teams = filtered[:limit]
 
-    serialized_teams = [{"id": t.id, "name": t.name, "slug": t.slug, "description": t.description, "visibility": t.visibility, "is_active": t.is_active} for t in teams]
-    return serialized_teams
+    # Serialize
+    return [{"id": t.id, "name": t.name, "slug": t.slug, "description": t.description, "visibility": t.visibility, "is_active": t.is_active} for t in teams]
 
 
 @admin_router.get("/teams/partial")
@@ -4836,7 +3908,7 @@ async def admin_teams_partial_html(
     """
     team_service = TeamManagementService(db)
     user_email = get_user_email(user)
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
 
     # Base URL for pagination links - preserve search query and relationship filter
     base_url = f"{root_path}/admin/teams/partial"
@@ -5063,7 +4135,7 @@ async def admin_list_teams(
         if not current_user:
             return HTMLResponse(content='<div class="text-center py-8"><p class="text-red-500">User not found</p></div>', status_code=200)
 
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
 
         if unified:
             # Generate unified team view
@@ -5245,7 +4317,7 @@ async def admin_view_team_members(
 
     try:
         # Get root_path from request
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
 
         # Get current user context for logging and authorization
         user_email = get_user_email(user)
@@ -5395,7 +4467,7 @@ async def admin_add_team_members_view(
 
     try:
         # Get root_path from request
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
 
         # Get current user context for logging and authorization
         user_email = get_user_email(user)
@@ -5529,7 +4601,7 @@ async def admin_get_team_edit(
 
     try:
         # Get root path for URL construction
-        root_path = _resolve_root_path(_request) if _request else ""
+        root_path = _request.scope.get("root_path", "") if _request else ""
         team_service = TeamManagementService(db)
 
         team = await team_service.get_team_by_id(team_id)
@@ -5608,7 +4680,7 @@ async def admin_update_team(
         Response: Result of team update operation
     """
     # Ensure root_path is available for URL construction in all branches
-    root_path = _resolve_root_path(request) if request else ""
+    root_path = request.scope.get("root_path", "") if request else ""
 
     if not settings.email_auth_enabled:
         return HTMLResponse(content='<div class="text-red-500">Email authentication is disabled</div>', status_code=403)
@@ -6339,7 +5411,7 @@ async def admin_cancel_join_request(
 @require_permission("teams.manage_members", allow_admin_bypass=False)
 async def admin_list_join_requests(
     team_id: str,
-    _request: Request,
+    request: Request,
     db: Session = Depends(get_db),
     user=Depends(get_current_user_with_permissions),
 ) -> HTMLResponse:
@@ -6347,7 +5419,7 @@ async def admin_list_join_requests(
 
     Args:
         team_id: ID of the team
-        _request: FastAPI request object (unused, required by route signature)
+        request: FastAPI request object
         db: Database session
         user: Authenticated user
 
@@ -6360,6 +5432,8 @@ async def admin_list_join_requests(
     try:
         team_service = TeamManagementService(db)
         user_email = get_user_email(user)
+        request.scope.get("root_path", "")
+
         # Get team and verify ownership
         team = await team_service.get_team_by_id(team_id)
         if not team:
@@ -6553,10 +5627,6 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
 
     is_current_user = user_obj.email == current_user_email
     is_last_admin = bool(user_obj.is_admin and user_obj.is_active and admin_count == 1)
-    locked_until = getattr(user_obj, "locked_until", None)
-    is_locked = bool(locked_until and locked_until > utc_now())
-    failed_attempts = int(getattr(user_obj, "failed_login_attempts", 0) or 0)
-    lock_until_text = locked_until.strftime("%Y-%m-%d %H:%M") if locked_until else "N/A"
 
     badges = []
     if user_obj.is_admin:
@@ -6574,8 +5644,6 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
             '<span class="px-2 py-1 text-xs font-semibold bg-orange-100 text-orange-800 rounded-full '
             'dark:bg-orange-900 dark:text-orange-200"><i class="fas fa-key mr-1"></i>Password Change Required</span>'
         )
-    if is_locked:
-        badges.append('<span class="px-2 py-1 text-xs font-semibold bg-red-100 text-red-800 rounded-full ' + 'dark:bg-red-900 dark:text-red-200"><i class="fas fa-lock mr-1"></i>Locked</span>')
 
     actions = [
         f'<button class="px-3 py-1 text-sm font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800 '
@@ -6586,15 +5654,6 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
     ]
 
     if not is_current_user and not is_last_admin:
-        if is_locked:
-            actions.append(
-                f'<button class="px-3 py-1 text-sm font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 '
-                f"dark:hover:text-indigo-300 border border-indigo-300 dark:border-indigo-600 hover:border-indigo-500 "
-                f"dark:hover:border-indigo-400 rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 "
-                f'focus:ring-indigo-500" hx-post="{root_path}/admin/users/{encoded_email}/unlock" '
-                f'hx-confirm="Unlock this user account?" hx-target="closest .user-card" hx-swap="outerHTML">Unlock</button>'
-            )
-
         if user_obj.is_active:
             actions.append(
                 f'<button class="px-3 py-1 text-sm font-medium text-orange-600 dark:text-orange-400 hover:text-orange-800 '
@@ -6646,8 +5705,6 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
           </div>
           <p class="text-sm text-gray-600 dark:text-gray-400 mb-2">📧 {safe_email}</p>
           <p class="text-sm text-gray-600 dark:text-gray-400 mb-2">🔐 Provider: {auth_provider}</p>
-          <p class="text-sm text-gray-600 dark:text-gray-400 mb-2">⚠️ Failed attempts: {failed_attempts}</p>
-          <p class="text-sm text-gray-600 dark:text-gray-400 mb-2">🔒 Locked until: {lock_until_text}</p>
           <p class="text-sm text-gray-600 dark:text-gray-400">📅 Created: {created_at}</p>
         </div>
         <div class="flex gap-2 ml-4">
@@ -6785,9 +5842,6 @@ async def admin_users_partial_html(
                     "auth_provider": user_obj.auth_provider,
                     "created_at": user_obj.created_at,
                     "password_change_required": user_obj.password_change_required,
-                    "failed_login_attempts": int(getattr(user_obj, "failed_login_attempts", 0) or 0),
-                    "locked_until": getattr(user_obj, "locked_until", None),
-                    "is_locked": bool(getattr(user_obj, "locked_until", None) and getattr(user_obj, "locked_until", None) > utc_now()),
                     "is_current_user": is_current_user,
                     "is_last_admin": is_last_admin,
                 }
@@ -6825,14 +5879,14 @@ async def admin_users_partial_html(
         db.commit()
 
         if render == "selector":
-            response = request.app.state.templates.TemplateResponse(
+            return request.app.state.templates.TemplateResponse(
                 request,
                 "team_members_selector.html",
                 {
                     "request": request,
                     "data": users_data,
                     "pagination": pagination.model_dump(),
-                    "root_path": _resolve_root_path(request),
+                    "root_path": request.scope.get("root_path", ""),
                     "team_member_emails": team_member_emails,
                     "team_member_data": team_member_data,
                     "current_user_email": current_user_email,
@@ -6840,9 +5894,10 @@ async def admin_users_partial_html(
                     "team_id": team_id,
                 },
             )
-        elif render == "controls":
-            base_url = f"{_resolve_root_path(request)}/admin/users/partial"
-            response = request.app.state.templates.TemplateResponse(
+
+        if render == "controls":
+            base_url = f"{request.scope.get('root_path', '')}/admin/users/partial"
+            return request.app.state.templates.TemplateResponse(
                 request,
                 "pagination_controls.html",
                 {
@@ -6853,28 +5908,22 @@ async def admin_users_partial_html(
                     "hx_indicator": "#users-loading",
                     "hx_swap": "outerHTML",
                     "query_params": {},
-                    "root_path": _resolve_root_path(request),
-                },
-            )
-        else:
-            # Render template with paginated data
-            response = request.app.state.templates.TemplateResponse(
-                request,
-                "users_partial.html",
-                {
-                    "request": request,
-                    "data": users_data,
-                    "pagination": pagination.model_dump(),
-                    "root_path": _resolve_root_path(request),
-                    "current_user_email": current_user_email,
+                    "root_path": request.scope.get("root_path", ""),
                 },
             )
 
-        # Prevent stale partials after create/update/delete actions.
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-        return response
+        # Render template with paginated data
+        return request.app.state.templates.TemplateResponse(
+            request,
+            "users_partial.html",
+            {
+                "request": request,
+                "data": users_data,
+                "pagination": pagination.model_dump(),
+                "root_path": request.scope.get("root_path", ""),
+                "current_user_email": current_user_email,
+            },
+        )
 
     except Exception as e:
         LOGGER.error(f"Error loading users partial for admin {user}: {e}")
@@ -6938,7 +5987,7 @@ async def admin_team_members_partial_html(
         # End the read-only transaction early
         db.commit()
 
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         next_page_url = f"{root_path}/admin/teams/{team_id}/members/partial?page={pagination.page + 1}&per_page={pagination.per_page}"
         response = request.app.state.templates.TemplateResponse(
             request,
@@ -7023,7 +6072,7 @@ async def admin_team_non_members_partial_html(
         # End the read-only transaction early
         db.commit()
 
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         next_page_url = f"{root_path}/admin/teams/{team_id}/non-members/partial?page={pagination.page + 1}&per_page={pagination.per_page}"
         response = request.app.state.templates.TemplateResponse(
             request,
@@ -7075,14 +6124,15 @@ async def admin_search_users(
     Returns:
         JSONResponse: Dictionary containing list of matching users and count
     """
-    search_query = _normalize_search_query(q)
     if not settings.email_auth_enabled:
-        return _build_search_response(entity_key="users", entity_type="users", items=[], query=search_query, tags="", tag_groups=[])
+        return {"users": [], "count": 0}
 
     user_email = get_user_email(user)
+    search_query = q.strip().lower()
 
     if not search_query:
-        return _build_search_response(entity_key="users", entity_type="users", items=[], query=search_query, tags="", tag_groups=[])
+        # If no search query, return empty list
+        return {"users": [], "count": 0}
 
     LOGGER.debug(f"User {user_email} searching users with query: {search_query}")
 
@@ -7095,8 +6145,6 @@ async def admin_search_users(
     # Format results for JSON response
     results = [
         {
-            "id": user_obj.email,
-            "name": user_obj.full_name or user_obj.email,
             "email": user_obj.email,
             "full_name": user_obj.full_name or "",
             "is_active": user_obj.is_active,
@@ -7105,7 +6153,7 @@ async def admin_search_users(
         for user_obj in users_list
     ]
 
-    return _build_search_response(entity_key="users", entity_type="users", items=results, query=search_query, tags="", tag_groups=[])
+    return {"users": results, "count": len(results)}
 
 
 @admin_router.post("/users")
@@ -7191,7 +6239,7 @@ async def admin_get_user_edit(
 
     try:
         # Get root path for URL construction
-        root_path = _resolve_root_path(_request) if _request else ""
+        root_path = _request.scope.get("root_path", "") if _request else ""
 
         # First-Party
 
@@ -7440,7 +6488,7 @@ async def admin_activate_user(
 
     try:
         # Get root path for URL construction
-        root_path = _resolve_root_path(_request) if _request else ""
+        root_path = _request.scope.get("root_path", "") if _request else ""
 
         # First-Party
 
@@ -7485,7 +6533,7 @@ async def admin_deactivate_user(
 
     try:
         # Get root path for URL construction
-        root_path = _resolve_root_path(_request) if _request else ""
+        root_path = _request.scope.get("root_path", "") if _request else ""
 
         # First-Party
 
@@ -7567,44 +6615,6 @@ async def admin_delete_user(
         return HTMLResponse(content=f'<div class="text-red-500">Error deleting user: {html.escape(str(e))}</div>', status_code=400)
 
 
-@admin_router.post("/users/{user_email}/unlock")
-@require_permission("admin.user_management", allow_admin_bypass=False)
-async def admin_unlock_user(
-    user_email: str,
-    _request: Request,
-    db: Session = Depends(get_db),
-    user=Depends(get_current_user_with_permissions),
-) -> HTMLResponse:
-    """Unlock a user account from the admin UI.
-
-    Args:
-        user_email: URL-encoded email for the user to unlock.
-        _request: Incoming HTTP request.
-        db: Database session dependency.
-        user: Current authenticated user context.
-
-    Returns:
-        HTMLResponse: Updated user card HTML or error snippet.
-    """
-    if not settings.email_auth_enabled:
-        return HTMLResponse(content='<div class="text-red-500">Email authentication is disabled</div>', status_code=403)
-
-    try:
-        root_path = _resolve_root_path(_request) if _request else ""
-        auth_service = EmailAuthService(db)
-        decoded_email = urllib.parse.unquote(user_email)
-        current_user_email = get_user_email(user)
-
-        user_obj = await auth_service.unlock_user_account(decoded_email, unlocked_by=current_user_email)
-        admin_count = await auth_service.count_active_admin_users()
-        return HTMLResponse(content=_render_user_card_html(user_obj, current_user_email, admin_count, root_path))
-    except ValueError as exc:
-        return HTMLResponse(content=f'<div class="text-red-500">{html.escape(str(exc))}</div>', status_code=404)
-    except Exception as exc:
-        LOGGER.error("Error unlocking user %s: %s", user_email, exc)
-        return HTMLResponse(content=f'<div class="text-red-500">Error unlocking user: {html.escape(str(exc))}</div>', status_code=400)
-
-
 @admin_router.post("/users/{user_email}/force-password-change")
 @require_permission("admin.user_management", allow_admin_bypass=False)
 async def admin_force_password_change(
@@ -7653,7 +6663,7 @@ async def admin_force_password_change(
 
     try:
         # Get root path for URL construction
-        root_path = _resolve_root_path(_request) if _request else ""
+        root_path = _request.scope.get("root_path", "") if _request else ""
 
         auth_service = EmailAuthService(db)
 
@@ -7742,8 +6752,6 @@ async def admin_tools_partial_html(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     per_page: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Items per page"),
-    q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     render: Optional[str] = Query(None, description="Render mode: 'controls' for pagination controls only"),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -7761,8 +6769,6 @@ async def admin_tools_partial_html(
         request (Request): FastAPI request object.
         page (int): Page number (1-indexed). Default: 1.
         per_page (int): Items per page. Default: 50.
-        q (str): Free-text query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): Whether to include inactive tools in the results.
         gateway_id (Optional[str]): Filter by gateway ID(s), comma-separated.
         team_id (Optional[str]): Filter by team ID.
@@ -7774,13 +6780,12 @@ async def admin_tools_partial_html(
         HTMLResponse with tools table rows and pagination controls.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
     LOGGER.debug(f"🔧 TOOLS PARTIAL REQUEST - User: {user_email}, team_id: {team_id}, page: {page}, render: {render}, referer: {request.headers.get('referer', 'none')}")
 
     # Build base query using tool_service's team filtering logic
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [team.id for team in user_teams]
 
     # Build query with eager loading for email_team to avoid N+1 queries
     query = select(DbTool).options(joinedload(DbTool.email_team))
@@ -7829,7 +6834,7 @@ async def admin_tools_partial_html(
         access_conditions = []
 
         # 1. User's personal tools (owner_email matches)
-        access_conditions.append(_owner_access_condition(DbTool.owner_email, DbTool.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbTool.owner_email == user_email)
 
         # 2. Team tools where user is member
         if team_ids:
@@ -7840,26 +6845,12 @@ async def admin_tools_partial_html(
 
         query = query.where(or_(*access_conditions))
 
-    if search_query:
-        query = query.where(
-            or_(
-                _like_contains(func.lower(DbTool.id), search_query),
-                _like_contains(func.lower(DbTool.original_name), search_query),
-                _like_contains(func.lower(coalesce(DbTool.display_name, "")), search_query),
-                _like_contains(func.lower(coalesce(DbTool.custom_name, "")), search_query),
-                _like_contains(func.lower(coalesce(DbTool.description, "")), search_query),
-                _like_contains(func.lower(coalesce(DbTool.url, "")), search_query),
-            )
-        )
-
-    query = _apply_tag_filter_groups(query, db, DbTool.tags, tag_groups)
-
     # Apply sorting: alphabetical by URL, then name, then ID (for UI display)
     # Different from JSON endpoint which uses created_at DESC
     query = query.order_by(DbTool.url, DbTool.original_name, DbTool.id)
 
     # Use unified pagination function (offset-based for UI compatibility)
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     base_url = f"{root_path}/admin/tools/partial"
     query_params_dict = {}
     if include_inactive:
@@ -7868,10 +6859,6 @@ async def admin_tools_partial_html(
         query_params_dict["gateway_id"] = gateway_id
     if team_id:
         query_params_dict["team_id"] = team_id
-    if search_query:
-        query_params_dict["q"] = search_query
-    if normalized_tags:
-        query_params_dict["tags"] = normalized_tags
 
     paginated_result = await paginate_query(
         db=db,
@@ -7931,7 +6918,7 @@ async def admin_tools_partial_html(
                 "hx_target": "#tools-table-body",
                 "hx_indicator": "#tools-loading",
                 "query_params": query_params_dict,
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -7944,7 +6931,7 @@ async def admin_tools_partial_html(
                 "request": request,
                 "data": data,
                 "pagination": pagination.model_dump(),
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
                 "gateway_id": gateway_id,
             },
         )
@@ -7958,9 +6945,8 @@ async def admin_tools_partial_html(
             "data": data,
             "pagination": pagination.model_dump(),
             "links": links.model_dump() if links else None,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "include_inactive": include_inactive,
-            "query_params": query_params_dict,
             "current_user_email": user_email,
             "is_admin": _is_admin,
             "user_team_roles": _team_roles,
@@ -7998,7 +6984,10 @@ async def admin_tool_ops_partial(
     """
     user_email = get_user_email(user)
     LOGGER.debug(f"Tool ops partial request - team_id: {team_id}, page: {page}")
-    team_ids = await _get_user_team_ids(user, db)
+
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [team.id for team in user_teams]
 
     query = select(DbTool).options(joinedload(DbTool.email_team))
 
@@ -8033,7 +7022,7 @@ async def admin_tool_ops_partial(
             query = query.where(false())
     else:
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbTool.owner_email, DbTool.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbTool.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbTool.team_id.in_(team_ids), DbTool.visibility.in_(["team", "public"])))
         access_conditions.append(DbTool.visibility == "public")
@@ -8047,7 +7036,7 @@ async def admin_tool_ops_partial(
         page=page,
         per_page=per_page,
         cursor=None,
-        base_url=f"{_resolve_root_path(request)}/admin/tool-ops/partial",
+        base_url=f"{request.scope.get('root_path', '')}/admin/tool-ops/partial",
         query_params={
             "include_inactive": "true" if include_inactive else "false",
             "gateway_id": gateway_id or "",
@@ -8078,7 +7067,7 @@ async def admin_tool_ops_partial(
         {
             "request": request,
             "tools": tools_pydantic,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "current_user_email": user_email,
             "is_admin": _is_admin,
             "user_team_roles": _team_roles,
@@ -8113,7 +7102,9 @@ async def admin_get_all_tool_ids(
     user_email = get_user_email(user)
 
     # Build base query
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [team.id for team in user_teams]
 
     query = select(DbTool.id)
 
@@ -8155,7 +7146,7 @@ async def admin_get_all_tool_ids(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbTool.owner_email, DbTool.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbTool.owner_email == user_email)
         access_conditions.append(DbTool.visibility == "public")
         if team_ids:
             access_conditions.append(and_(DbTool.team_id.in_(team_ids), DbTool.visibility.in_(["team", "public"])))
@@ -8171,7 +7162,6 @@ async def admin_get_all_tool_ids(
 @require_permission("tools.read", allow_admin_bypass=False)
 async def admin_search_tools(
     q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Maximum number of results to return"),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -8187,7 +7177,6 @@ async def admin_search_tools(
 
     Args:
         q (str): Search query string to match against tool names, IDs, or descriptions.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): Whether to include inactive tools in the search results.
         limit (int): Maximum number of results to return.
         gateway_id (Optional[str]): Filter by gateway ID(s), comma-separated.
@@ -8199,15 +7188,16 @@ async def admin_search_tools(
         JSONResponse: A JSON response containing a list of matching tools.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
+    search_query = q.strip().lower()
 
-    if not search_query and not tag_groups:
-        return _build_search_response(entity_key="tools", entity_type="tools", items=[], query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    if not search_query:
+        # If no search query, return empty list
+        return {"tools": [], "count": 0}
 
     # Build base query
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [team.id for team in user_teams]
 
     query = select(DbTool.id, DbTool.original_name, DbTool.custom_name, DbTool.display_name, DbTool.description)
 
@@ -8250,7 +7240,7 @@ async def admin_search_tools(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbTool.owner_email, DbTool.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbTool.owner_email == user_email)
         access_conditions.append(DbTool.visibility == "public")
         if team_ids:
             access_conditions.append(and_(DbTool.team_id.in_(team_ids), DbTool.visibility.in_(["team", "public"])))
@@ -8258,33 +7248,25 @@ async def admin_search_tools(
 
     # Add search conditions - search in display fields and description
     # Using the same priority as display: displayName -> customName -> original_name
-    if search_query:
-        search_conditions = [
-            _like_contains(func.lower(DbTool.id), search_query),
-            _like_contains(func.lower(DbTool.original_name), search_query),
-            _like_contains(func.lower(coalesce(DbTool.display_name, "")), search_query),
-            _like_contains(func.lower(coalesce(DbTool.custom_name, "")), search_query),
-            _like_contains(func.lower(coalesce(DbTool.description, "")), search_query),
-            _like_contains(func.lower(coalesce(DbTool.url, "")), search_query),
-        ]
-        query = query.where(or_(*search_conditions))
+    search_conditions = [
+        func.lower(coalesce(DbTool.display_name, "")).contains(search_query),
+        func.lower(coalesce(DbTool.custom_name, "")).contains(search_query),
+        func.lower(DbTool.original_name).contains(search_query),
+        func.lower(coalesce(DbTool.description, "")).contains(search_query),
+    ]
 
-    query = _apply_tag_filter_groups(query, db, DbTool.tags, tag_groups)
+    query = query.where(or_(*search_conditions))
 
     # Order by relevance - prioritize matches at start of names
-    if search_query:
-        query = query.order_by(
-            case(
-                (func.lower(DbTool.original_name).startswith(search_query), 1),
-                (func.lower(coalesce(DbTool.custom_name, "")).startswith(search_query), 1),
-                (func.lower(coalesce(DbTool.display_name, "")).startswith(search_query), 1),
-                else_=2,
-            ),
-            func.lower(DbTool.original_name),
-        )
-    else:
-        query = query.order_by(func.lower(DbTool.original_name))
-    query = query.limit(limit)
+    query = query.order_by(
+        case(
+            (func.lower(DbTool.original_name).startswith(search_query), 1),
+            (func.lower(coalesce(DbTool.custom_name, "")).startswith(search_query), 1),
+            (func.lower(coalesce(DbTool.display_name, "")).startswith(search_query), 1),
+            else_=2,
+        ),
+        func.lower(DbTool.original_name),
+    ).limit(limit)
 
     # Execute query
     results = db.execute(query).all()
@@ -8294,7 +7276,7 @@ async def admin_search_tools(
     for row in results:
         tools.append({"id": row.id, "name": row.original_name, "display_name": row.display_name, "custom_name": row.custom_name})  # original_name for search matching
 
-    return _build_search_response(entity_key="tools", entity_type="tools", items=tools, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    return {"tools": tools, "count": len(tools)}
 
 
 @admin_router.get("/prompts/partial", response_class=HTMLResponse)
@@ -8303,8 +7285,6 @@ async def admin_prompts_partial_html(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     per_page: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Items per page"),
-    q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     render: Optional[str] = Query(None),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -8325,8 +7305,6 @@ async def admin_prompts_partial_html(
         request (Request): FastAPI request object used by the template engine.
         page (int): Page number (1-indexed).
         per_page (int): Number of items per page (bounded by settings).
-        q (str): Free-text query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): If True, include inactive prompts in results.
         render (Optional[str]): Render mode; one of None, "controls", "selector".
         gateway_id (Optional[str]): Filter by gateway ID(s), comma-separated.
@@ -8343,16 +7321,15 @@ async def admin_prompts_partial_html(
     LOGGER.debug(
         f"User {get_user_email(user)} requested prompts HTML partial (page={page}, per_page={per_page}, include_inactive={include_inactive}, render={render}, gateway_id={gateway_id}, team_id={team_id})"
     )
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
     # Normalize per_page within configured bounds
     per_page = max(settings.pagination_min_page_size, min(per_page, settings.pagination_max_page_size))
 
     user_email = get_user_email(user)
 
     # Team scoping
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     # Build base query
     query = select(DbPrompt)
@@ -8396,23 +7373,11 @@ async def admin_prompts_partial_html(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbPrompt.owner_email, DbPrompt.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbPrompt.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbPrompt.team_id.in_(team_ids), DbPrompt.visibility.in_(["team", "public"])))
         access_conditions.append(DbPrompt.visibility == "public")
         query = query.where(or_(*access_conditions))
-
-    if search_query:
-        query = query.where(
-            or_(
-                _like_contains(func.lower(DbPrompt.id), search_query),
-                _like_contains(func.lower(DbPrompt.original_name), search_query),
-                _like_contains(func.lower(coalesce(DbPrompt.display_name, "")), search_query),
-                _like_contains(func.lower(coalesce(DbPrompt.description, "")), search_query),
-            )
-        )
-
-    query = _apply_tag_filter_groups(query, db, DbPrompt.tags, tag_groups)
 
     # Apply pagination ordering for cursor support
     query = query.order_by(desc(DbPrompt.created_at), desc(DbPrompt.id))
@@ -8425,13 +7390,9 @@ async def admin_prompts_partial_html(
         query_params["gateway_id"] = gateway_id
     if team_id:
         query_params["team_id"] = team_id
-    if search_query:
-        query_params["q"] = search_query
-    if normalized_tags:
-        query_params["tags"] = normalized_tags
 
     # Use unified pagination function
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     base_url = f"{root_path}/admin/prompts/partial"
     paginated_result = await paginate_query(
         db=db,
@@ -8488,7 +7449,7 @@ async def admin_prompts_partial_html(
                 "hx_target": "#prompts-table-body",
                 "hx_indicator": "#prompts-loading",
                 "query_params": query_params,
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -8500,7 +7461,7 @@ async def admin_prompts_partial_html(
                 "request": request,
                 "data": data,
                 "pagination": pagination.model_dump(),
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
                 "gateway_id": gateway_id,
             },
         )
@@ -8515,9 +7476,8 @@ async def admin_prompts_partial_html(
             "data": data,
             "pagination": pagination.model_dump(),
             "links": links.model_dump() if links else None,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "include_inactive": include_inactive,
-            "query_params": query_params,
             "current_user_email": user_email,
             "is_admin": _is_admin,
             "user_team_roles": _team_roles,
@@ -8531,8 +7491,6 @@ async def admin_gateways_partial_html(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     per_page: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Items per page"),
-    q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     render: Optional[str] = Query(None),
     team_id: Optional[str] = Depends(_validated_team_id_param),
@@ -8552,8 +7510,6 @@ async def admin_gateways_partial_html(
         request (Request): FastAPI request object used by the template engine.
         page (int): Page number (1-indexed).
         per_page (int): Number of items per page (bounded by settings).
-        q (str): Free-text query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): If True, include inactive gateways in results.
         render (Optional[str]): Render mode; one of None, "controls", "selector".
         team_id (Optional[str]): Filter by team ID.
@@ -8567,15 +7523,14 @@ async def admin_gateways_partial_html(
         encoded gateway data when templates expect it.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
     LOGGER.debug(f"🔷 GATEWAYS PARTIAL REQUEST - User: {user_email}, team_id: {team_id}, page: {page}, render: {render}, referer: {request.headers.get('referer', 'none')}")
     # Normalize per_page within configured bounds
     per_page = max(settings.pagination_min_page_size, min(per_page, settings.pagination_max_page_size))
 
     # Team scoping
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     # Build base query
     query = select(DbGateway).options(joinedload(DbGateway.email_team))
@@ -8603,24 +7558,12 @@ async def admin_gateways_partial_html(
     else:
         # All Teams view: apply standard access conditions
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbGateway.owner_email, DbGateway.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbGateway.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbGateway.team_id.in_(team_ids), DbGateway.visibility.in_(["team", "public"])))
         access_conditions.append(DbGateway.visibility == "public")
 
         query = query.where(or_(*access_conditions))
-
-    if search_query:
-        query = query.where(
-            or_(
-                _like_contains(func.lower(DbGateway.id), search_query),
-                _like_contains(func.lower(DbGateway.name), search_query),
-                _like_contains(func.lower(coalesce(DbGateway.url, "")), search_query),
-                _like_contains(func.lower(coalesce(DbGateway.description, "")), search_query),
-            )
-        )
-
-    query = _apply_tag_filter_groups(query, db, DbGateway.tags, tag_groups)
 
     # Apply pagination ordering for cursor support
     query = query.order_by(desc(DbGateway.created_at), desc(DbGateway.id))
@@ -8631,13 +7574,9 @@ async def admin_gateways_partial_html(
         query_params["include_inactive"] = "true"
     if team_id:
         query_params["team_id"] = team_id
-    if search_query:
-        query_params["q"] = search_query
-    if normalized_tags:
-        query_params["tags"] = normalized_tags
 
     # Use unified pagination function
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     base_url = f"{root_path}/admin/gateways/partial"
     paginated_result = await paginate_query(
         db=db,
@@ -8684,7 +7623,7 @@ async def admin_gateways_partial_html(
                 "hx_target": "#gateways-table-body",
                 "hx_indicator": "#gateways-loading",
                 "query_params": query_params,
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -8692,7 +7631,7 @@ async def admin_gateways_partial_html(
         return request.app.state.templates.TemplateResponse(
             request,
             "gateways_selector_items.html",
-            {"request": request, "data": data, "pagination": pagination.model_dump(), "root_path": _resolve_root_path(request)},
+            {"request": request, "data": data, "pagination": pagination.model_dump(), "root_path": request.scope.get("root_path", "")},
         )
 
     _is_admin = bool(user.get("is_admin", False) if isinstance(user, dict) else getattr(user, "is_admin", False))
@@ -8705,9 +7644,8 @@ async def admin_gateways_partial_html(
             "data": data,
             "pagination": pagination.model_dump(),
             "links": links.model_dump() if links else None,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "include_inactive": include_inactive,
-            "query_params": query_params,
             "current_user_email": user_email,
             "is_admin": _is_admin,
             "user_team_roles": _team_roles,
@@ -8740,7 +7678,9 @@ async def admin_get_all_gateways_ids(
             - "count": int number of IDs returned.
     """
     user_email = get_user_email(user)
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbGateway.id)
 
@@ -8765,7 +7705,7 @@ async def admin_get_all_gateways_ids(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbGateway.owner_email, DbGateway.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbGateway.owner_email == user_email)
         access_conditions.append(DbGateway.visibility == "public")
         if team_ids:
             access_conditions.append(and_(DbGateway.team_id.in_(team_ids), DbGateway.visibility.in_(["team", "public"])))
@@ -8779,7 +7719,6 @@ async def admin_get_all_gateways_ids(
 @require_permission("gateways.read", allow_admin_bypass=False)
 async def admin_search_gateways(
     q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size),
     team_id: Optional[str] = Depends(_validated_team_id_param),
@@ -8794,7 +7733,6 @@ async def admin_search_gateways(
 
     Args:
         q (str): Search query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): When True include gateways that are inactive.
         limit (int): Maximum number of results to return (bounded by the query parameter).
         team_id (Optional[str]): Filter by team ID.
@@ -8807,13 +7745,13 @@ async def admin_search_gateways(
             - "count": int number of matched gateways returned.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
-    if not search_query and not tag_groups:
-        return _build_search_response(entity_key="gateways", entity_type="gateways", items=[], query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    search_query = q.strip().lower()
+    if not search_query:
+        return {"gateways": [], "count": 0}
 
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbGateway.id, DbGateway.name, DbGateway.url, DbGateway.description)
 
@@ -8838,35 +7776,27 @@ async def admin_search_gateways(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbGateway.owner_email, DbGateway.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbGateway.owner_email == user_email)
         access_conditions.append(DbGateway.visibility == "public")
         if team_ids:
             access_conditions.append(and_(DbGateway.team_id.in_(team_ids), DbGateway.visibility.in_(["team", "public"])))
         query = query.where(or_(*access_conditions))
 
-    if search_query:
-        search_conditions = [
-            _like_contains(func.lower(DbGateway.id), search_query),
-            _like_contains(func.lower(DbGateway.name), search_query),
-            _like_contains(func.lower(coalesce(DbGateway.url, "")), search_query),
-            _like_contains(func.lower(coalesce(DbGateway.description, "")), search_query),
-        ]
-        query = query.where(or_(*search_conditions))
+    search_conditions = [
+        func.lower(DbGateway.name).contains(search_query),
+        func.lower(coalesce(DbGateway.url, "")).contains(search_query),
+        func.lower(coalesce(DbGateway.description, "")).contains(search_query),
+    ]
+    query = query.where(or_(*search_conditions))
 
-    query = _apply_tag_filter_groups(query, db, DbGateway.tags, tag_groups)
-
-    if search_query:
-        query = query.order_by(
-            case(
-                (func.lower(DbGateway.name).startswith(search_query), 1),
-                (func.lower(coalesce(DbGateway.url, "")).startswith(search_query), 1),
-                else_=2,
-            ),
-            func.lower(DbGateway.name),
-        )
-    else:
-        query = query.order_by(func.lower(DbGateway.name))
-    query = query.limit(limit)
+    query = query.order_by(
+        case(
+            (func.lower(DbGateway.name).startswith(search_query), 1),
+            (func.lower(coalesce(DbGateway.url, "")).startswith(search_query), 1),
+            else_=2,
+        ),
+        func.lower(DbGateway.name),
+    ).limit(limit)
 
     results = db.execute(query).all()
     gateways = []
@@ -8880,7 +7810,7 @@ async def admin_search_gateways(
             }
         )
 
-    return _build_search_response(entity_key="gateways", entity_type="gateways", items=gateways, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    return {"gateways": gateways, "count": len(gateways)}
 
 
 @admin_router.get("/servers/ids", response_class=JSONResponse)
@@ -8908,7 +7838,9 @@ async def admin_get_all_server_ids(
             - "count": int number of IDs returned.
     """
     user_email = get_user_email(user)
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbServer.id)
 
@@ -8935,7 +7867,7 @@ async def admin_get_all_server_ids(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbServer.owner_email, DbServer.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbServer.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbServer.team_id.in_(team_ids), DbServer.visibility.in_(["team", "public"])))
         access_conditions.append(DbServer.visibility == "public")
@@ -8949,7 +7881,6 @@ async def admin_get_all_server_ids(
 @require_permission("servers.read", allow_admin_bypass=False)
 async def admin_search_servers(
     q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size),
     team_id: Optional[str] = Depends(_validated_team_id_param),
@@ -8964,7 +7895,6 @@ async def admin_search_servers(
 
     Args:
         q (str): Search query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): When True include servers that are inactive.
         limit (int): Maximum number of results to return (bounded by the query parameter).
         team_id (Optional[str]): Filter by team ID.
@@ -8977,13 +7907,13 @@ async def admin_search_servers(
             - "count": int number of matched servers returned.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
-    if not search_query and not tag_groups:
-        return _build_search_response(entity_key="servers", entity_type="servers", items=[], query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    search_query = q.strip().lower()
+    if not search_query:
+        return {"servers": [], "count": 0}
 
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbServer.id, DbServer.name, DbServer.description)
 
@@ -9010,33 +7940,25 @@ async def admin_search_servers(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbServer.owner_email, DbServer.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbServer.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbServer.team_id.in_(team_ids), DbServer.visibility.in_(["team", "public"])))
         access_conditions.append(DbServer.visibility == "public")
         query = query.where(or_(*access_conditions))
 
-    if search_query:
-        search_conditions = [
-            _like_contains(func.lower(DbServer.id), search_query),
-            _like_contains(func.lower(DbServer.name), search_query),
-            _like_contains(func.lower(coalesce(DbServer.description, "")), search_query),
-        ]
-        query = query.where(or_(*search_conditions))
+    search_conditions = [
+        func.lower(DbServer.name).contains(search_query),
+        func.lower(coalesce(DbServer.description, "")).contains(search_query),
+    ]
+    query = query.where(or_(*search_conditions))
 
-    query = _apply_tag_filter_groups(query, db, DbServer.tags, tag_groups)
-
-    if search_query:
-        query = query.order_by(
-            case(
-                (func.lower(DbServer.name).startswith(search_query), 1),
-                else_=2,
-            ),
-            func.lower(DbServer.name),
-        )
-    else:
-        query = query.order_by(func.lower(DbServer.name))
-    query = query.limit(limit)
+    query = query.order_by(
+        case(
+            (func.lower(DbServer.name).startswith(search_query), 1),
+            else_=2,
+        ),
+        func.lower(DbServer.name),
+    ).limit(limit)
 
     results = db.execute(query).all()
     servers = []
@@ -9049,7 +7971,7 @@ async def admin_search_servers(
             }
         )
 
-    return _build_search_response(entity_key="servers", entity_type="servers", items=servers, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    return {"servers": servers, "count": len(servers)}
 
 
 @admin_router.get("/resources/partial", response_class=HTMLResponse)
@@ -9058,8 +7980,6 @@ async def admin_resources_partial_html(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     per_page: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Items per page"),
-    q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     render: Optional[str] = Query(None, description="Render mode: 'controls' for pagination controls only"),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -9077,8 +7997,6 @@ async def admin_resources_partial_html(
         request (Request): FastAPI request object used by the template engine.
         page (int): Page number (1-indexed).
         per_page (int): Number of items per page (bounded by settings).
-        q (str): Free-text query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): If True, include inactive resources in results.
         render (Optional[str]): Render mode; when set to "controls" returns only
             pagination controls. Other supported value: "selector" for selector
@@ -9097,9 +8015,6 @@ async def admin_resources_partial_html(
     LOGGER.debug(
         f"[RESOURCES FILTER DEBUG] User {get_user_email(user)} requested resources HTML partial (page={page}, per_page={per_page}, render={render}, gateway_id={gateway_id}, team_id={team_id})"
     )
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
 
     # Normalize per_page
     per_page = max(settings.pagination_min_page_size, min(per_page, settings.pagination_max_page_size))
@@ -9107,7 +8022,9 @@ async def admin_resources_partial_html(
     user_email = get_user_email(user)
 
     # Team scoping
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     # Build base query
     query = select(DbResource)
@@ -9154,23 +8071,11 @@ async def admin_resources_partial_html(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbResource.owner_email, DbResource.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbResource.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbResource.team_id.in_(team_ids), DbResource.visibility.in_(["team", "public"])))
         access_conditions.append(DbResource.visibility == "public")
         query = query.where(or_(*access_conditions))
-
-    if search_query:
-        query = query.where(
-            or_(
-                _like_contains(func.lower(DbResource.id), search_query),
-                _like_contains(func.lower(DbResource.name), search_query),
-                _like_contains(func.lower(coalesce(DbResource.uri, "")), search_query),
-                _like_contains(func.lower(coalesce(DbResource.description, "")), search_query),
-            )
-        )
-
-    query = _apply_tag_filter_groups(query, db, DbResource.tags, tag_groups)
 
     # Add sorting for consistent pagination
     query = query.order_by(desc(DbResource.created_at), desc(DbResource.id))
@@ -9183,13 +8088,9 @@ async def admin_resources_partial_html(
         query_params["gateway_id"] = gateway_id
     if team_id:
         query_params["team_id"] = team_id
-    if search_query:
-        query_params["q"] = search_query
-    if normalized_tags:
-        query_params["tags"] = normalized_tags
 
     # Use unified pagination function
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     base_url = f"{root_path}/admin/resources/partial"
     paginated_result = await paginate_query(
         db=db,
@@ -9245,7 +8146,7 @@ async def admin_resources_partial_html(
                 "hx_target": "#resources-table-body",
                 "hx_indicator": "#resources-loading",
                 "query_params": query_params,
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -9257,7 +8158,7 @@ async def admin_resources_partial_html(
                 "request": request,
                 "data": data,
                 "pagination": pagination.model_dump(),
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
                 "gateway_id": gateway_id,
             },
         )
@@ -9272,9 +8173,8 @@ async def admin_resources_partial_html(
             "data": data,
             "pagination": pagination.model_dump(),
             "links": links.model_dump() if links else None,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "include_inactive": include_inactive,
-            "query_params": query_params,
             "current_user_email": user_email,
             "is_admin": _is_admin,
             "user_team_roles": _team_roles,
@@ -9309,7 +8209,9 @@ async def admin_get_all_prompt_ids(
             - "count": int number of IDs returned.
     """
     user_email = get_user_email(user)
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbPrompt.id)
 
@@ -9352,7 +8254,7 @@ async def admin_get_all_prompt_ids(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbPrompt.owner_email, DbPrompt.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbPrompt.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbPrompt.team_id.in_(team_ids), DbPrompt.visibility.in_(["team", "public"])))
         access_conditions.append(DbPrompt.visibility == "public")
@@ -9389,7 +8291,9 @@ async def admin_get_all_resource_ids(
             - "count": int number of IDs returned.
     """
     user_email = get_user_email(user)
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbResource.id)
 
@@ -9432,7 +8336,7 @@ async def admin_get_all_resource_ids(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbResource.owner_email, DbResource.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbResource.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbResource.team_id.in_(team_ids), DbResource.visibility.in_(["team", "public"])))
         access_conditions.append(DbResource.visibility == "public")
@@ -9446,7 +8350,6 @@ async def admin_get_all_resource_ids(
 @require_permission("resources.read", allow_admin_bypass=False)
 async def admin_search_resources(
     q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -9462,7 +8365,6 @@ async def admin_search_resources(
 
     Args:
         q (str): Search query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): When True include resources that are inactive.
         limit (int): Maximum number of results to return (bounded by the query parameter).
         gateway_id (Optional[str]): Filter by gateway ID(s), comma-separated.
@@ -9476,13 +8378,13 @@ async def admin_search_resources(
             - "count": int number of matched resources returned.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
-    if not search_query and not tag_groups:
-        return _build_search_response(entity_key="resources", entity_type="resources", items=[], query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    search_query = q.strip().lower()
+    if not search_query:
+        return {"resources": [], "count": 0}
 
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbResource.id, DbResource.name, DbResource.description)
 
@@ -9525,48 +8427,35 @@ async def admin_search_resources(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbResource.owner_email, DbResource.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbResource.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbResource.team_id.in_(team_ids), DbResource.visibility.in_(["team", "public"])))
         access_conditions.append(DbResource.visibility == "public")
         query = query.where(or_(*access_conditions))
 
-    if search_query:
-        search_conditions = [
-            _like_contains(func.lower(DbResource.id), search_query),
-            _like_contains(func.lower(DbResource.name), search_query),
-            _like_contains(func.lower(coalesce(DbResource.uri, "")), search_query),
-            _like_contains(func.lower(coalesce(DbResource.description, "")), search_query),
-        ]
-        query = query.where(or_(*search_conditions))
+    search_conditions = [func.lower(DbResource.name).contains(search_query), func.lower(coalesce(DbResource.description, "")).contains(search_query)]
+    query = query.where(or_(*search_conditions))
 
-    query = _apply_tag_filter_groups(query, db, DbResource.tags, tag_groups)
-
-    if search_query:
-        query = query.order_by(
-            case(
-                (func.lower(DbResource.name).startswith(search_query), 1),
-                else_=2,
-            ),
-            func.lower(DbResource.name),
-        )
-    else:
-        query = query.order_by(func.lower(DbResource.name))
-    query = query.limit(limit)
+    query = query.order_by(
+        case(
+            (func.lower(DbResource.name).startswith(search_query), 1),
+            else_=2,
+        ),
+        func.lower(DbResource.name),
+    ).limit(limit)
 
     results = db.execute(query).all()
     resources = []
     for row in results:
         resources.append({"id": row.id, "name": row.name, "description": row.description})
 
-    return _build_search_response(entity_key="resources", entity_type="resources", items=resources, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    return {"resources": resources, "count": len(resources)}
 
 
 @admin_router.get("/prompts/search", response_class=JSONResponse)
 @require_permission("prompts.read", allow_admin_bypass=False)
 async def admin_search_prompts(
     q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -9582,7 +8471,6 @@ async def admin_search_prompts(
 
     Args:
         q (str): Search query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): When True include prompts that are inactive.
         limit (int): Maximum number of results to return (bounded by the query parameter).
         gateway_id (Optional[str]): Filter by gateway ID(s), comma-separated.
@@ -9596,13 +8484,13 @@ async def admin_search_prompts(
             - "count": int number of matched prompts returned.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
-    if not search_query and not tag_groups:
-        return _build_search_response(entity_key="prompts", entity_type="prompts", items=[], query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    search_query = q.strip().lower()
+    if not search_query:
+        return {"prompts": [], "count": 0}
 
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbPrompt.id, DbPrompt.original_name, DbPrompt.display_name, DbPrompt.description)
 
@@ -9645,35 +8533,27 @@ async def admin_search_prompts(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbPrompt.owner_email, DbPrompt.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbPrompt.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbPrompt.team_id.in_(team_ids), DbPrompt.visibility.in_(["team", "public"])))
         access_conditions.append(DbPrompt.visibility == "public")
         query = query.where(or_(*access_conditions))
 
-    if search_query:
-        search_conditions = [
-            _like_contains(func.lower(DbPrompt.id), search_query),
-            _like_contains(func.lower(DbPrompt.original_name), search_query),
-            _like_contains(func.lower(coalesce(DbPrompt.display_name, "")), search_query),
-            _like_contains(func.lower(coalesce(DbPrompt.description, "")), search_query),
-        ]
-        query = query.where(or_(*search_conditions))
+    search_conditions = [
+        func.lower(DbPrompt.original_name).contains(search_query),
+        func.lower(coalesce(DbPrompt.display_name, "")).contains(search_query),
+        func.lower(coalesce(DbPrompt.description, "")).contains(search_query),
+    ]
+    query = query.where(or_(*search_conditions))
 
-    query = _apply_tag_filter_groups(query, db, DbPrompt.tags, tag_groups)
-
-    if search_query:
-        query = query.order_by(
-            case(
-                (func.lower(DbPrompt.original_name).startswith(search_query), 1),
-                (func.lower(coalesce(DbPrompt.display_name, "")).startswith(search_query), 1),
-                else_=2,
-            ),
-            func.lower(DbPrompt.original_name),
-        )
-    else:
-        query = query.order_by(func.lower(DbPrompt.original_name))
-    query = query.limit(limit)
+    query = query.order_by(
+        case(
+            (func.lower(DbPrompt.original_name).startswith(search_query), 1),
+            (func.lower(coalesce(DbPrompt.display_name, "")).startswith(search_query), 1),
+            else_=2,
+        ),
+        func.lower(DbPrompt.original_name),
+    ).limit(limit)
 
     results = db.execute(query).all()
     prompts = []
@@ -9688,7 +8568,7 @@ async def admin_search_prompts(
             }
         )
 
-    return _build_search_response(entity_key="prompts", entity_type="prompts", items=prompts, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    return {"prompts": prompts, "count": len(prompts)}
 
 
 @admin_router.get("/tokens/partial", response_class=HTMLResponse)
@@ -9751,7 +8631,9 @@ async def admin_tokens_partial_html(
 
     # Apply search filter on name (case-insensitive)
     if q and isinstance(q, str):
-        query = query.where(EmailApiToken.name.ilike(f"%{_escape_like(q.strip().lower())}%", escape="\\"))
+        # Escape LIKE wildcards to prevent injection
+        safe_q = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(EmailApiToken.name.ilike(f"%{safe_q}%"))
 
     query = query.order_by(desc(EmailApiToken.created_at))
 
@@ -9794,7 +8676,7 @@ async def admin_tokens_partial_html(
                 "hx_target": "#tokens-table",
                 "hx_indicator": "#tokens-loading",
                 "query_params": query_params,
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -9852,7 +8734,7 @@ async def admin_tokens_partial_html(
             "data": data,
             "pagination": pagination.model_dump(),
             "links": links.model_dump() if links else None,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "include_inactive": include_inactive,
             "team_id": team_id,
         },
@@ -9903,7 +8785,9 @@ async def admin_search_tokens(
 
     # Apply search filter on name (case-insensitive)
     if q and isinstance(q, str):
-        query = query.where(EmailApiToken.name.ilike(f"%{_escape_like(q.strip().lower())}%", escape="\\"))
+        # Escape LIKE wildcards to prevent injection
+        safe_q = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(EmailApiToken.name.ilike(f"%{safe_q}%"))
 
     query = query.order_by(desc(EmailApiToken.created_at)).limit(limit)
 
@@ -9943,8 +8827,6 @@ async def admin_a2a_partial_html(
     request: Request,
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     per_page: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Items per page"),
-    q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     render: Optional[str] = Query(None),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -9965,8 +8847,6 @@ async def admin_a2a_partial_html(
         request (Request): FastAPI request object used by the template engine.
         page (int): Page number (1-indexed).
         per_page (int): Number of items per page (bounded by settings).
-        q (str): Free-text query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): If True, include inactive a2a agents in results.
         render (Optional[str]): Render mode; one of None, "controls", "selector".
         gateway_id (Optional[str]): Filter by gateway ID(s), comma-separated.
@@ -9983,16 +8863,15 @@ async def admin_a2a_partial_html(
     LOGGER.debug(
         f"User {get_user_email(user)} requested a2a_agents HTML partial (page={page}, per_page={per_page}, include_inactive={include_inactive}, render={render}, gateway_id={gateway_id}, team_id={team_id})"
     )
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
     # Normalize per_page within configured bounds
     per_page = max(settings.pagination_min_page_size, min(per_page, settings.pagination_max_page_size))
 
     user_email = get_user_email(user)
 
     # Team scoping
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     # Build base query
     query = select(DbA2AAgent)
@@ -10023,23 +8902,11 @@ async def admin_a2a_partial_html(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbA2AAgent.owner_email, DbA2AAgent.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbA2AAgent.owner_email == user_email)
         if team_ids:
             access_conditions.append(and_(DbA2AAgent.team_id.in_(team_ids), DbA2AAgent.visibility.in_(["team", "public"])))
         access_conditions.append(DbA2AAgent.visibility == "public")
         query = query.where(or_(*access_conditions))
-
-    if search_query:
-        query = query.where(
-            or_(
-                _like_contains(func.lower(DbA2AAgent.id), search_query),
-                _like_contains(func.lower(DbA2AAgent.name), search_query),
-                _like_contains(func.lower(coalesce(DbA2AAgent.endpoint_url, "")), search_query),
-                _like_contains(func.lower(coalesce(DbA2AAgent.description, "")), search_query),
-            )
-        )
-
-    query = _apply_tag_filter_groups(query, db, DbA2AAgent.tags, tag_groups)
 
     # Apply pagination ordering for cursor support
     query = query.order_by(desc(DbA2AAgent.created_at), desc(DbA2AAgent.id))
@@ -10052,13 +8919,9 @@ async def admin_a2a_partial_html(
         query_params["gateway_id"] = gateway_id
     if team_id:
         query_params["team_id"] = team_id
-    if search_query:
-        query_params["q"] = search_query
-    if normalized_tags:
-        query_params["tags"] = normalized_tags
 
     # Use unified pagination function
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     base_url = f"{root_path}/admin/a2a/partial"
     paginated_result = await paginate_query(
         db=db,
@@ -10114,7 +8977,7 @@ async def admin_a2a_partial_html(
                 "hx_target": "#agents-table-body",
                 "hx_indicator": "#agents-loading",
                 "query_params": query_params,
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
             },
         )
 
@@ -10126,7 +8989,7 @@ async def admin_a2a_partial_html(
                 "request": request,
                 "data": data,
                 "pagination": pagination.model_dump(),
-                "root_path": _resolve_root_path(request),
+                "root_path": request.scope.get("root_path", ""),
                 "gateway_id": gateway_id,
             },
         )
@@ -10141,9 +9004,8 @@ async def admin_a2a_partial_html(
             "data": data,
             "pagination": pagination.model_dump(),
             "links": links.model_dump() if links else None,
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
             "include_inactive": include_inactive,
-            "query_params": query_params,
             "current_user_email": user_email,
             "is_admin": _is_admin,
             "user_team_roles": _team_roles,
@@ -10176,7 +9038,9 @@ async def admin_get_all_agent_ids(
             - "count": int number of IDs returned.
     """
     user_email = get_user_email(user)
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbA2AAgent.id)
 
@@ -10201,7 +9065,7 @@ async def admin_get_all_agent_ids(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbA2AAgent.owner_email, DbA2AAgent.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbA2AAgent.owner_email == user_email)
         access_conditions.append(DbA2AAgent.visibility == "public")
         if team_ids:
             access_conditions.append(and_(DbA2AAgent.team_id.in_(team_ids), DbA2AAgent.visibility.in_(["team", "public"])))
@@ -10215,7 +9079,6 @@ async def admin_get_all_agent_ids(
 @require_permission("a2a.read", allow_admin_bypass=False)
 async def admin_search_a2a_agents(
     q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size),
     team_id: Optional[str] = Depends(_validated_team_id_param),
@@ -10230,7 +9093,6 @@ async def admin_search_a2a_agents(
 
     Args:
         q (str): Search query string.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
         include_inactive (bool): When True include a2a agents that are inactive.
         limit (int): Maximum number of results to return (bounded by the query parameter).
         team_id (Optional[str]): Filter by team ID.
@@ -10243,13 +9105,13 @@ async def admin_search_a2a_agents(
             - "count": int number of matched a2a agents returned.
     """
     user_email = get_user_email(user)
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
-    if not search_query and not tag_groups:
-        return _build_search_response(entity_key="agents", entity_type="agents", items=[], query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    search_query = q.strip().lower()
+    if not search_query:
+        return {"agents": [], "count": 0}
 
-    team_ids = await _get_user_team_ids(user, db)
+    team_service = TeamManagementService(db)
+    user_teams = await team_service.get_user_teams(user_email)
+    team_ids = [t.id for t in user_teams]
 
     query = select(DbA2AAgent.id, DbA2AAgent.name, DbA2AAgent.endpoint_url, DbA2AAgent.description)
 
@@ -10274,35 +9136,27 @@ async def admin_search_a2a_agents(
     else:
         # All Teams view: apply standard access conditions (owner, team, public)
         access_conditions = []
-        access_conditions.append(_owner_access_condition(DbA2AAgent.owner_email, DbA2AAgent.team_id, user_email=user_email, team_ids=team_ids, user=user))
+        access_conditions.append(DbA2AAgent.owner_email == user_email)
         access_conditions.append(DbA2AAgent.visibility == "public")
         if team_ids:
             access_conditions.append(and_(DbA2AAgent.team_id.in_(team_ids), DbA2AAgent.visibility.in_(["team", "public"])))
         query = query.where(or_(*access_conditions))
 
-    if search_query:
-        search_conditions = [
-            _like_contains(func.lower(DbA2AAgent.id), search_query),
-            _like_contains(func.lower(DbA2AAgent.name), search_query),
-            _like_contains(func.lower(coalesce(DbA2AAgent.endpoint_url, "")), search_query),
-            _like_contains(func.lower(coalesce(DbA2AAgent.description, "")), search_query),
-        ]
-        query = query.where(or_(*search_conditions))
+    search_conditions = [
+        func.lower(DbA2AAgent.name).contains(search_query),
+        func.lower(coalesce(DbA2AAgent.endpoint_url, "")).contains(search_query),
+        func.lower(coalesce(DbA2AAgent.description, "")).contains(search_query),
+    ]
+    query = query.where(or_(*search_conditions))
 
-    query = _apply_tag_filter_groups(query, db, DbA2AAgent.tags, tag_groups)
-
-    if search_query:
-        query = query.order_by(
-            case(
-                (func.lower(DbA2AAgent.name).startswith(search_query), 1),
-                (func.lower(coalesce(DbA2AAgent.endpoint_url, "")).startswith(search_query), 1),
-                else_=2,
-            ),
-            func.lower(DbA2AAgent.name),
-        )
-    else:
-        query = query.order_by(func.lower(DbA2AAgent.name))
-    query = query.limit(limit)
+    query = query.order_by(
+        case(
+            (func.lower(DbA2AAgent.name).startswith(search_query), 1),
+            (func.lower(coalesce(DbA2AAgent.endpoint_url, "")).startswith(search_query), 1),
+            else_=2,
+        ),
+        func.lower(DbA2AAgent.name),
+    ).limit(limit)
 
     results = db.execute(query).all()
     agents = []
@@ -10316,267 +9170,7 @@ async def admin_search_a2a_agents(
             }
         )
 
-    return _build_search_response(entity_key="agents", entity_type="agents", items=agents, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
-
-
-@admin_router.get("/search", response_class=JSONResponse)
-@require_permission("admin.dashboard", allow_admin_bypass=False)
-async def admin_unified_search(
-    q: str = Query("", description="Search query"),
-    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
-    entity_types: Optional[str] = Query(
-        None,
-        description="Comma-separated entity types to include (servers,gateways,tools,resources,prompts,agents,teams,users)",
-    ),
-    include_inactive: bool = False,
-    limit: int = Query(8, ge=1, le=settings.pagination_max_page_size, description="Per-entity result limit"),
-    limit_per_type: Optional[int] = Query(
-        None,
-        ge=1,
-        le=settings.pagination_max_page_size,
-        description="Optional alias for per-entity result limit",
-    ),
-    gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
-    team_id: Optional[str] = Depends(_validated_team_id_param),
-    db: Session = Depends(get_db),
-    user=Depends(get_current_user_with_permissions),
-):
-    """Unified search across primary admin entities.
-
-    Args:
-        q (str): Free-text search query.
-        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
-        entity_types (Optional[str]): Optional comma-separated entity type list.
-        include_inactive (bool): Whether to include inactive entities.
-        limit (int): Default per-entity limit for returned items.
-        limit_per_type (Optional[int]): Optional alias overriding ``limit``.
-        gateway_id (Optional[str]): Gateway filter for tools/resources/prompts.
-        team_id (Optional[str]): Team scope filter.
-        db (Session): Database session.
-        user: Authenticated user context.
-
-    Returns:
-        dict[str, Any]: Grouped and flattened search results with metadata.
-
-    Raises:
-        HTTPException: If ``entity_types`` is provided but contains no supported values.
-    """
-    search_query = _normalize_search_query(q)
-    normalized_tags = _normalize_tags_query(tags)
-    normalized_entity_types = _normalize_tags_query(entity_types)
-    tag_groups = _parse_tag_filter_groups(normalized_tags)
-
-    supported_entity_types = ["servers", "gateways", "tools", "resources", "prompts", "agents", "teams", "users"]
-    default_entity_types = ["servers", "gateways", "tools", "resources", "prompts", "agents", "teams"]
-    selected_entity_types: list[str] = []
-    if normalized_entity_types:
-        for raw_entity_type in normalized_entity_types.split(","):
-            candidate = raw_entity_type.strip().lower()
-            if not candidate:
-                continue
-            if candidate == "a2a":
-                candidate = "agents"
-            if candidate in supported_entity_types and candidate not in selected_entity_types:
-                selected_entity_types.append(candidate)
-    else:
-        selected_entity_types = default_entity_types.copy()
-
-    users_explicitly_requested = bool(normalized_entity_types and "users" in selected_entity_types)
-    if "users" in selected_entity_types:
-        can_search_users = await _has_permission(db=db, user=user, permission="admin.user_management")
-        if not can_search_users:
-            selected_entity_types = [entity_type for entity_type in selected_entity_types if entity_type != "users"]
-            if users_explicitly_requested and not selected_entity_types:
-                raise HTTPException(status_code=403, detail="Insufficient permissions. Required: admin.user_management")
-
-    if not selected_entity_types:
-        raise HTTPException(status_code=400, detail="No valid entity_types requested")
-
-    resolved_limit = _normalize_int_query(limit, 8)
-    effective_limit = _normalize_int_query(limit_per_type, resolved_limit)
-    effective_limit = max(1, min(effective_limit, settings.pagination_max_page_size))
-
-    if not search_query and not tag_groups:
-        return {
-            "query": search_query,
-            "tags": normalized_tags,
-            "entity_types": selected_entity_types,
-            "limit_per_type": effective_limit,
-            "filters_applied": {"q": search_query, "tags": normalized_tags, "tag_groups": tag_groups},
-            "results": {key: [] for key in selected_entity_types},
-            "groups": [],
-            "items": [],
-            "count": 0,
-        }
-
-    async def _safe_entity_search(search_callable, empty_key: str, **kwargs: Any) -> dict[str, Any]:
-        """Execute entity search and return empty results on auth denials.
-
-        This keeps unified search resilient when one entity type is not visible
-        to the caller due to authorization boundaries.
-
-        Args:
-            search_callable: Async entity search function to execute.
-            empty_key: Entity collection key used for fallback empty payloads.
-            **kwargs: Parameters forwarded to ``search_callable``.
-
-        Returns:
-            Search result payload or an empty payload for auth-denied entities.
-
-        Raises:
-            HTTPException: Re-raised when the failure is not an auth-denied status.
-        """
-        try:
-            return await search_callable(**kwargs)
-        except HTTPException as exc:
-            if exc.status_code in {401, 403}:
-                return {empty_key: [], "items": [], "count": 0}
-            raise
-
-    # Pre-fetch team IDs once and inject into the user context so that
-    # individual search functions reuse them via _get_user_team_ids().
-    _team_ids = await _get_user_team_ids(user, db)
-    user = dict(user)  # shallow copy to avoid mutating the caller's dict
-    user["_cached_team_ids"] = _team_ids
-
-    grouped_results: dict[str, list[dict[str, Any]]] = {entity_type: [] for entity_type in selected_entity_types}
-
-    if "servers" in selected_entity_types:
-        servers_result = await _safe_entity_search(
-            admin_search_servers,
-            "servers",
-            q=search_query,
-            tags=normalized_tags,
-            include_inactive=include_inactive,
-            limit=effective_limit,
-            team_id=team_id,
-            db=db,
-            user=user,
-        )
-        grouped_results["servers"] = typing_cast(list[dict[str, Any]], servers_result.get("servers", servers_result.get("items", [])))
-
-    if "gateways" in selected_entity_types:
-        gateways_result = await _safe_entity_search(
-            admin_search_gateways,
-            "gateways",
-            q=search_query,
-            tags=normalized_tags,
-            include_inactive=include_inactive,
-            limit=effective_limit,
-            team_id=team_id,
-            db=db,
-            user=user,
-        )
-        grouped_results["gateways"] = typing_cast(list[dict[str, Any]], gateways_result.get("gateways", gateways_result.get("items", [])))
-
-    if "tools" in selected_entity_types:
-        tools_result = await _safe_entity_search(
-            admin_search_tools,
-            "tools",
-            q=search_query,
-            tags=normalized_tags,
-            include_inactive=include_inactive,
-            limit=effective_limit,
-            gateway_id=gateway_id,
-            team_id=team_id,
-            db=db,
-            user=user,
-        )
-        grouped_results["tools"] = typing_cast(list[dict[str, Any]], tools_result.get("tools", tools_result.get("items", [])))
-
-    if "resources" in selected_entity_types:
-        resources_result = await _safe_entity_search(
-            admin_search_resources,
-            "resources",
-            q=search_query,
-            tags=normalized_tags,
-            include_inactive=include_inactive,
-            limit=effective_limit,
-            gateway_id=gateway_id,
-            team_id=team_id,
-            db=db,
-            user=user,
-        )
-        grouped_results["resources"] = typing_cast(list[dict[str, Any]], resources_result.get("resources", resources_result.get("items", [])))
-
-    if "prompts" in selected_entity_types:
-        prompts_result = await _safe_entity_search(
-            admin_search_prompts,
-            "prompts",
-            q=search_query,
-            tags=normalized_tags,
-            include_inactive=include_inactive,
-            limit=effective_limit,
-            gateway_id=gateway_id,
-            team_id=team_id,
-            db=db,
-            user=user,
-        )
-        grouped_results["prompts"] = typing_cast(list[dict[str, Any]], prompts_result.get("prompts", prompts_result.get("items", [])))
-
-    if "agents" in selected_entity_types:
-        agents_result = await _safe_entity_search(
-            admin_search_a2a_agents,
-            "agents",
-            q=search_query,
-            tags=normalized_tags,
-            include_inactive=include_inactive,
-            limit=effective_limit,
-            team_id=team_id,
-            db=db,
-            user=user,
-        )
-        grouped_results["agents"] = typing_cast(list[dict[str, Any]], agents_result.get("agents", agents_result.get("items", [])))
-
-    # Teams and users do not support tag filtering; only include when a text query exists.
-    if "teams" in selected_entity_types and search_query:
-        teams_result = await _safe_entity_search(
-            admin_search_teams,
-            "teams",
-            q=search_query,
-            include_inactive=include_inactive,
-            limit=effective_limit,
-            visibility=None,
-            db=db,
-            user=user,
-        )
-        if isinstance(teams_result, list):
-            grouped_results["teams"] = typing_cast(list[dict[str, Any]], teams_result)
-        else:
-            grouped_results["teams"] = typing_cast(list[dict[str, Any]], teams_result.get("teams", teams_result.get("items", [])))
-
-    if "users" in selected_entity_types and search_query:
-        users_result = await _safe_entity_search(
-            admin_search_users,
-            "users",
-            q=search_query,
-            limit=effective_limit,
-            db=db,
-            user=user,
-        )
-        grouped_results["users"] = typing_cast(list[dict[str, Any]], users_result.get("users", users_result.get("items", [])))
-
-    groups = []
-    flat_items: list[dict[str, Any]] = []
-    for entity_type in selected_entity_types:
-        items = grouped_results.get(entity_type, [])
-        groups.append({"entity_type": entity_type, "count": len(items), "items": items})
-        for item in items:
-            enriched_item = dict(item)
-            enriched_item["entity_type"] = entity_type
-            flat_items.append(enriched_item)
-
-    return {
-        "query": search_query,
-        "tags": normalized_tags,
-        "entity_types": selected_entity_types,
-        "limit_per_type": effective_limit,
-        "filters_applied": {"q": search_query, "tags": normalized_tags, "tag_groups": tag_groups},
-        "results": grouped_results,
-        "groups": groups,
-        "items": flat_items,
-        "count": len(flat_items),
-    }
+    return {"agents": agents, "count": len(agents)}
 
 
 @admin_router.get("/tools/{tool_id}", response_model=ToolRead)
@@ -10660,9 +9254,6 @@ async def admin_add_tool(
     Returns:
         JSONResponse: a JSON response with `{"message": ..., "success": ...}` and an appropriate HTTP status code.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_add_tool)
         True
@@ -10675,7 +9266,6 @@ async def admin_add_tool(
     integration_type = form.get("integrationType", "REST")
     request_type = form.get("requestType")
     visibility = str(form.get("visibility", "private"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
 
     if request_type is None:
         if integration_type == "REST":
@@ -10736,7 +9326,7 @@ async def admin_add_tool(
         # Extract creation metadata
         metadata = MetadataCapture.extract_creation_metadata(request, user)
 
-        await tool_service.register_tool(
+        result = await tool_service.register_tool(
             db,
             tool,
             created_by=metadata["created_by"],
@@ -10746,6 +9336,11 @@ async def admin_add_tool(
             import_batch_id=metadata["import_batch_id"],
             federation_source=metadata["federation_source"],
         )
+
+        # Trigger auto-indexing if enabled
+        if settings.embedding_auto_index_enabled:
+            asyncio.create_task(index_tool_fire_and_forget(result.id))
+
         return ORJSONResponse(
             content={"message": "Tool registered successfully!", "success": True},
             status_code=200,
@@ -10811,9 +9406,6 @@ async def admin_edit_tool(
             dashboard with a status code of 303 (See Other), or a JSON response with
             an error message if the update fails.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_edit_tool)
         True
@@ -10826,7 +9418,6 @@ async def admin_edit_tool(
     tags_str = str(form.get("tags", ""))
     tags: list[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
     visibility = str(form.get("visibility", "private"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
 
     user_email = get_user_email(user)
     # Determine personal team for default assignment
@@ -10879,7 +9470,7 @@ async def admin_edit_tool(
         # Extract modification metadata
         mod_metadata = MetadataCapture.extract_modification_metadata(request, user, current_version)
 
-        await tool_service.update_tool(
+        result = await tool_service.update_tool(
             db,
             tool_id,
             tool,
@@ -10889,6 +9480,11 @@ async def admin_edit_tool(
             modified_user_agent=mod_metadata["modified_user_agent"],
             user_email=user_email,
         )
+
+        # Trigger auto-indexing if enabled
+        if settings.embedding_auto_index_enabled:
+            asyncio.create_task(index_tool_fire_and_forget(result.id))
+
         return ORJSONResponse(content={"message": "Edit tool successfully", "success": True}, status_code=200)
     except PermissionError as e:
         LOGGER.info(f"Permission denied for user {get_user_email(user)}: {e}")
@@ -10955,10 +9551,18 @@ async def admin_delete_tool(tool_id: str, request: Request, db: Session = Depend
         LOGGER.error(f"Error deleting tool: {e}")
         error_message = "Failed to delete tool. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "tools", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#tools", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#tools", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#tools", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#tools", status_code=303)
 
 
 @admin_router.post("/tools/{tool_id}/state")
@@ -11011,10 +9615,18 @@ async def admin_set_tool_state(
         LOGGER.error(f"Error setting tool state: {e}")
         error_message = "Failed to set tool state. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "tools", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#tools", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#tools", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#tools", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#tools", status_code=303)
 
 
 @admin_router.get("/gateways/{gateway_id}", response_model=GatewayRead)
@@ -11070,9 +9682,6 @@ async def admin_add_gateway(request: Request, db: Session = Depends(get_db), use
     Returns:
         A redirect response to the admin dashboard.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_add_gateway)
         True
@@ -11081,8 +9690,6 @@ async def admin_add_gateway(request: Request, db: Session = Depends(get_db), use
     """
     LOGGER.debug(f"User {get_user_email(user)} is adding a new gateway")
     form = await request.form()
-    visibility = str(form.get("visibility", "private"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
     try:
         # Parse tags from comma-separated string
         tags_str = str(form.get("tags", ""))
@@ -11164,6 +9771,8 @@ async def admin_add_gateway(request: Request, db: Session = Depends(get_db), use
 
                 LOGGER.info(f"✅ Assembled OAuth config from UI form fields: grant_type={oauth_grant_type}, issuer={oauth_issuer}")
                 LOGGER.info(f"DEBUG: Complete oauth_config = {oauth_config}")
+
+        visibility = str(form.get("visibility", "private"))
 
         # Handle passthrough_headers
         passthrough_headers = str(form.get("passthrough_headers"))
@@ -11333,9 +9942,6 @@ async def admin_edit_gateway(
     Returns:
         A redirect response to the admin dashboard.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_edit_gateway)
         True
@@ -11350,7 +9956,6 @@ async def admin_edit_gateway(
         tags: List[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
 
         visibility = str(form.get("visibility", "private"))
-        _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
 
         # Parse auth_headers JSON if present
         auth_headers_json = str(form.get("auth_headers"))
@@ -11495,8 +10100,6 @@ async def admin_edit_gateway(
             content={"message": str(e), "success": False},
             status_code=403,
         )
-    except HTTPException:
-        raise
     except Exception as ex:
         if isinstance(ex, GatewayConnectionError):
             return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=502)
@@ -11552,10 +10155,18 @@ async def admin_delete_gateway(gateway_id: str, request: Request, db: Session = 
 
     form = await request.form()
     is_inactive_checked = str(form.get("is_inactive_checked", "false"))
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "gateways", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#gateways", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#gateways", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#gateways", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#gateways", status_code=303)
 
 
 @admin_router.get("/resources/test/{resource_uri:path}")
@@ -11663,9 +10274,6 @@ async def admin_add_resource(request: Request, db: Session = Depends(get_db), us
     Returns:
         A redirect response to the admin dashboard.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_add_resource)
         True
@@ -11679,7 +10287,6 @@ async def admin_add_resource(request: Request, db: Session = Depends(get_db), us
     tags_str = str(form.get("tags", ""))
     tags: List[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
     visibility = str(form.get("visibility", "public"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
     user_email = get_user_email(user)
     # Determine personal team for default assignment
     team_id = form.get("team_id", None)
@@ -11782,9 +10389,6 @@ async def admin_edit_resource(
     Returns:
         JSONResponse: A JSON response indicating success or failure of the resource update operation.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_edit_resource)
         True
@@ -11795,7 +10399,6 @@ async def admin_edit_resource(
     form = await request.form()
     LOGGER.info(f"Form data received for resource edit: {form}")
     visibility = str(form.get("visibility", "private"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
     # Parse tags from comma-separated string
     tags_str = str(form.get("tags", ""))
     tags: List[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
@@ -11891,10 +10494,18 @@ async def admin_delete_resource(resource_id: str, request: Request, db: Session 
     except Exception as e:
         LOGGER.error(f"Error deleting resource: {e}")
         error_message = "Failed to delete resource. Please try again."
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "resources", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#resources", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#resources", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#resources", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#resources", status_code=303)
 
 
 @admin_router.post("/resources/{resource_id}/state")
@@ -11944,10 +10555,18 @@ async def admin_set_resource_state(
         LOGGER.error(f"Error setting resource state: {e}")
         error_message = "Failed to set resource state. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "resources", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#resources", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#resources", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#resources", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#resources", status_code=303)
 
 
 @admin_router.get("/prompts/{prompt_id}")
@@ -12004,9 +10623,6 @@ async def admin_add_prompt(request: Request, db: Session = Depends(get_db), user
     Returns:
         A redirect response to the admin dashboard.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_add_prompt)
         True
@@ -12016,7 +10632,6 @@ async def admin_add_prompt(request: Request, db: Session = Depends(get_db), user
     LOGGER.debug(f"User {get_user_email(user)} is adding a new prompt")
     form = await request.form()
     visibility = str(form.get("visibility", "private"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
     user_email = get_user_email(user)
     # Determine personal team for default assignment
     team_id = form.get("team_id", None)
@@ -12104,9 +10719,6 @@ async def admin_edit_prompt(
     Returns:
         JSONResponse: A JSON response indicating success or failure of the server update operation.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_edit_prompt)
         True
@@ -12117,7 +10729,6 @@ async def admin_edit_prompt(
     form = await request.form()
 
     visibility = str(form.get("visibility", "private"))
-    _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
     user_email = get_user_email(user)
     # Determine personal team for default assignment
     team_id = form.get("team_id", None)
@@ -12216,10 +10827,18 @@ async def admin_delete_prompt(prompt_id: str, request: Request, db: Session = De
     except Exception as e:
         LOGGER.error(f"Error deleting prompt: {e}")
         error_message = "Failed to delete prompt. Please try again."
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "prompts", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#prompts", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#prompts", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#prompts", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#prompts", status_code=303)
 
 
 @admin_router.post("/prompts/{prompt_id}/state")
@@ -12269,10 +10888,18 @@ async def admin_set_prompt_state(
         LOGGER.error(f"Error setting prompt state: {e}")
         error_message = "Failed to set prompt state. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "prompts", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/{error_param}&include_inactive=true#prompts", status_code=303)
+        return RedirectResponse(f"{root_path}/admin/{error_param}#prompts", status_code=303)
+
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#prompts", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#prompts", status_code=303)
 
 
 @admin_router.get("/roots/export")
@@ -12424,10 +11051,14 @@ async def admin_add_root(request: Request, user=Depends(get_current_user_with_pe
         LOGGER.error(f"Error adding root: {e}")
         error_message = "Failed to add root. Please try again."
 
-    root_path = _resolve_root_path(request)
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "roots", error=error_message, team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        return RedirectResponse(f"{root_path}/admin{error_param}#roots", status_code=303)
+
+    return RedirectResponse(f"{root_path}/admin#roots", status_code=303)
 
 
 @admin_router.post("/roots/{uri:path}/update")
@@ -12473,11 +11104,12 @@ async def admin_update_root(uri: str, request: Request, user=Depends(get_current
 
         await root_service.update_root(uri, name)
 
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         is_inactive_checked: str = str(form.get("is_inactive_checked", "false"))
-        team_id = str(form.get("team_id", "") or "")
-        redirect_url = _build_admin_redirect(root_path, "roots", include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-        return RedirectResponse(redirect_url, status_code=303)
+
+        if is_inactive_checked.lower() == "true":
+            return RedirectResponse(f"{root_path}/admin/?include_inactive=true#roots", status_code=303)
+        return RedirectResponse(f"{root_path}/admin#roots", status_code=303)
 
     except RootServiceNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -12515,11 +11147,11 @@ async def admin_delete_root(uri: str, request: Request, user=Depends(get_current
     LOGGER.debug(f"User {get_user_email(user)} is deleting root URI {uri}")
     await root_service.remove_root(uri)
     form = await request.form()
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     is_inactive_checked: str = str(form.get("is_inactive_checked", "false"))
-    team_id = str(form.get("team_id", "") or "")
-    redirect_url = _build_admin_redirect(root_path, "roots", include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    if is_inactive_checked.lower() == "true":
+        return RedirectResponse(f"{root_path}/admin/?include_inactive=true#roots", status_code=303)
+    return RedirectResponse(f"{root_path}/admin#roots", status_code=303)
 
 
 # Metrics
@@ -12682,7 +11314,7 @@ async def admin_metrics_partial_html(
             "entity_type": entity_type,
             "data": data,
             "pagination": pagination.model_dump(),
-            "root_path": _resolve_root_path(request),
+            "root_path": request.scope.get("root_path", ""),
         },
     )
 
@@ -12739,22 +11371,15 @@ async def admin_test_gateway(
         >>> admin_test_gateway.__name__
         'admin_test_gateway'
     """
-    start_time: float = time.monotonic()
-    try:
-        validated_base_url = SecurityValidator.validate_url(str(request.base_url), "Gateway test URL")
-    except ValueError as e:
-        LOGGER.warning("Gateway test URL validation failed for %s: %s", request.base_url, e)
-        latency_ms = int((time.monotonic() - start_time) * 1000)
-        return GatewayTestResponse(status_code=400, latency_ms=latency_ms, body={"error": "Invalid gateway URL"})
-
-    full_url = validated_base_url.rstrip("/") + "/" + request.path.lstrip("/")
+    full_url = str(request.base_url).rstrip("/") + "/" + request.path.lstrip("/")
     full_url = full_url.rstrip("/")
-    LOGGER.debug(f"User {get_user_email(user)} testing server at {validated_base_url}.")
+    LOGGER.debug(f"User {get_user_email(user)} testing server at {request.base_url}.")
+    start_time: float = time.monotonic()
     headers = request.headers or {}
 
     # Attempt to find a registered gateway matching this URL and team
     try:
-        gateway = gateway_service.get_first_gateway_by_url(db, validated_base_url, team_id=team_id)
+        gateway = gateway_service.get_first_gateway_by_url(db, str(request.base_url), team_id=team_id)
     except Exception:
         gateway = None
 
@@ -12844,6 +11469,7 @@ async def admin_test_gateway(
                 "status_code": response.status_code,
                 "latency_ms": latency_ms,
             },
+            db=db,
         )
 
         return GatewayTestResponse(status_code=response.status_code, latency_ms=latency_ms, body=response_body)
@@ -12871,6 +11497,7 @@ async def admin_test_gateway(
                 "test_path": request.path,
                 "latency_ms": latency_ms,
             },
+            db=db,
         )
 
         return GatewayTestResponse(status_code=502, latency_ms=latency_ms, body={"error": "Request failed", "details": str(e)})
@@ -13135,21 +11762,7 @@ async def admin_list_tags(
     LOGGER.debug(f"Admin user {user} is retrieving tags for entity types: {entity_types_list}, include_entities: {include_entities}")
 
     try:
-        user_email = user.get("email") if isinstance(user, dict) else None
-        token_teams = user.get("token_teams") if isinstance(user, dict) else None
-        is_admin = bool(user.get("is_admin")) if isinstance(user, dict) else False
-
-        # Preserve admin bypass only when token/user context is unrestricted.
-        if is_admin and token_teams is None:
-            user_email = None
-
-        tags = await tag_service.get_all_tags(
-            db,
-            entity_types=entity_types_list,
-            include_entities=include_entities,
-            user_email=user_email,
-            token_teams=token_teams,
-        )
+        tags = await tag_service.get_all_tags(db, entity_types=entity_types_list, include_entities=include_entities)
 
         # Convert to list of dicts for admin UI
         result: List[Dict[str, Any]] = []
@@ -13291,7 +11904,7 @@ async def admin_import_tools(
             name = (item or {}).get("name")
             try:
                 tool = ToolCreate(**item)  # pydantic validation
-                await tool_service.register_tool(
+                result = await tool_service.register_tool(
                     db,
                     tool,
                     created_by=base_metadata["created_by"],
@@ -13301,6 +11914,11 @@ async def admin_import_tools(
                     import_batch_id=import_batch_id,
                     federation_source=base_metadata["federation_source"],
                 )
+
+                # Trigger auto-indexing if enabled
+                if settings.embedding_auto_index_enabled:
+                    asyncio.create_task(index_tool_fire_and_forget(result.id))
+
                 created.append({"index": i, "name": name})
             except IntegrityError as ex:
                 # The formatter can itself throw; guard it.
@@ -14005,8 +12623,6 @@ async def admin_import_preview(request: Request, db: Session = Depends(get_db), 
     except ImportValidationError as e:
         LOGGER.error(f"Import validation failed for user {user}: {str(e)}")
         raise HTTPException(status_code=400, detail=f"Invalid import data: {str(e)}")
-    except HTTPException:
-        raise
     except Exception as e:
         LOGGER.error(f"Import preview failed for user {user}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
@@ -14071,8 +12687,6 @@ async def admin_import_configuration(request: Request, db: Session = Depends(get
     except ImportServiceError as e:
         LOGGER.error(f"Admin import failed for user {user}: {str(e)}")
         raise HTTPException(status_code=400, detail=str(e))
-    except HTTPException:
-        raise
     except Exception as e:
         LOGGER.error(f"Unexpected admin import error for user {user}: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
@@ -14265,8 +12879,6 @@ async def admin_add_a2a_agent(
     try:
         LOGGER.info(f"A2A agent creation form data: {dict(form)}")
 
-        _check_public_visibility_allowed(str(form.get("visibility", "private")), team_id=str(form.get("team_id", "")) or None)
-
         user_email = get_user_email(user)
         # Determine personal team for default assignment
         team_id = form.get("team_id", None)
@@ -14434,8 +13046,6 @@ async def admin_add_a2a_agent(
             content=ErrorFormatter.format_database_error(ex),
             status_code=409,
         )
-    except HTTPException:
-        raise
     except Exception as ex:
         LOGGER.error(f"Error creating A2A agent: {ex}")
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
@@ -14480,9 +13090,6 @@ async def admin_edit_a2a_agent(
     Returns:
         JSONResponse: A JSON response indicating success or failure.
 
-    Raises:
-        HTTPException: 422 when public visibility is disabled and request is team-scoped.
-
     Examples:
         >>> callable(admin_edit_a2a_agent)
         True
@@ -14499,7 +13106,6 @@ async def admin_edit_a2a_agent(
 
         # Visibility
         visibility = str(form.get("visibility", "private"))
-        _check_public_visibility_allowed(visibility, team_id=form.get("team_id"))
 
         # Agent Type
         agent_type = str(form.get("agent_type", "generic"))
@@ -14658,8 +13264,6 @@ async def admin_edit_a2a_agent(
         return ORJSONResponse({"message": str(ve), "success": False}, status_code=422)
     except IntegrityError as ie:
         return ORJSONResponse({"message": str(ie), "success": False}, status_code=409)
-    except HTTPException:
-        raise
     except Exception as e:
         return ORJSONResponse({"message": str(e), "success": False}, status_code=500)
 
@@ -14687,19 +13291,15 @@ async def admin_set_a2a_agent_state(
         HTTPException: If A2A features are disabled
     """
     if not a2a_service or not settings.mcpgateway_a2a_enabled:
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(f"{root_path}/admin#a2a-agents", status_code=303)
 
     user_email = get_user_email(user)
     error_message = None
-    is_inactive_checked = "false"
-    team_id = ""
     try:
         form = await request.form()
         act_val = form.get("activate", "false")
         activate = act_val.lower() == "true" if isinstance(act_val, str) else False
-        is_inactive_checked = str(form.get("is_inactive_checked", "false"))
-        team_id = str(form.get("team_id", "") or "")
 
         await a2a_service.set_agent_state(db, agent_id, activate, user_email=user_email)
 
@@ -14708,14 +13308,21 @@ async def admin_set_a2a_agent_state(
         error_message = str(e)
     except A2AAgentNotFoundError as e:
         LOGGER.error(f"A2A agent state change failed - not found: {e}")
+        root_path = request.scope.get("root_path", "")
         error_message = "A2A agent not found."
     except Exception as e:
         LOGGER.error(f"Error setting A2A agent state: {e}")
+        root_path = request.scope.get("root_path", "")
         error_message = "Failed to set state of A2A agent. Please try again."
 
-    root_path = _resolve_root_path(request)
-    redirect_url = _build_admin_redirect(root_path, "a2a-agents", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        return RedirectResponse(f"{root_path}/admin/{error_param}#a2a-agents", status_code=303)
+
+    return RedirectResponse(f"{root_path}/admin#a2a-agents", status_code=303)
 
 
 @admin_router.post("/a2a/{agent_id}/delete")
@@ -14741,17 +13348,13 @@ async def admin_delete_a2a_agent(
         HTTPException: If A2A features are disabled
     """
     if not a2a_service or not settings.mcpgateway_a2a_enabled:
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return RedirectResponse(f"{root_path}/admin#a2a-agents", status_code=303)
 
+    form = await request.form()
+    purge_metrics = str(form.get("purge_metrics", "false")).lower() == "true"
     error_message = None
-    is_inactive_checked = "false"
-    team_id = ""
     try:
-        form = await request.form()
-        purge_metrics = str(form.get("purge_metrics", "false")).lower() == "true"
-        is_inactive_checked = str(form.get("is_inactive_checked", "false"))
-        team_id = str(form.get("team_id", "") or "")
         user_email = get_user_email(user)
         await a2a_service.delete_agent(db, agent_id, user_email=user_email, purge_metrics=purge_metrics)
     except PermissionError as e:
@@ -14764,9 +13367,14 @@ async def admin_delete_a2a_agent(
         LOGGER.error(f"Error deleting A2A agent: {e}")
         error_message = "Failed to delete A2A agent. Please try again."
 
-    root_path = _resolve_root_path(request)
-    redirect_url = _build_admin_redirect(root_path, "a2a-agents", error=error_message, include_inactive=is_inactive_checked.lower() == "true", team_id=team_id)
-    return RedirectResponse(redirect_url, status_code=303)
+    root_path = request.scope.get("root_path", "")
+
+    # Build redirect URL with error message if present
+    if error_message:
+        error_param = f"?error={urllib.parse.quote(error_message)}"
+        return RedirectResponse(f"{root_path}/admin/{error_param}#a2a-agents", status_code=303)
+
+    return RedirectResponse(f"{root_path}/admin#a2a-agents", status_code=303)
 
 
 @admin_router.post("/a2a/{agent_id}/test")
@@ -14800,7 +13408,7 @@ async def admin_test_a2a_agent(
         agent = await a2a_service.get_agent(db, agent_id)
 
         # Parse request body to get user-provided query
-        default_message = "Hello from ContextForge Admin UI test!"
+        default_message = "Hello from MCP Gateway Admin UI test!"
         try:
             body = await _read_request_json(request)
             # Use 'or' to also handle empty string queries
@@ -14929,7 +13537,6 @@ async def admin_create_grpc_service(
         raise HTTPException(status_code=404, detail="gRPC support is not available or disabled")
 
     try:
-        _check_public_visibility_allowed(service.visibility or "", team_id=getattr(service, "team_id", None))
         metadata = MetadataCapture.extract_creation_metadata(request, user)
         user_email = get_user_email(user)
         result = await grpc_service_mgr.register_service(db, service, user_email, metadata)
@@ -14999,7 +13606,6 @@ async def admin_update_grpc_service(
         raise HTTPException(status_code=404, detail="gRPC support is not available or disabled")
 
     try:
-        _check_public_visibility_allowed(service.visibility or "", team_id=getattr(service, "team_id", None))
         metadata = MetadataCapture.extract_modification_metadata(request, user, 0)
         user_email = get_user_email(user)
         result = await grpc_service_mgr.update_service(db, service_id, service, user_email, metadata)
@@ -15165,11 +13771,7 @@ async def get_resources_section(
         LOGGER.debug(f"User {user_email} requesting resources section with team_id={team_id}")
 
         # Get all resources and filter by team
-        resources_result = await local_resource_service.list_resources(db, include_inactive=True)
-        if isinstance(resources_result, tuple):
-            resources_list = resources_result[0]
-        else:
-            resources_list = resources_result
+        resources_list = await local_resource_service.list_resources(db, include_inactive=True)
 
         # Apply team filtering if specified
         if team_id:
@@ -15224,11 +13826,7 @@ async def get_prompts_section(
         LOGGER.debug(f"User {user_email} requesting prompts section with team_id={team_id}")
 
         # Get all prompts and filter by team
-        prompts_result = await local_prompt_service.list_prompts(db, include_inactive=True)
-        if isinstance(prompts_result, tuple):
-            prompts_list = prompts_result[0]
-        else:
-            prompts_list = prompts_result
+        prompts_list = await local_prompt_service.list_prompts(db, include_inactive=True)
 
         # Apply team filtering if specified
         if team_id:
@@ -15286,11 +13884,7 @@ async def get_servers_section(
         LOGGER.debug(f"User {user_email} requesting servers section with team_id={team_id}, include_inactive={include_inactive}")
 
         # Get servers with optional include_inactive parameter
-        servers_result = await local_server_service.list_servers(db, include_inactive=include_inactive)
-        if isinstance(servers_result, tuple):
-            servers_list = servers_result[0]
-        else:
-            servers_list = servers_result
+        servers_list = await local_server_service.list_servers(db, include_inactive=include_inactive)
 
         # Apply team filtering if specified
         if team_id:
@@ -15420,7 +14014,7 @@ async def get_plugins_partial(request: Request, db: Session = Depends(get_db), u
         stats = await plugin_service.get_plugin_statistics()
 
         # Prepare context for template
-        context = {"request": request, "plugins": plugins, "stats": stats, "plugins_enabled": plugin_manager is not None, "root_path": _resolve_root_path(request)}
+        context = {"request": request, "plugins": plugins, "stats": stats, "plugins_enabled": plugin_manager is not None, "root_path": request.scope.get("root_path", "")}
 
         # Render the partial template
         return request.app.state.templates.TemplateResponse(request, "plugins_partial.html", context)
@@ -15506,13 +14100,16 @@ async def list_plugins(
                 "disabled_count": disabled_count,
                 "has_filters": any([search, mode, hook, tag]),
             },
+            db=db,
         )
 
         return PluginListResponse(plugins=plugins, total=len(plugins), enabled_count=enabled_count, disabled_count=disabled_count)
 
     except Exception as e:
         LOGGER.error(f"Error listing plugins: {e}")
-        structured_logger.error("Failed to list plugins in marketplace", user_id=get_user_id(user), user_email=get_user_email(user), error=e, component="plugin_marketplace", category="business_logic")
+        structured_logger.error(
+            "Failed to list plugins in marketplace", user_id=get_user_id(user), user_email=get_user_email(user), error=e, component="plugin_marketplace", category="business_logic", db=db
+        )
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -15564,6 +14161,7 @@ async def get_plugin_stats(request: Request, db: Session = Depends(get_db), user
                 "tags_count": len(stats.get("plugins_by_tag", {})),
                 "authors_count": len(stats.get("plugins_by_author", {})),
             },
+            db=db,
         )
 
         return PluginStatsResponse(**stats)
@@ -15571,7 +14169,7 @@ async def get_plugin_stats(request: Request, db: Session = Depends(get_db), user
     except Exception as e:
         LOGGER.error(f"Error getting plugin statistics: {e}")
         structured_logger.error(
-            "Failed to get plugin marketplace statistics", user_id=get_user_id(user), user_email=get_user_email(user), error=e, component="plugin_marketplace", category="business_logic"
+            "Failed to get plugin marketplace statistics", user_id=get_user_id(user), user_email=get_user_email(user), error=e, component="plugin_marketplace", category="business_logic", db=db
         )
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -15617,6 +14215,7 @@ async def get_plugin_details(name: str, request: Request, db: Session = Depends(
                 component="plugin_marketplace",
                 category="business_logic",
                 custom_fields={"plugin_name": name, "action": "view_details"},
+                db=db,
             )
             raise HTTPException(status_code=404, detail=f"Plugin '{name}' not found")
 
@@ -15639,6 +14238,7 @@ async def get_plugin_details(name: str, request: Request, db: Session = Depends(
                 "plugin_hooks": plugin.get("hooks", []),
                 "plugin_tags": plugin.get("tags", []),
             },
+            db=db,
         )
 
         # Create audit trail for plugin access
@@ -15653,7 +14253,7 @@ async def get_plugin_details(name: str, request: Request, db: Session = Depends(
     except Exception as e:
         LOGGER.error(f"Error getting plugin details: {e}")
         structured_logger.error(
-            f"Failed to get plugin details: '{name}'", user_id=get_user_id(user), user_email=get_user_email(user), error=e, component="plugin_marketplace", category="business_logic"
+            f"Failed to get plugin details: '{name}'", user_id=get_user_id(user), user_email=get_user_email(user), error=e, component="plugin_marketplace", category="business_logic", db=db
         )
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -15903,7 +14503,7 @@ async def catalog_partial(
     if not settings.mcpgateway_catalog_enabled:
         raise HTTPException(status_code=404, detail="Catalog feature is disabled")
 
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
 
     # Calculate pagination
     page_size = settings.mcpgateway_catalog_page_size
@@ -16023,7 +14623,7 @@ async def get_system_stats(
                 {
                     "request": request,
                     "stats": stats,
-                    "root_path": _resolve_root_path(request),
+                    "root_path": request.scope.get("root_path", ""),
                     "db_metrics_recording_enabled": settings.db_metrics_recording_enabled,
                 },
             )
@@ -16149,7 +14749,7 @@ async def get_maintenance_partial(
     Raises:
         HTTPException: 403 if user is not a platform admin
     """
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
 
     # Build payload with settings for the template
     payload = {
@@ -16185,7 +14785,7 @@ async def get_observability_partial(request: Request, _user=Depends(get_current_
     Returns:
         HTMLResponse: Rendered observability dashboard template
     """
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     return request.app.state.templates.TemplateResponse(request, "observability_partial.html", {"request": request, "root_path": root_path})
 
 
@@ -16202,7 +14802,7 @@ async def get_observability_metrics_partial(request: Request, _user=Depends(get_
     Returns:
         HTMLResponse: Rendered metrics dashboard template
     """
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     return request.app.state.templates.TemplateResponse(request, "observability_metrics.html", {"request": request, "root_path": root_path})
 
 
@@ -16342,7 +14942,7 @@ async def get_observability_traces(
         # Get traces ordered by most recent
         traces = query.order_by(ObservabilityTrace.start_time.desc()).limit(limit).all()
 
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return request.app.state.templates.TemplateResponse(request, "observability_traces_list.html", {"request": request, "traces": traces, "root_path": root_path})
     finally:
         # Ensure close() always runs even if commit() fails
@@ -16376,7 +14976,7 @@ async def get_observability_trace_detail(request: Request, trace_id: str, _user=
         if not trace:
             raise HTTPException(status_code=404, detail="Trace not found")
 
-        root_path = _resolve_root_path(request)
+        root_path = request.scope.get("root_path", "")
         return request.app.state.templates.TemplateResponse(request, "observability_trace_detail.html", {"request": request, "trace": trace, "root_path": root_path})
     finally:
         # Ensure close() always runs even if commit() fails
@@ -17736,7 +16336,7 @@ async def get_tools_partial(
     Returns:
         HTMLResponse: Rendered tool metrics dashboard partial
     """
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     return request.app.state.templates.TemplateResponse(
         request,
         "observability_tools.html",
@@ -17958,7 +16558,7 @@ async def get_prompts_partial(
     Returns:
         HTMLResponse: Rendered prompt metrics dashboard partial
     """
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     return request.app.state.templates.TemplateResponse(
         request,
         "observability_prompts.html",
@@ -18180,7 +16780,7 @@ async def get_resources_partial(
     Returns:
         HTMLResponse: Rendered resource metrics dashboard partial
     """
-    root_path = _resolve_root_path(request)
+    root_path = request.scope.get("root_path", "")
     return request.app.state.templates.TemplateResponse(
         request,
         "observability_resources.html",
@@ -18241,7 +16841,7 @@ async def get_performance_stats(
                 worker["create_time"] = worker["create_time"].isoformat()
 
         if request.headers.get("hx-request"):
-            root_path = _resolve_root_path(request)
+            root_path = request.scope.get("root_path", "")
             return request.app.state.templates.TemplateResponse(
                 request,
                 "performance_partial.html",

@@ -4,7 +4,7 @@ Copyright 2025
 SPDX-License-Identifier: Apache-2.0
 Authors: Mihai Criveti, Madhav Kandukuri
 
-SecurityValidator for ContextForge
+SecurityValidator for MCP Gateway
 This module defines the `SecurityValidator` class, which provides centralized, configurable
 validation logic for user-generated content in MCP-based applications.
 
@@ -1085,7 +1085,7 @@ class SecurityValidator:
             raise ValueError(f"{field_name} contains line breaks which are not allowed")
 
         # Check for spaces in domain
-        if " " in value.split("?", maxsplit=1)[0]:  # Check only in the URL part, not query string
+        if " " in value.split("?")[0]:  # Check only in the URL part, not query string
             raise ValueError(f"{field_name} contains spaces which are not allowed in URLs")
 
         # Basic URL structure validation
@@ -1154,7 +1154,6 @@ class SecurityValidator:
             - ssrf_blocked_hosts: Hostnames always blocked
             - ssrf_allow_localhost: If False, blocks 127.0.0.0/8 and localhost
             - ssrf_allow_private_networks: If False, blocks RFC 1918 private ranges
-            - ssrf_allowed_networks: Optional CIDR allowlist for private ranges
 
         Examples:
             Cloud metadata (always blocked):
@@ -1187,7 +1186,6 @@ class SecurityValidator:
 
             >>> mock_settings.ssrf_allow_localhost = True
             >>> mock_settings.ssrf_allow_private_networks = True
-            >>> mock_settings.ssrf_allowed_networks = []
             >>> with patch('mcpgateway.common.validators.settings', mock_settings):
             ...     SecurityValidator._validate_ssrf('8.8.8.8', 'URL')  # Should not raise
         """
@@ -1250,20 +1248,7 @@ class SecurityValidator:
             # Check private networks (if not allowed)
             if not settings.ssrf_allow_private_networks:
                 if ip_addr.is_private and not ip_addr.is_loopback:
-                    allowed_private = False
-                    allowed_networks = getattr(settings, "ssrf_allowed_networks", []) or []
-                    for network_str in allowed_networks:
-                        try:
-                            network = ipaddress.ip_network(network_str, strict=False)
-                        except ValueError:
-                            logger.warning(f"Invalid CIDR in ssrf_allowed_networks: {network_str}")
-                            continue
-                        if ip_addr in network:
-                            allowed_private = True
-                            break
-
-                    if not allowed_private:
-                        raise ValueError(f"{field_name} contains private network address which is blocked by SSRF protection")
+                    raise ValueError(f"{field_name} contains private network address which is blocked by SSRF protection")
 
     @classmethod
     def validate_no_xss(cls, value: str, field_name: str) -> None:
@@ -1539,7 +1524,7 @@ class SecurityValidator:
         safe_mime_types = settings.validation_allowed_mime_types
         if value not in safe_mime_types:
             # Allow x- vendor types and + suffixes
-            base_type = value.split(";", maxsplit=1)[0].strip()
+            base_type = value.split(";")[0].strip()
             if not (base_type.startswith("application/x-") or base_type.startswith("text/x-") or "+" in base_type):
                 raise ValueError(f"MIME type '{value}' is not in the allowed list")
 
@@ -1728,19 +1713,3 @@ class SecurityValidator:
         if isinstance(data, list):
             return [cls.sanitize_json_response(item) for item in data]
         return data
-
-
-def validate_core_url(value: str, field_name: str = "URL") -> str:
-    """Core ContextForge URL validation entry point.
-
-    This wrapper provides an explicit core-only entry point so the core
-    processing path does not depend on plugin-framework validators.
-
-    Args:
-        value: The URL string to validate.
-        field_name: Descriptive name for error messages.
-
-    Returns:
-        The validated URL string.
-    """
-    return SecurityValidator.validate_url(value, field_name)

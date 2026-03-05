@@ -4,7 +4,7 @@ Copyright 2025
 SPDX-License-Identifier: Apache-2.0
 Authors: Mihai Criveti
 
-Tests for ContextForge WebSocket transport implementation.
+Tests for the MCP Gateway WebSocket transport implementation.
 """
 
 # Standard

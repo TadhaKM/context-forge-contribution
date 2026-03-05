@@ -7,7 +7,7 @@
 
 # Default target
 help:
-	@echo "ContextForge Load Testing Framework"
+	@echo "MCP Gateway Load Testing Framework"
 	@echo "==================================="
 	@echo ""
 	@echo "Installation:"

@@ -545,8 +545,7 @@ class CedarPolicyPlugin(Plugin):
                             return ToolPostInvokeResult(continue_processing=True)
                         elif "view_redacted" in results_map and results_map["view_redacted"] == "Allow":
                             data = copy.deepcopy(payload.result)
-                            redacted = self._redact_output(payload=data)
-                            payload = payload.model_copy(update={"result": redacted})
+                            payload.result = self._redact_output(payload=data)
                             return ToolPostInvokeResult(continue_processing=True, modified_payload=payload)
                         else:
                             return ToolPostInvokeResult(continue_processing=True)

@@ -1,12 +1,12 @@
 # 📊 Metadata Tracking & Audit Trails
 
-ContextForge provides comprehensive metadata tracking for all entities (Tools, Resources, Prompts, Servers, Gateways) to enable enterprise-grade audit trails, compliance monitoring, and operational troubleshooting.
+MCP Gateway provides comprehensive metadata tracking for all entities (Tools, Resources, Prompts, Servers, Gateways) to enable enterprise-grade audit trails, compliance monitoring, and operational troubleshooting.
 
 ---
 
 ## 🎯 **Overview**
 
-Every entity in ContextForge now includes detailed metadata about:
+Every entity in MCP Gateway now includes detailed metadata about:
 
 - **Who** created or modified the entity
 - **When** the operation occurred

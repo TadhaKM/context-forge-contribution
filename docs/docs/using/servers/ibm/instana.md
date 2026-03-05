@@ -89,11 +89,11 @@ This design ensures secure credential transmission where credentials are only se
 
 *TBD: Document monitoring scope setup.*
 
-## ContextForge Integration
+## MCP Gateway Integration
 
-### Registration with ContextForge
+### Registration with MCP Gateway
 
-*TBD: Document registration with ContextForge.*
+*TBD: Document registration with MCP Gateway.*
 
 ### Server configuration examples
 

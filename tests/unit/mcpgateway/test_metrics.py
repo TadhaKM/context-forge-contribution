@@ -4,9 +4,9 @@ Location: ./tests/unit/mcpgateway/test_metrics.py
 Copyright 2025
 SPDX-License-Identifier: Apache-2.0
 
-ContextForge Metrics Tests.
+MCP Gateway Metrics Tests.
 
-This module contains unit tests for the metrics functionality of ContextForge.
+This module contains unit tests for the metrics functionality of the MCP Gateway.
 It tests the Prometheus metrics endpoint and validates that metrics are properly
 exposed, formatted, and behave according to configuration.
 

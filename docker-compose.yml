@@ -17,7 +17,6 @@
 #  --profile sso:         Adds Keycloak + testing + inspector (full dev SSO stack, via docker-compose.sso.yml)
 #  --profile monitoring:  Adds Prometheus, Grafana, Loki, exporters
 #  --profile testing:     Adds Locust (web UI), A2A echo agent, fast_test_server + auto-registration
-#  --profile resilience:  Adds slow_time_server for timeout, circuit breaker, and resilience testing
 #  --profile benchmark:   Adds benchmark MCP servers for load testing
 #  --profile tls:         Enables HTTPS via nginx_tls (auto-generates certs)
 #  --profile inspector:   Adds MCP Inspector client (http://localhost:6274)
@@ -56,7 +55,7 @@ volumes:                # Named volumes survive podman-compose down/up
   keycloakdata:
 
 ###############################################################################
-#  CORE SERVICE - ContextForge
+#  CORE SERVICE - MCP Gateway
 ###############################################################################
 services:
 
@@ -106,11 +105,11 @@ services:
           memory: 512M
 
   # ──────────────────────────────────────────────────────────────────────
-  # ContextForge - the main API server for the MCP stack
+  # MCP Gateway - the main API server for the MCP stack
   # ──────────────────────────────────────────────────────────────────────
   gateway:
     image: ${IMAGE_LOCAL:-mcpgateway/mcpgateway:latest} # Use the local latest image. Run `make docker-prod` to build it.
-    #image: ghcr.io/ibm/mcp-context-forge:1.0.0-BETA-2 # Use the release ContextForge image
+    #image: ghcr.io/ibm/mcp-context-forge:1.0.0-BETA-2 # Use the release MCP Context Forge image
     #image: ghcr.io/ibm/mcp-context-forge:0.7.0 # Testing migration from 0.7.0
     build:
       context: .
@@ -144,14 +143,6 @@ services:
       - APP_DOMAIN=${APP_DOMAIN:-http://localhost:8080}
       # Transport: sse, streamablehttp, http, or all (default: all)
       - TRANSPORT_TYPE=streamablehttp
-      # WebSocket transport features (disabled by default; opt-in only)
-      - MCPGATEWAY_WS_RELAY_ENABLED=${MCPGATEWAY_WS_RELAY_ENABLED:-false}
-      - MCPGATEWAY_REVERSE_PROXY_ENABLED=${MCPGATEWAY_REVERSE_PROXY_ENABLED:-false}
-      # Local compose profile: allow local/private upstream URLs used by bundled test services.
-      # Production deployments should override these to stricter values.
-      - SSRF_ALLOW_LOCALHOST=${SSRF_ALLOW_LOCALHOST:-true}
-      - SSRF_ALLOW_PRIVATE_NETWORKS=${SSRF_ALLOW_PRIVATE_NETWORKS:-true}
-      - SSRF_DNS_FAIL_CLOSED=${SSRF_DNS_FAIL_CLOSED:-false}
       # Database connection: Via PgBouncer (default) or direct PostgreSQL
       # PgBouncer provides connection pooling for better performance under high concurrency
       - DATABASE_URL=postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-mysecretpassword}@pgbouncer:6432/mcp
@@ -241,25 +232,6 @@ services:
       - PROTECT_ALL_ADMINS=${PROTECT_ALL_ADMINS:-true}
       - PLATFORM_ADMIN_EMAIL=admin@example.com
       - PLATFORM_ADMIN_PASSWORD=changeme
-      - ACCOUNT_LOCKOUT_NOTIFICATION_ENABLED=${ACCOUNT_LOCKOUT_NOTIFICATION_ENABLED:-true}
-      # Self-service password reset (feature flags + hardening controls)
-      - PASSWORD_RESET_ENABLED=${PASSWORD_RESET_ENABLED:-true}
-      - PASSWORD_RESET_TOKEN_EXPIRY_MINUTES=${PASSWORD_RESET_TOKEN_EXPIRY_MINUTES:-60}
-      - PASSWORD_RESET_RATE_LIMIT=${PASSWORD_RESET_RATE_LIMIT:-5}
-      - PASSWORD_RESET_RATE_WINDOW_MINUTES=${PASSWORD_RESET_RATE_WINDOW_MINUTES:-15}
-      - PASSWORD_RESET_INVALIDATE_SESSIONS=${PASSWORD_RESET_INVALIDATE_SESSIONS:-true}
-      - PASSWORD_RESET_MIN_RESPONSE_MS=${PASSWORD_RESET_MIN_RESPONSE_MS:-250}
-      # SMTP for password reset / lockout notifications (optional)
-      - SMTP_ENABLED=${SMTP_ENABLED:-false}
-      - SMTP_HOST=${SMTP_HOST:-}
-      - SMTP_PORT=${SMTP_PORT:-587}
-      - SMTP_USER=${SMTP_USER:-}
-      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
-      - SMTP_FROM_EMAIL=${SMTP_FROM_EMAIL:-}
-      - "SMTP_FROM_NAME=${SMTP_FROM_NAME:-ContextForge}"
-      - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
-      - SMTP_USE_SSL=${SMTP_USE_SSL:-false}
-      - SMTP_TIMEOUT_SECONDS=${SMTP_TIMEOUT_SECONDS:-15}
       # ═══════════════════════════════════════════════════════════════════════════
       # SSO Configuration (default OFF; enabled by docker-compose.sso.yml)
       # ═══════════════════════════════════════════════════════════════════════════
@@ -284,11 +256,6 @@ services:
       - REQUIRE_USER_IN_DB=${REQUIRE_USER_IN_DB:-false}
       - MCPGATEWAY_UI_ENABLED=true
       - MCPGATEWAY_ADMIN_API_ENABLED=true
-      # Embedded UI mode (hides logout + team selector by default)
-      - MCPGATEWAY_UI_EMBEDDED=false
-      # CSV list (or JSON array) of UI sections/header items to hide for embedded contexts
-      - MCPGATEWAY_UI_HIDE_SECTIONS=
-      - MCPGATEWAY_UI_HIDE_HEADER_ITEMS=
       # Security configuration (using defaults)
       - ENVIRONMENT=development
       - SECURITY_HEADERS_ENABLED=true
@@ -298,19 +265,16 @@ services:
       # SSRF Protection (Server-Side Request Forgery)
       # ═══════════════════════════════════════════════════════════════════════════
       # Prevents gateway from accessing internal resources or cloud metadata services.
-      # Default: strict mode (external endpoints only).
+      # Default: enabled with safe settings for dev/internal deployments.
       # Cloud metadata (169.254.169.254, etc.) is ALWAYS blocked by default.
       # - SSRF_PROTECTION_ENABLED=true           # Master switch (default: true)
-      # - SSRF_ALLOW_LOCALHOST=false             # Block localhost/loopback (default: false)
-      # - SSRF_ALLOW_PRIVATE_NETWORKS=false      # Block RFC1918 private IPs (default: false)
-      # - SSRF_DNS_FAIL_CLOSED=true              # Reject on DNS failure (default: true)
-      # Optional explicit internal allowlist (when private networks are blocked):
-      # - SSRF_ALLOWED_NETWORKS=["10.20.0.0/16","192.168.50.0/24"]
-      # For controlled internal access:
+      # - SSRF_ALLOW_LOCALHOST=true              # Allow localhost (default: true for dev)
+      # - SSRF_ALLOW_PRIVATE_NETWORKS=true       # Allow 10.x, 172.16.x, 192.168.x (default: true)
+      # - SSRF_DNS_FAIL_CLOSED=false             # Reject on DNS failure (default: false = fail open)
+      # For strict production mode (external endpoints only):
       # - SSRF_ALLOW_LOCALHOST=false
       # - SSRF_ALLOW_PRIVATE_NETWORKS=false
       # - SSRF_DNS_FAIL_CLOSED=true
-      # - SSRF_ALLOWED_NETWORKS=["10.20.0.0/16"]
 
       # Uncomment to enable stateful sessions for Streamable HTTP transport
       # - USE_STATEFUL_SESSIONS=true
@@ -336,7 +300,6 @@ services:
       # Authentication configuration
       - AUTH_REQUIRED=true
       - MCP_CLIENT_AUTH_ENABLED=true
-      - MCP_REQUIRE_AUTH=true
       - TRUST_PROXY_AUTH=false
       # Logging configuration
       # NOTE: LOG_LEVEL=INFO/DEBUG is required for SQLALCHEMY_ECHO output.
@@ -681,8 +644,10 @@ services:
 ###############################################################################
 
   postgres:
-    image: postgres:18
-    shm_size: 256m  # Increase from 64MB default to prevent shared memory exhaustion under load
+    build:
+      context: ./infra/postgres
+      dockerfile: Dockerfile
+    image: postgres:18-pgvector
     ulimits:
       nofile:
         soft: 8192
@@ -847,7 +812,7 @@ services:
       - SERVER_IDLE_TIMEOUT=600        # Close unused server connections after 10 min
       # Timeout settings
       - QUERY_WAIT_TIMEOUT=60          # Max wait for available connection before failing request
-      - CLIENT_IDLE_TIMEOUT=120        # Close idle client connections (4x IDLE_TRANSACTION_TIMEOUT; DB_POOL_RECYCLE=60 is half this, ensuring proactive recycle before PgBouncer closes them)
+      - CLIENT_IDLE_TIMEOUT=60         # Close idle client connections (aligned with IDLE_TRANSACTION_TIMEOUT)
       - SERVER_CONNECT_TIMEOUT=5       # Timeout for new connections to PostgreSQL
       # Transaction cleanup - critical for avoiding idle-in-transaction buildup
       # NOTE: In transaction pooling, session-level advisory locks (used by migrations)
@@ -1249,7 +1214,6 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        set -e
         echo "Using latest gateway image with current JWT utility..."
 
         echo "Waiting for services to be ready..."
@@ -1471,245 +1435,6 @@ services:
         echo "Token written to /tmp/gateway-token.txt"
 
         echo "✅ Setup complete!"
-
-  ###############################################################################
-  # Auto-registration service - registers fast_time_server SSE with gateway
-  # Provides always-available SSE transport for manual testing and E2E RBAC tests.
-  # RBAC tests (test_mcp_rbac_transport.py) create additional team/private servers
-  # dynamically; this service only registers the base public SSE gateway + server.
-  ###############################################################################
-  register_fast_time_sse:
-    image: ${IMAGE_LOCAL:-mcpgateway/mcpgateway:latest}
-    networks: [mcpnet]
-    depends_on:
-      register_fast_time:
-        condition: service_completed_successfully
-    environment:
-      - JWT_SECRET_KEY=my-test-key
-    restart: "no"
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        set -e
-        echo "Registering fast_time_server SSE transport with gateway..."
-
-        # Generate JWT token
-        export MCPGATEWAY_BEARER_TOKEN=$$(python3 -m mcpgateway.utils.create_jwt_token --username admin@example.com --exp 10080 --secret my-test-key --algo HS256 2>/dev/null)
-
-        python3 -c "
-        import json
-        import os
-        import sys
-        import time
-        import urllib.request
-
-        token = os.environ.get('MCPGATEWAY_BEARER_TOKEN', '')
-
-        def api_request(method, path, data=None):
-            url = f'http://gateway:4444{path}'
-            req = urllib.request.Request(url, method=method)
-            req.add_header('Authorization', f'Bearer {token}')
-            req.add_header('Content-Type', 'application/json')
-            if data:
-                req.data = json.dumps(data).encode('utf-8')
-            with urllib.request.urlopen(req) as response:
-                return json.loads(response.read().decode('utf-8'))
-
-        # Delete existing SSE gateway if present
-        try:
-            gateways = api_request('GET', '/gateways')
-            for gw in gateways:
-                if gw.get('name') == 'fast_time_sse':
-                    print(f'Found existing SSE gateway {gw[\"id\"]}, deleting...')
-                    api_request('DELETE', f'/gateways/{gw[\"id\"]}')
-        except Exception as e:
-            print(f'Note: {e}')
-
-        # Delete existing SSE virtual server if present (using fixed ID)
-        SSE_VIRTUAL_SERVER_ID = 'a88e2c3f5d7b4a9e8f1c6d2e3b4a5f6e'
-        try:
-            api_request('DELETE', f'/servers/{SSE_VIRTUAL_SERVER_ID}')
-            print(f'Deleted existing SSE virtual server {SSE_VIRTUAL_SERVER_ID}')
-        except Exception as e:
-            print(f'Note: No existing SSE virtual server to delete (or error: {e})')
-
-        # Register SSE gateway
-        print('Registering SSE gateway...')
-        try:
-            result = api_request('POST', '/gateways', {
-                'name': 'fast_time_sse',
-                'url': 'http://fast_time_server:8080/sse',
-                'transport': 'SSE'
-            })
-            gateway_id = result.get('id')
-            print(f'SSE gateway registered (id: {gateway_id})')
-        except Exception as e:
-            print(f'Failed to register SSE gateway: {e}')
-            sys.exit(1)
-
-        # Wait for tool sync
-        print('Waiting for SSE tools to sync...')
-        for i in range(30):
-            time.sleep(1)
-            try:
-                tools = api_request('GET', '/tools')
-                sse_tools = [t for t in tools if t.get('gatewayId') == gateway_id]
-                if sse_tools:
-                    print(f'Found {len(sse_tools)} SSE tools')
-                    break
-            except Exception:
-                pass
-            print(f'Waiting for SSE sync... ({i+1}/30)')
-        else:
-            print('Warning: No SSE tools synced, continuing anyway...')
-
-        # Fetch SSE tools/resources/prompts
-        tool_ids = []
-        resource_ids = []
-        prompt_ids = []
-
-        try:
-            tools = api_request('GET', '/tools')
-            tool_ids = [t['id'] for t in tools if t.get('gatewayId') == gateway_id]
-            print(f'SSE tools: {[t[\"name\"] for t in tools if t.get(\"gatewayId\") == gateway_id]}')
-        except Exception as e:
-            print(f'Failed to fetch SSE tools: {e}')
-
-        try:
-            resources = api_request('GET', '/resources')
-            resource_ids = [r['id'] for r in resources if r.get('gatewayId') == gateway_id]
-        except Exception as e:
-            print(f'Failed to fetch SSE resources: {e}')
-
-        try:
-            prompts = api_request('GET', '/prompts')
-            prompt_ids = [p['id'] for p in prompts if p.get('gatewayId') == gateway_id]
-        except Exception as e:
-            print(f'Failed to fetch SSE prompts: {e}')
-
-        # Create virtual server
-        print('Creating SSE virtual server...')
-        try:
-            server_payload = {
-                'server': {
-                    'id': SSE_VIRTUAL_SERVER_ID,
-                    'name': 'Fast Time SSE Server',
-                    'description': 'Virtual server exposing Fast Time MCP tools via SSE transport',
-                    'associated_tools': tool_ids,
-                    'associated_resources': resource_ids,
-                    'associated_prompts': prompt_ids
-                }
-            }
-            result = api_request('POST', '/servers', server_payload)
-            print(f'SSE virtual server created: {result}')
-            print(f'Successfully created SSE virtual server with {len(tool_ids)} tools')
-        except Exception as e:
-            print(f'Failed to create SSE virtual server: {e}')
-            sys.exit(1)
-        "
-
-        echo "SSE registration complete!"
-
-  ###############################################################################
-  # Slow Time Server - Configurable-latency MCP server for timeout/resilience testing
-  # Introduces artificial latency on every tool call. Use for testing gateway
-  # timeout enforcement, circuit breaker behaviour, and session pool resilience.
-  # Usage: docker compose --profile resilience up -d
-  ###############################################################################
-  slow_time_server:
-    build:
-      context: ./mcp-servers/go/slow-time-server
-      dockerfile: Dockerfile
-    image: mcpgateway/slow-time-server:latest
-    restart: unless-stopped
-    networks: [mcpnet]
-    ports:
-      - "8889:8081"    # Map host port 8889 to container port 8081
-    environment:
-      - DEFAULT_LATENCY=${SLOW_TIME_LATENCY:-5s}
-      - FAILURE_RATE=${SLOW_TIME_FAILURE_RATE:-0.0}
-    command: ["-transport=dual", "-listen=0.0.0.0", "-port=8081", "-log-level=info"]
-    healthcheck:
-      test: ["CMD", "/slow-time-server", "-health", "-port=8081"]
-      interval: 10s
-      timeout: 3s
-      retries: 3
-      start_period: 5s
-    deploy:
-      resources:
-        limits:
-          cpus: '1'
-          memory: 256M
-        reservations:
-          cpus: '0.25'
-          memory: 64M
-    profiles: ["resilience"]
-
-  ###############################################################################
-  # Auto-registration service - registers slow_time_server with gateway
-  ###############################################################################
-  register_slow_time:
-    image: ${IMAGE_LOCAL:-mcpgateway/mcpgateway:latest}
-    networks: [mcpnet]
-    depends_on:
-      gateway:
-        condition: service_healthy
-      slow_time_server:
-        condition: service_healthy
-    environment:
-      - JWT_SECRET_KEY=my-test-key
-    restart: "no"
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        echo "Registering slow_time_server with gateway..."
-
-        # Generate JWT token
-        export MCPGATEWAY_BEARER_TOKEN=$$(python3 -m mcpgateway.utils.create_jwt_token --username admin@example.com --exp 10080 --secret my-test-key --algo HS256 2>/dev/null)
-
-        python3 -c "
-        import urllib.request
-        import json
-        import os
-        import sys
-
-        token = os.environ.get('MCPGATEWAY_BEARER_TOKEN', '')
-
-        def api_request(method, path, data=None):
-            url = f'http://gateway:4444{path}'
-            req = urllib.request.Request(url, method=method)
-            req.add_header('Authorization', f'Bearer {token}')
-            req.add_header('Content-Type', 'application/json')
-            if data:
-                req.data = json.dumps(data).encode('utf-8')
-            with urllib.request.urlopen(req) as response:
-                return json.loads(response.read().decode('utf-8'))
-
-        # Delete existing gateway if present
-        try:
-            gateways = api_request('GET', '/gateways')
-            for gw in gateways:
-                if gw.get('name') == 'slow_time':
-                    print(f'Found existing gateway {gw[\"id\"]}, deleting...')
-                    api_request('DELETE', f'/gateways/{gw[\"id\"]}')
-        except Exception as e:
-            print(f'Note: {e}')
-
-        # Register the gateway
-        try:
-            result = api_request('POST', '/gateways', {
-                'name': 'slow_time',
-                'url': 'http://slow_time_server:8081/http',
-                'transport': 'STREAMABLEHTTP'
-            })
-            gateway_id = result.get('id')
-            print(f'✅ Registered slow_time_server (gateway_id: {gateway_id})')
-        except Exception as e:
-            print(f'❌ Registration failed: {e}')
-            exit(1)
-        "
-        echo "✅ Registration complete!"
-    profiles: ["resilience"]
 
   ###############################################################################
   # Fast Test Server - Ultra-fast Rust MCP server for performance testing

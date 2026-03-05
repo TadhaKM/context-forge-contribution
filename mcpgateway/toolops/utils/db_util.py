@@ -4,7 +4,7 @@ Copyright 2025
 SPDX-License-Identifier: Apache-2.0
 Authors: Jay Bandlamudi
 
-ContextForge - Main module for handling toolops related database operations.
+MCP Gateway - Main module for handling toolops related database operations.
 
 This module defines the utility funtions to read/write/update toolops related database tables.
 """

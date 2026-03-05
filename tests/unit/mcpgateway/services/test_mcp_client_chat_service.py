@@ -27,31 +27,25 @@ def patch_logger(monkeypatch):
 # CONFIGURATION TESTS
 # --------------------------------------------------------------------------- #
 
-def test_mcpserverconfig_http_and_stdio_modes(monkeypatch):
+def test_mcpserverconfig_http_and_stdio_modes():
     http_conf = svc.MCPServerConfig(url="https://srv", transport="sse", auth_token="token")
     assert http_conf.url == "https://srv"
     assert "sse" in http_conf.transport
-    monkeypatch.setattr(svc.settings, "mcpgateway_stdio_transport_enabled", True)
     stdio_conf = svc.MCPServerConfig(command="python", args=["main.py"], transport="stdio")
     assert stdio_conf.command == "python"
     assert isinstance(stdio_conf.args, list)
 
 
-def test_mcpserverconfig_stdio_requires_feature_flag(monkeypatch):
-    monkeypatch.setattr(svc.settings, "mcpgateway_stdio_transport_enabled", False)
-    with pytest.raises(ValueError, match="stdio transport is disabled"):
-        svc.MCPServerConfig(command="python", args=["main.py"], transport="stdio")
-
-
-def test_mcpserverconfig_url_required_for_http_transports():
+def test_mcpserverconfig_url_required_for_http_transports_validator():
+    info = SimpleNamespace(data={"transport": "sse"})
     with pytest.raises(ValueError, match="URL is required"):
-        svc.MCPServerConfig(transport="sse")
+        svc.MCPServerConfig.validate_url_for_transport(None, info)
 
 
-def test_mcpserverconfig_command_required_for_stdio(monkeypatch):
-    monkeypatch.setattr(svc.settings, "mcpgateway_stdio_transport_enabled", True)
+def test_mcpserverconfig_command_required_for_stdio_validator():
+    info = SimpleNamespace(data={"transport": "stdio"})
     with pytest.raises(ValueError, match="Command is required"):
-        svc.MCPServerConfig(transport="stdio")
+        svc.MCPServerConfig.validate_command_for_stdio(None, info)
 
 
 def test_azure_openai_config_and_defaults():

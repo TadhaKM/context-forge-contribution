@@ -1,19 +1,5 @@
 /* global marked, DOMPurify, safeReplaceState, _logRestrictedContext, getPaginationParams, buildTableUrl */
 const MASKED_AUTH_VALUE = "*****";
-let ADMIN_DEBUG_LOGGING_ENABLED = false;
-try {
-    ADMIN_DEBUG_LOGGING_ENABLED =
-        window.localStorage.getItem("MCPGATEWAY_ADMIN_DEBUG") === "1";
-} catch (_e) {
-    ADMIN_DEBUG_LOGGING_ENABLED = false;
-}
-
-window._originalConsoleLog = console.log;
-window._originalConsoleDebug = console.debug;
-if (!ADMIN_DEBUG_LOGGING_ENABLED) {
-    console.log = () => {};
-    console.debug = () => {};
-}
 
 // Runtime fallbacks when admin.js is loaded outside admin.html
 window._restrictedContextLogged = window._restrictedContextLogged || false;
@@ -204,58 +190,11 @@ function updateEditToolUrl() {
     }
 }
 
-function isTeamScopedView() {
-    const teamId = new URLSearchParams(window.location.search).get("team_id");
-    return Boolean(teamId && teamId.trim() !== "");
-}
-
-/**
- * Apply visibility restrictions (disable/style public radio) without changing checked state.
- * Use this for edit forms to preserve the entity's saved visibility.
- * @param {string[]} prefixes - Array of visibility ID prefixes to process
- */
-function applyVisibilityRestrictions(prefixes) {
-    const hasTeam = isTeamScopedView();
-
-    prefixes.forEach((prefix) => {
-        const publicId = `[id="${prefix}-public"]`;
-        const publicRadios = document.querySelectorAll(publicId);
-
-        // Disable public radio when flag is false AND we're in a team-scoped view.
-        const publicBlocked =
-            window.ALLOW_PUBLIC_VISIBILITY === false && hasTeam;
-        publicRadios.forEach((radio) => {
-            // Keep a checked public value enabled in edit forms so FormData
-            // includes visibility and we don't silently change saved state.
-            // This is intentionally one-way: once switched away from public in
-            // restricted team scope, public cannot be re-selected.
-            const shouldDisable = publicBlocked && !radio.checked;
-            radio.disabled = shouldDisable;
-            const wrapper = radio.closest(".flex.items-center");
-            if (wrapper) {
-                if (shouldDisable) {
-                    wrapper.classList.add("opacity-40", "cursor-not-allowed");
-                    wrapper.title =
-                        "Public visibility is disabled by platform configuration";
-                    const label = wrapper.querySelector("label");
-                    if (label) label.classList.add("line-through");
-                } else {
-                    wrapper.classList.remove(
-                        "opacity-40",
-                        "cursor-not-allowed",
-                    );
-                    wrapper.removeAttribute("title");
-                    const label = wrapper.querySelector("label");
-                    if (label) label.classList.remove("line-through");
-                }
-            }
-        });
-    });
-}
-
 // Function to update default visibility based on team_id in URL
 function updateDefaultVisibility() {
-    const hasTeam = isTeamScopedView();
+    const urlParams = new URLSearchParams(window.location.search);
+    const teamId = urlParams.get("team_id");
+    const hasTeam = teamId && teamId.trim() !== "";
 
     // List of visibility prefixes to handle
     // These correspond to the "public", "team", "private" radio buttons
@@ -269,12 +208,12 @@ function updateDefaultVisibility() {
         "a2a-visibility", // Agents (Create)
     ];
 
-    // Set default checked state for add/create forms
     visibilityPrefixes.forEach((prefix) => {
         const publicId = `[id="${prefix}-public"]`;
         const teamIdStr = `[id="${prefix}-team"]`;
         const privateIdStr = `[id="${prefix}-private"]`;
 
+        // Handle potential duplicate IDs using querySelectorAll
         const publicRadios = document.querySelectorAll(publicId);
         const teamRadios = document.querySelectorAll(teamIdStr);
         const privateRadios = document.querySelectorAll(privateIdStr);
@@ -300,7 +239,7 @@ function updateDefaultVisibility() {
                 radio.defaultChecked = false;
             });
         } else {
-            // Default to Public (always enabled outside team scope)
+            // Default to Public
             publicRadios.forEach((radio) => {
                 if (!radio.checked) {
                     radio.checked = true;
@@ -317,66 +256,6 @@ function updateDefaultVisibility() {
             });
         }
     });
-
-    // Apply restrictions after defaults are set so initially checked public
-    // radios in create forms become disabled once switched to team/private.
-    applyVisibilityRestrictions(visibilityPrefixes);
-}
-
-/**
- * Toggle "View Public" for server selectors.
- * When checked, removes team_id from HTMX URLs so public items are included.
- * When unchecked, re-adds team_id to filter to team-only items.
- *
- * @param {string} checkboxId - ID of the View Public checkbox
- * @param {string[]} containerIds - IDs of the HTMX selector containers to update
- * @param {string} teamId - The current team_id value
- */
-function toggleViewPublic(checkboxId, containerIds, teamId) {
-    const checkbox = document.getElementById(checkboxId);
-    if (!checkbox || !teamId) return;
-
-    checkbox.onchange = function () {
-        const includePublic = this.checked;
-
-        // Capture current gateway selection so we can preserve it in reloaded URLs
-        const selectedGatewayIds =
-            typeof getSelectedGatewayIds === "function"
-                ? getSelectedGatewayIds()
-                : [];
-        const gatewayIdParam =
-            selectedGatewayIds.length > 0 ? selectedGatewayIds.join(",") : "";
-
-        containerIds.forEach((containerId) => {
-            const container = document.getElementById(containerId);
-            if (!container) return;
-
-            let url = container.getAttribute("hx-get");
-            if (!url) return;
-
-            if (includePublic) {
-                // Remove team_id param to show team + public items
-                url = url.replace(/&team_id=[^&]*/, "");
-            } else {
-                // Add team_id param back to filter to team-only
-                if (!url.includes("team_id=")) {
-                    url += `&team_id=${encodeURIComponent(teamId)}`;
-                }
-            }
-
-            // Preserve active gateway filter so toggling View Public
-            // does not drop the user's gateway selection
-            url = url.replace(/&gateway_id=[^&]*/, "");
-            if (gatewayIdParam) {
-                url += `&gateway_id=${encodeURIComponent(gatewayIdParam)}`;
-            }
-
-            container.setAttribute("hx-get", url);
-            // Re-process HTMX attributes and trigger re-fetch
-            htmx.process(container);
-            htmx.trigger(container, "load");
-        });
-    };
 }
 
 // Attach event listener after DOM is loaded or when modal opens
@@ -390,23 +269,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
     // Initialize default visibility based on URL team_id
     updateDefaultVisibility();
-
-    // Initialize View Public toggle for Add Server modal
-    const addServerTeamId = new URL(window.location.href).searchParams.get(
-        "team_id",
-    );
-    if (addServerTeamId) {
-        toggleViewPublic(
-            "add-server-view-public",
-            [
-                "associatedGateways",
-                "associatedTools",
-                "associatedResources",
-                "associatedPrompts",
-            ],
-            addServerTeamId,
-        );
-    }
 
     // Initialize CA certificate upload immediately
     initializeCACertUpload();
@@ -424,7 +286,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
     // Initialize search functionality for all entity types (immediate, no debounce)
     initializeSearchInputsMemoized();
-    initializeGlobalSearch();
     initializePasswordValidation();
     initializeAddMembersForms();
 
@@ -565,96 +426,6 @@ function escapeHtml(unsafe) {
         .replace(/\//g, "&#x2F;"); // Extra protection against script injection
 }
 
-const INNER_HTML_DESCRIPTOR = Object.getOwnPropertyDescriptor(
-    Element.prototype,
-    "innerHTML",
-);
-
-function hasUnsafeUrlProtocol(value) {
-    if (typeof value !== "string") {
-        return false;
-    }
-    const trimmed = value.trim().toLowerCase();
-    return (
-        trimmed.startsWith("javascript:") ||
-        trimmed.startsWith("vbscript:") ||
-        trimmed.startsWith("data:text/html")
-    );
-}
-
-function sanitizeHtmlForInsertion(rawHtml) {
-    if (rawHtml === null || rawHtml === undefined) {
-        return "";
-    }
-    const html = String(rawHtml);
-
-    if (
-        !INNER_HTML_DESCRIPTOR ||
-        typeof INNER_HTML_DESCRIPTOR.set !== "function" ||
-        typeof INNER_HTML_DESCRIPTOR.get !== "function"
-    ) {
-        return html.replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "");
-    }
-
-    const template = document.createElement("template");
-    INNER_HTML_DESCRIPTOR.set.call(template, html);
-
-    template.content
-        .querySelectorAll("script,iframe,object,embed,meta,base")
-        .forEach((node) => node.remove());
-
-    template.content.querySelectorAll("*").forEach((element) => {
-        for (const attribute of Array.from(element.attributes)) {
-            const attrName = attribute.name.toLowerCase();
-            if (attrName.startsWith("on")) {
-                element.removeAttribute(attribute.name);
-                continue;
-            }
-
-            if (
-                (attrName === "href" ||
-                    attrName === "src" ||
-                    attrName === "xlink:href" ||
-                    attrName === "action" ||
-                    attrName === "formaction" ||
-                    attrName === "srcdoc") &&
-                hasUnsafeUrlProtocol(attribute.value)
-            ) {
-                element.removeAttribute(attribute.name);
-            }
-        }
-    });
-
-    return INNER_HTML_DESCRIPTOR.get.call(template);
-}
-
-function installInnerHtmlGuard() {
-    if (window.__mcpgatewayInnerHtmlGuardInstalled) {
-        return;
-    }
-    if (
-        !INNER_HTML_DESCRIPTOR ||
-        typeof INNER_HTML_DESCRIPTOR.set !== "function" ||
-        typeof INNER_HTML_DESCRIPTOR.get !== "function"
-    ) {
-        return;
-    }
-
-    Object.defineProperty(Element.prototype, "innerHTML", {
-        configurable: true,
-        enumerable: INNER_HTML_DESCRIPTOR.enumerable,
-        get: INNER_HTML_DESCRIPTOR.get,
-        set(value) {
-            const sanitized = sanitizeHtmlForInsertion(value);
-            INNER_HTML_DESCRIPTOR.set.call(this, sanitized);
-        },
-    });
-
-    window.__mcpgatewayInnerHtmlGuardInstalled = true;
-}
-
-installInnerHtmlGuard();
-
 /**
  * Decode HTML entities back to their original characters.
  * Used when populating form fields to prevent double-encoding.
@@ -764,59 +535,6 @@ async function safeParseJsonResponse(
     }
 
     return await response.json();
-}
-
-// ===================================================================
-// PROXY-AWARE ADMIN NAVIGATION
-// Derives admin base from window.location so that proxy-embedded
-// deployments (where window.ROOT_PATH may be empty) preserve the
-// proxy prefix in the navigated URL. Fixes #3321 and #3324.
-// ===================================================================
-
-/**
- * Fragment names differ from entity type names for some entities.
- * e.g. the "servers" toggle navigates to the #catalog tab.
- */
-const _TOGGLE_FRAGMENT_MAP = {
-    servers: "catalog",
-};
-
-/**
- * Navigate to an admin tab while preserving the proxy prefix in the URL.
- *
- * Derives the admin base path from window.location.pathname rather than
- * window.ROOT_PATH, so that proxy-embedded deployments (where ASGI
- * root_path is not forwarded and ROOT_PATH is empty) still navigate to
- * the correct proxy-scoped URL.
- *
- * @param {string} fragment - Hash fragment without '#' (e.g. "tools", "catalog").
- * @param {URLSearchParams} [searchParams] - Query params to include (team_id, include_inactive, etc.).
- */
-function _navigateAdmin(fragment, searchParams) {
-    const currentPath = window.location.pathname;
-    // Find /admin in current path and use everything before it as the base.
-    // e.g. /api/proxy/mcp/admin → base is /api/proxy/mcp
-    // Use lastIndexOf so that path segments like /administrator don't match.
-    const adminIdx = currentPath.lastIndexOf("/admin");
-    const base =
-        adminIdx >= 0
-            ? window.location.origin + currentPath.slice(0, adminIdx)
-            : window.ROOT_PATH || window.location.origin;
-    const qs = searchParams ? searchParams.toString() : "";
-    const target = `${base}/admin${qs ? `?${qs}` : ""}#${fragment}`;
-
-    // When the target URL is identical to the current URL (same path, query,
-    // AND hash), browsers treat the assignment as an in-page anchor scroll
-    // and skip the network reload.  This happens in proxy/iframe deployments
-    // where the URL has no trailing slash (unlike direct mode where FastAPI
-    // redirects /admin → /admin/, creating a path difference).  Force a full
-    // reload so the UI always reflects the latest server state.
-    // Fixes #3351 (root cause of #3324).
-    if (window.location.href === target) {
-        window.location.reload();
-    } else {
-        window.location.href = target;
-    }
 }
 
 /**
@@ -1003,7 +721,7 @@ function safeSetInnerHTML(element, htmlContent, isTrusted = false) {
         element.textContent = htmlContent; // Fallback to safe text
         return;
     }
-    element.innerHTML = sanitizeHtmlForInsertion(htmlContent);
+    element.innerHTML = htmlContent;
 }
 
 // ===================================================================
@@ -1239,49 +957,6 @@ function safeGetElement(id, suppressWarning = false) {
     }
 }
 
-/**
- * Ensure a "no results" message element exists in the DOM for a search container.
- * If the element already exists, returns { msg, span }. Otherwise creates it
- * dynamically and inserts it right after the container so the feature works
- * regardless of template-caching state.
- *
- * @param {string} containerId  - The id of the items container (e.g. "associatedTools")
- * @param {string} msgId        - The id for the <p> message element (e.g. "noToolsMessage")
- * @param {string} spanId       - The id for the inner <span> that shows the query text
- * @param {string} entityLabel  - Human-readable label (e.g. "tool", "MCP server")
- * @returns {{ msg: HTMLElement|null, span: HTMLElement|null }}
- */
-function ensureNoResultsElement(containerId, msgId, spanId, entityLabel) {
-    let msg = document.getElementById(msgId);
-    let span = document.getElementById(spanId);
-    if (msg) {
-        // Element already in the DOM – just return references
-        if (!span) {
-            span = msg.querySelector("span");
-        }
-        return { msg, span };
-    }
-    // Create the message element dynamically
-    const container = document.getElementById(containerId);
-    if (!container) {
-        return { msg: null, span: null };
-    }
-    msg = document.createElement("p");
-    msg.id = msgId;
-    msg.className = "text-gray-700 dark:text-gray-300 mt-2";
-    msg.style.display = "none";
-    span = document.createElement("span");
-    span.id = spanId;
-    msg.appendChild(
-        document.createTextNode(`No ${entityLabel} found containing \u201C`),
-    );
-    msg.appendChild(span);
-    msg.appendChild(document.createTextNode("\u201D"));
-    // Insert right after the container
-    container.parentNode.insertBefore(msg, container.nextSibling);
-    return { msg, span };
-}
-
 // Enhanced error handler for fetch operations
 function handleFetchError(error, operation = "operation") {
     console.error(`Error during ${operation}:`, error);
@@ -1494,26 +1169,19 @@ function closeModal(modalId, clearId = null) {
             }
         }
 
-        // Type-specific cleanup — isolated so failures don't block modal close
-        try {
-            if (modalId === "gateway-test-modal") {
-                cleanupGatewayTestModal();
-            } else if (modalId === "tool-test-modal") {
-                cleanupToolTestModal();
-            } else if (modalId === "prompt-test-modal") {
-                cleanupPromptTestModal();
-            } else if (modalId === "resource-test-modal") {
-                cleanupResourceTestModal();
-            } else if (modalId === "a2a-test-modal") {
-                cleanupA2ATestModal();
-            } else if (modalId === "server-edit-modal") {
-                resetEditSelections();
-            }
-        } catch (cleanupError) {
-            console.error(`Error during ${modalId} cleanup:`, cleanupError);
+        // Clean up specific modal types
+        if (modalId === "gateway-test-modal") {
+            cleanupGatewayTestModal();
+        } else if (modalId === "tool-test-modal") {
+            cleanupToolTestModal();
+        } else if (modalId === "prompt-test-modal") {
+            cleanupPromptTestModal();
+        } else if (modalId === "resource-test-modal") {
+            cleanupResourceTestModal();
+        } else if (modalId === "a2a-test-modal") {
+            cleanupA2ATestModal();
         }
 
-        // Always executes — modal hides even if cleanup failed
         modal.classList.add("hidden");
         AppState.setModalInactive(modalId);
 
@@ -1801,18 +1469,12 @@ function showMetricsError(error) {
                 <p class="text-sm mb-2">${escapeHtml(errorMessage)}</p>
                 <p class="text-xs text-gray-500 mb-4">${helpText}</p>
                 <button
-                    data-action="retry-metrics"
+                    onclick="retryLoadMetrics()"
                     class="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700 transition-colors">
                     Try Again
                 </button>
             </div>
         `;
-        const retryBtn = errorDiv.querySelector(
-            '[data-action="retry-metrics"]',
-        );
-        if (retryBtn) {
-            retryBtn.addEventListener("click", retryLoadMetrics);
-        }
 
         aggregatedSection.innerHTML = "";
         aggregatedSection.appendChild(errorDiv);
@@ -1914,16 +1576,10 @@ function displayMetrics(data, retryCount = 0) {
                 </svg>
                 <h3 class="text-lg font-medium mb-2">No Metrics Available</h3>
                 <p class="text-sm">Metrics data will appear here once tools, resources, or prompts are executed.</p>
-                <button data-action="retry-metrics" class="mt-4 bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700 transition-colors">
+                <button onclick="retryLoadMetrics()" class="mt-4 bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-700 transition-colors">
                     Refresh Metrics
                 </button>
             `;
-            const refreshBtn = emptyStateDiv.querySelector(
-                '[data-action="retry-metrics"]',
-            );
-            if (refreshBtn) {
-                refreshBtn.addEventListener("click", retryLoadMetrics);
-            }
             aggregatedContent.innerHTML = "";
             aggregatedContent.appendChild(emptyStateDiv);
             return;
@@ -3510,38 +3166,18 @@ async function editTool(toolId) {
             editForm.appendChild(hiddenInput);
         }
 
-        const visibility = tool.visibility
-            ? tool.visibility.toLowerCase()
-            : null;
+        const visibility = tool.visibility; // Ensure visibility is either 'public', 'team', or 'private'
         const publicRadio = safeGetElement("edit-tool-visibility-public");
         const teamRadio = safeGetElement("edit-tool-visibility-team");
         const privateRadio = safeGetElement("edit-tool-visibility-private");
 
-        // Clear all first
-        if (publicRadio) {
-            publicRadio.checked = false;
-        }
-        if (teamRadio) {
-            teamRadio.checked = false;
-        }
-        if (privateRadio) {
-            privateRadio.checked = false;
-        }
-
         if (visibility) {
-            // When public visibility is disabled and we're in a team-scoped view,
-            // coerce legacy-public records to team.
-            const effectiveVisibility =
-                window.ALLOW_PUBLIC_VISIBILITY === false &&
-                visibility === "public" &&
-                teamId
-                    ? "team"
-                    : visibility;
-            if (effectiveVisibility === "public" && publicRadio) {
+            // Check visibility and set the corresponding radio button
+            if (visibility === "public" && publicRadio) {
                 publicRadio.checked = true;
-            } else if (effectiveVisibility === "team" && teamRadio) {
+            } else if (visibility === "team" && teamRadio) {
                 teamRadio.checked = true;
-            } else if (effectiveVisibility === "private" && privateRadio) {
+            } else if (visibility === "private" && privateRadio) {
                 privateRadio.checked = true;
             }
         }
@@ -3848,7 +3484,6 @@ async function editTool(toolId) {
         }
 
         openModal("tool-edit-modal");
-        applyVisibilityRestrictions(["edit-tool-visibility"]); // Disable public radio if restricted, preserve checked state
 
         // Ensure editors are refreshed after modal display
         setTimeout(() => {
@@ -4200,9 +3835,9 @@ async function editA2AAgent(agentId) {
             ? agent.visibility.toLowerCase()
             : null;
 
-        const publicRadio = safeGetElement("edit-a2a-visibility-public");
-        const teamRadio = safeGetElement("edit-a2a-visibility-team");
-        const privateRadio = safeGetElement("edit-a2a-visibility-private");
+        const publicRadio = safeGetElement("a2a-visibility-public-edit");
+        const teamRadio = safeGetElement("a2a-visibility-team-edit");
+        const privateRadio = safeGetElement("a2a-visibility-private-edit");
 
         // Clear all first
         if (publicRadio) {
@@ -4216,19 +3851,12 @@ async function editA2AAgent(agentId) {
         }
 
         if (visibility) {
-            // When public visibility is disabled and we're in a team-scoped view,
-            // coerce legacy-public records to team.
-            const effectiveVisibility =
-                window.ALLOW_PUBLIC_VISIBILITY === false &&
-                visibility === "public" &&
-                teamId
-                    ? "team"
-                    : visibility;
-            if (effectiveVisibility === "public" && publicRadio) {
+            // Check visibility and set the corresponding radio button
+            if (visibility === "public" && publicRadio) {
                 publicRadio.checked = true;
-            } else if (effectiveVisibility === "team" && teamRadio) {
+            } else if (visibility === "team" && teamRadio) {
                 teamRadio.checked = true;
-            } else if (effectiveVisibility === "private" && privateRadio) {
+            } else if (visibility === "private" && privateRadio) {
                 privateRadio.checked = true;
             }
         }
@@ -4433,7 +4061,6 @@ async function editA2AAgent(agentId) {
         }
 
         openModal("a2a-edit-modal");
-        applyVisibilityRestrictions(["edit-a2a-visibility"]); // Disable public radio if restricted, preserve checked state
         console.log("✓ A2A Agent edit modal loaded successfully");
     } catch (err) {
         console.error("Error loading A2A agent:", err);
@@ -5128,22 +4755,11 @@ async function editResource(resourceId) {
         }
 
         if (visibility) {
-            // When public visibility is disabled and we're in a team-scoped view,
-            // coerce legacy-public records to team.
-            const _teamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            const effectiveVisibility =
-                window.ALLOW_PUBLIC_VISIBILITY === false &&
-                visibility === "public" &&
-                _teamId
-                    ? "team"
-                    : visibility;
-            if (effectiveVisibility === "public" && publicRadio) {
+            if (visibility === "public" && publicRadio) {
                 publicRadio.checked = true;
-            } else if (effectiveVisibility === "team" && teamRadio) {
+            } else if (visibility === "team" && teamRadio) {
                 teamRadio.checked = true;
-            } else if (effectiveVisibility === "private" && privateRadio) {
+            } else if (visibility === "private" && privateRadio) {
                 privateRadio.checked = true;
             }
         }
@@ -5218,7 +4834,6 @@ async function editResource(resourceId) {
         // }
 
         openModal("resource-edit-modal");
-        applyVisibilityRestrictions(["edit-resource-visibility"]); // Disable public radio if restricted, preserve checked state
 
         // Refresh editor after modal display
         setTimeout(() => {
@@ -5628,22 +5243,11 @@ async function editPrompt(promptId) {
         }
 
         if (visibility) {
-            // When public visibility is disabled and we're in a team-scoped view,
-            // coerce legacy-public records to team.
-            const _teamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            const effectiveVisibility =
-                window.ALLOW_PUBLIC_VISIBILITY === false &&
-                visibility === "public" &&
-                _teamId
-                    ? "team"
-                    : visibility;
-            if (effectiveVisibility === "public" && publicRadio) {
+            if (visibility === "public" && publicRadio) {
                 publicRadio.checked = true;
-            } else if (effectiveVisibility === "team" && teamRadio) {
+            } else if (visibility === "team" && teamRadio) {
                 teamRadio.checked = true;
-            } else if (effectiveVisibility === "private" && privateRadio) {
+            } else if (visibility === "private" && privateRadio) {
                 privateRadio.checked = true;
             }
         }
@@ -5738,7 +5342,6 @@ async function editPrompt(promptId) {
         }
 
         openModal("prompt-edit-modal");
-        applyVisibilityRestrictions(["edit-prompt-visibility"]); // Disable public radio if restricted, preserve checked state
 
         // Refresh editors after modal display
         setTimeout(() => {
@@ -6048,38 +5651,18 @@ async function editGateway(gatewayId) {
             editForm.appendChild(hiddenInput);
         }
 
-        const visibility = gateway.visibility
-            ? gateway.visibility.toLowerCase()
-            : null;
+        const visibility = gateway.visibility; // Ensure visibility is either 'public', 'team', or 'private'
         const publicRadio = safeGetElement("edit-gateway-visibility-public");
         const teamRadio = safeGetElement("edit-gateway-visibility-team");
         const privateRadio = safeGetElement("edit-gateway-visibility-private");
 
-        // Clear all first
-        if (publicRadio) {
-            publicRadio.checked = false;
-        }
-        if (teamRadio) {
-            teamRadio.checked = false;
-        }
-        if (privateRadio) {
-            privateRadio.checked = false;
-        }
-
         if (visibility) {
-            // When public visibility is disabled and we're in a team-scoped view,
-            // coerce legacy-public records to team.
-            const effectiveVisibility =
-                window.ALLOW_PUBLIC_VISIBILITY === false &&
-                visibility === "public" &&
-                teamId
-                    ? "team"
-                    : visibility;
-            if (effectiveVisibility === "public" && publicRadio) {
+            // Check visibility and set the corresponding radio button
+            if (visibility === "public" && publicRadio) {
                 publicRadio.checked = true;
-            } else if (effectiveVisibility === "team" && teamRadio) {
+            } else if (visibility === "team" && teamRadio) {
                 teamRadio.checked = true;
-            } else if (effectiveVisibility === "private" && privateRadio) {
+            } else if (visibility === "private" && privateRadio) {
                 privateRadio.checked = true;
             }
         }
@@ -6325,7 +5908,6 @@ async function editGateway(gatewayId) {
         }
 
         openModal("gateway-edit-modal");
-        applyVisibilityRestrictions(["edit-gateway-visibility"]); // Disable public radio if restricted, preserve checked state
         console.log("✓ Gateway edit modal loaded successfully");
     } catch (error) {
         console.error("Error fetching gateway for editing:", error);
@@ -6872,42 +6454,19 @@ async function editServer(serverId) {
         }
         hiddenField.value = isInactiveCheckedBool;
 
-        const visibility = server.visibility
-            ? server.visibility.toLowerCase()
-            : null;
-        const publicRadio = safeGetElement("edit-server-visibility-public");
-        const teamRadio = safeGetElement("edit-server-visibility-team");
-        const privateRadio = safeGetElement("edit-server-visibility-private");
-
-        // Clear all first
-        if (publicRadio) {
-            publicRadio.checked = false;
-        }
-        if (teamRadio) {
-            teamRadio.checked = false;
-        }
-        if (privateRadio) {
-            privateRadio.checked = false;
-        }
+        const visibility = server.visibility; // Ensure visibility is either 'public', 'team', or 'private'
+        const publicRadio = safeGetElement("edit-visibility-public");
+        const teamRadio = safeGetElement("edit-visibility-team");
+        const privateRadio = safeGetElement("edit-visibility-private");
 
         // Prepopulate visibility radio buttons based on the server data
         if (visibility) {
-            // When public visibility is disabled and we're in a team-scoped view,
-            // coerce legacy-public records to team.
-            const _teamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            const effectiveVisibility =
-                window.ALLOW_PUBLIC_VISIBILITY === false &&
-                visibility === "public" &&
-                _teamId
-                    ? "team"
-                    : visibility;
-            if (effectiveVisibility === "public" && publicRadio) {
+            // Check visibility and set the corresponding radio button
+            if (visibility === "public" && publicRadio) {
                 publicRadio.checked = true;
-            } else if (effectiveVisibility === "team" && teamRadio) {
+            } else if (visibility === "team" && teamRadio) {
                 teamRadio.checked = true;
-            } else if (effectiveVisibility === "private" && privateRadio) {
+            } else if (visibility === "private" && privateRadio) {
                 privateRadio.checked = true;
             }
         }
@@ -6922,26 +6481,6 @@ async function editServer(serverId) {
             hiddenInput.name = "team_id";
             hiddenInput.value = teamId;
             editForm.appendChild(hiddenInput);
-        }
-
-        // Initialize View Public toggle for Edit Server modal
-        if (teamId) {
-            const viewPublicCheckbox = document.getElementById(
-                "edit-server-view-public",
-            );
-            if (viewPublicCheckbox) {
-                viewPublicCheckbox.checked = false; // Default unchecked
-            }
-            toggleViewPublic(
-                "edit-server-view-public",
-                [
-                    "associatedEditGateways",
-                    "edit-server-tools",
-                    "edit-server-resources",
-                    "edit-server-prompts",
-                ],
-                teamId,
-            );
         }
 
         // Set form action and populate fields with validation
@@ -7091,24 +6630,7 @@ async function editServer(serverId) {
             );
         }
 
-        // Seed the persistent selection store with all associated item IDs
-        resetEditSelections();
-        if (server.associatedToolIds) {
-            const toolSel = getEditSelections("edit-server-tools");
-            server.associatedToolIds.forEach((id) => toolSel.add(String(id)));
-        }
-        if (server.associatedResources) {
-            const resSel = getEditSelections("edit-server-resources");
-            server.associatedResources.forEach((id) => resSel.add(String(id)));
-        }
-        if (server.associatedPrompts) {
-            const promptSel = getEditSelections("edit-server-prompts");
-            server.associatedPrompts.forEach((id) => promptSel.add(String(id)));
-        }
-        ensureEditStoreListeners();
-
         openModal("server-edit-modal");
-        applyVisibilityRestrictions(["edit-server-visibility"]); // Disable public radio if restricted, preserve checked state
         // Initialize the select handlers for gateways, resources and prompts in the edit modal
         // so that gateway changes will trigger filtering of associated items while editing.
         if (document.getElementById("associatedEditGateways")) {
@@ -7141,117 +6663,125 @@ async function editServer(serverId) {
             "clearAllEditPromptsBtn",
         );
 
-        // Set checkboxes based on selection store (seeded above) and trigger pill updates
+        // Use multiple approaches to ensure checkboxes get set
         setEditServerAssociations(server);
-        // Re-run after short delays to catch any HTMX-loaded content
         setTimeout(() => setEditServerAssociations(server), 100);
         setTimeout(() => setEditServerAssociations(server), 300);
-        // Trigger pill updates after checkboxes are set
+
+        // Set associated items after modal is opened
         setTimeout(() => {
-            [
-                "edit-server-tools",
+            // Set associated tools checkboxes (scope to edit modal container only)
+            const editToolContainer =
+                document.getElementById("edit-server-tools");
+            const toolCheckboxes = editToolContainer
+                ? editToolContainer.querySelectorAll(
+                      'input[name="associatedTools"]',
+                  )
+                : document.querySelectorAll('input[name="associatedTools"]');
+
+            toolCheckboxes.forEach((checkbox) => {
+                let isChecked = false;
+                if (server.associatedTools && window.toolMapping) {
+                    // Get the tool name for this checkbox UUID
+                    const toolName = window.toolMapping[checkbox.value];
+
+                    // Check if this tool name is in the associated tools array
+                    isChecked =
+                        toolName && server.associatedTools.includes(toolName);
+                }
+
+                checkbox.checked = isChecked;
+            });
+
+            // Set associated resources checkboxes (scope to edit modal container only)
+            const editResourceContainer = document.getElementById(
                 "edit-server-resources",
+            );
+            const resourceCheckboxes = editResourceContainer
+                ? editResourceContainer.querySelectorAll(
+                      'input[name="associatedResources"]',
+                  )
+                : document.querySelectorAll(
+                      'input[name="associatedResources"]',
+                  );
+
+            resourceCheckboxes.forEach((checkbox) => {
+                const checkboxValue = checkbox.value;
+                const isChecked =
+                    server.associatedResources &&
+                    server.associatedResources.includes(checkboxValue);
+                checkbox.checked = isChecked;
+            });
+
+            // Set associated prompts checkboxes (scope to edit modal container only)
+            const editPromptContainer = document.getElementById(
                 "edit-server-prompts",
-            ].forEach((containerId) => {
-                const container = document.getElementById(containerId);
-                if (container) {
-                    const firstCheckbox = container.querySelector(
+            );
+            const promptCheckboxes = editPromptContainer
+                ? editPromptContainer.querySelectorAll(
+                      'input[name="associatedPrompts"]',
+                  )
+                : document.querySelectorAll('input[name="associatedPrompts"]');
+
+            promptCheckboxes.forEach((checkbox) => {
+                const checkboxValue = checkbox.value;
+                const isChecked =
+                    server.associatedPrompts &&
+                    server.associatedPrompts.includes(checkboxValue);
+                checkbox.checked = isChecked;
+            });
+
+            // Manually trigger the selector update functions to refresh pills
+            setTimeout(() => {
+                // Find and trigger existing tool selector update
+                const toolContainer =
+                    document.getElementById("edit-server-tools");
+                if (toolContainer) {
+                    const firstToolCheckbox = toolContainer.querySelector(
                         'input[type="checkbox"]',
                     );
-                    if (firstCheckbox) {
-                        firstCheckbox.dispatchEvent(
-                            new Event("change", { bubbles: true }),
-                        );
+                    if (firstToolCheckbox) {
+                        const changeEvent = new Event("change", {
+                            bubbles: true,
+                        });
+                        firstToolCheckbox.dispatchEvent(changeEvent);
                     }
                 }
-            });
-        }, 350);
 
-        // Auto-enable "View Public" if server has public associations not visible in team-filtered selectors
-        if (teamId) {
-            setTimeout(() => {
-                const viewPublicCheckbox = document.getElementById(
-                    "edit-server-view-public",
+                // Trigger resource selector update
+                const resourceContainer = document.getElementById(
+                    "edit-server-resources",
                 );
-                if (!viewPublicCheckbox || viewPublicCheckbox.checked) return;
-
-                let hasMissingItems = false;
-
-                // Check tools
-                const toolsContainer =
-                    document.getElementById("edit-server-tools");
-                if (toolsContainer && server.associatedToolIds) {
-                    const visibleToolIds = new Set(
-                        Array.from(
-                            toolsContainer.querySelectorAll(
-                                'input[name="associatedTools"]',
-                            ),
-                        ).map((cb) => String(cb.value)),
-                    );
-                    for (const id of server.associatedToolIds) {
-                        if (!visibleToolIds.has(String(id))) {
-                            hasMissingItems = true;
-                            break;
-                        }
-                    }
-                }
-
-                // Check resources
-                if (!hasMissingItems) {
-                    const resourcesContainer = document.getElementById(
-                        "edit-server-resources",
-                    );
-                    if (resourcesContainer && server.associatedResources) {
-                        const visibleResourceIds = new Set(
-                            Array.from(
-                                resourcesContainer.querySelectorAll(
-                                    'input[name="associatedResources"]',
-                                ),
-                            ).map((cb) => String(cb.value)),
+                if (resourceContainer) {
+                    const firstResourceCheckbox =
+                        resourceContainer.querySelector(
+                            'input[type="checkbox"]',
                         );
-                        for (const id of server.associatedResources) {
-                            if (!visibleResourceIds.has(String(id))) {
-                                hasMissingItems = true;
-                                break;
-                            }
-                        }
+                    if (firstResourceCheckbox) {
+                        const changeEvent = new Event("change", {
+                            bubbles: true,
+                        });
+                        firstResourceCheckbox.dispatchEvent(changeEvent);
                     }
                 }
 
-                // Check prompts
-                if (!hasMissingItems) {
-                    const promptsContainer = document.getElementById(
-                        "edit-server-prompts",
+                // Trigger prompt selector update
+                const promptContainer = document.getElementById(
+                    "edit-server-prompts",
+                );
+                if (promptContainer) {
+                    const firstPromptCheckbox = promptContainer.querySelector(
+                        'input[type="checkbox"]',
                     );
-                    if (promptsContainer && server.associatedPrompts) {
-                        const visiblePromptIds = new Set(
-                            Array.from(
-                                promptsContainer.querySelectorAll(
-                                    'input[name="associatedPrompts"]',
-                                ),
-                            ).map((cb) => String(cb.value)),
-                        );
-                        for (const id of server.associatedPrompts) {
-                            if (!visiblePromptIds.has(String(id))) {
-                                hasMissingItems = true;
-                                break;
-                            }
-                        }
+                    if (firstPromptCheckbox) {
+                        const changeEvent = new Event("change", {
+                            bubbles: true,
+                        });
+                        firstPromptCheckbox.dispatchEvent(changeEvent);
                     }
                 }
-
-                if (hasMissingItems) {
-                    console.log(
-                        "Auto-enabling View Public: server has associations not visible in team-filtered selectors",
-                    );
-                    viewPublicCheckbox.checked = true;
-                    viewPublicCheckbox.dispatchEvent(new Event("change"));
-                    // Re-run association setting after the re-fetch completes
-                    setTimeout(() => setEditServerAssociations(server), 500);
-                    setTimeout(() => setEditServerAssociations(server), 1000);
-                }
-            }, 500); // Wait for HTMX selectors to finish loading
-        }
+            }, 50);
+        }, 200);
 
         console.log("✓ Server edit modal loaded successfully");
     } catch (error) {
@@ -7445,20 +6975,13 @@ function setEditServerAssociations(server) {
         return;
     }
 
-    // Get the selection store for tools (contains IDs)
-    const toolSel = getEditSelections("edit-server-tools");
-
     toolCheckboxes.forEach((checkbox) => {
         let isChecked = false;
-        const toolId = checkbox.value;
+        if (server.associatedTools && window.toolMapping) {
+            // Get the tool name for this checkbox UUID
+            const toolName = window.toolMapping[checkbox.value];
 
-        // First check if the tool ID is in the selection store
-        if (toolSel.has(toolId)) {
-            isChecked = true;
-        }
-        // Fallback: check by tool name if available
-        else if (server.associatedTools && window.toolMapping) {
-            const toolName = window.toolMapping[toolId];
+            // Check if this tool name is in the associated tools array
             isChecked = toolName && server.associatedTools.includes(toolName);
         }
 
@@ -7473,17 +6996,11 @@ function setEditServerAssociations(server) {
           )
         : document.querySelectorAll('input[name="associatedResources"]');
 
-    // Get the selection store for resources (contains IDs)
-    const resourceSel = getEditSelections("edit-server-resources");
-
     resourceCheckboxes.forEach((checkbox) => {
-        const resourceId = String(checkbox.value);
-        // Check if the resource ID is in the selection store first
-        let isChecked = resourceSel.has(resourceId);
-        // Fallback: check by server associations
-        if (!isChecked && server.associatedResources) {
-            isChecked = server.associatedResources.includes(resourceId);
-        }
+        const checkboxValue = checkbox.value;
+        const isChecked =
+            server.associatedResources &&
+            server.associatedResources.includes(checkboxValue);
         checkbox.checked = isChecked;
     });
 
@@ -7493,17 +7010,11 @@ function setEditServerAssociations(server) {
         ? promptContainer.querySelectorAll('input[name="associatedPrompts"]')
         : document.querySelectorAll('input[name="associatedPrompts"]');
 
-    // Get the selection store for prompts (contains IDs)
-    const promptSel = getEditSelections("edit-server-prompts");
-
     promptCheckboxes.forEach((checkbox) => {
-        const promptId = String(checkbox.value);
-        // Check if the prompt ID is in the selection store first
-        let isChecked = promptSel.has(promptId);
-        // Fallback: check by server associations
-        if (!isChecked && server.associatedPrompts) {
-            isChecked = server.associatedPrompts.includes(promptId);
-        }
+        const checkboxValue = checkbox.value;
+        const isChecked =
+            server.associatedPrompts &&
+            server.associatedPrompts.includes(checkboxValue);
         checkbox.checked = isChecked;
     });
 
@@ -7527,130 +7038,6 @@ function setEditServerAssociations(server) {
             }
         });
     }, 50);
-}
-
-// ===================================================================
-// PERSISTENT SELECTION STORE for edit-server modal
-// ===================================================================
-// Tracks selected UUIDs across infinite scroll pages and searches.
-// Keys: container IDs ("edit-server-tools", "edit-server-resources", "edit-server-prompts")
-// Values: Set of selected UUIDs
-window.editServerSelections = window.editServerSelections || {};
-
-function getEditSelections(containerId) {
-    if (!window.editServerSelections[containerId]) {
-        window.editServerSelections[containerId] = new Set();
-    }
-    return window.editServerSelections[containerId];
-}
-
-function resetEditSelections() {
-    [
-        "edit-server-tools",
-        "edit-server-resources",
-        "edit-server-prompts",
-    ].forEach((k) => {
-        delete window.editServerSelections[k];
-    });
-
-    // Remove stale "Select All" hidden inputs so they don't leak into the
-    // next edit session and override the persistent selection store on save.
-    const hiddenFields = [
-        {
-            container: "edit-server-tools",
-            names: ["selectAllTools", "allToolIds"],
-        },
-        {
-            container: "edit-server-resources",
-            names: ["selectAllResources", "allResourceIds"],
-        },
-        {
-            container: "edit-server-prompts",
-            names: ["selectAllPrompts", "allPromptIds"],
-        },
-    ];
-    hiddenFields.forEach(({ container, names }) => {
-        const el = document.getElementById(container);
-        if (!el) return;
-        names.forEach((n) => {
-            const input = el.querySelector(`input[name="${n}"]`);
-            if (input) input.remove();
-        });
-    });
-}
-
-function ensureEditStoreListeners() {
-    if (window._editStoreListenersAttached) return;
-    window._editStoreListenersAttached = true;
-
-    [
-        "edit-server-tools",
-        "edit-server-resources",
-        "edit-server-prompts",
-    ].forEach((containerId) => {
-        const container = document.getElementById(containerId);
-        if (!container) return;
-        container.addEventListener("change", function (e) {
-            const target = e.target;
-            if (
-                target.type === "checkbox" &&
-                (target.name === "associatedTools" ||
-                    target.name === "associatedResources" ||
-                    target.name === "associatedPrompts")
-            ) {
-                const sel = getEditSelections(containerId);
-                const value = String(target.value);
-                if (target.checked) {
-                    sel.add(value);
-                } else {
-                    sel.delete(value);
-                }
-            }
-        });
-    });
-}
-
-function ensureAddStoreListeners() {
-    if (window._addStoreListenersAttached) return;
-    window._addStoreListenersAttached = true;
-
-    ["associatedTools", "associatedResources", "associatedPrompts"].forEach(
-        (containerId) => {
-            const container = document.getElementById(containerId);
-            if (!container) return;
-            container.addEventListener("change", function (e) {
-                const target = e.target;
-                if (
-                    target.type === "checkbox" &&
-                    (target.name === "associatedTools" ||
-                        target.name === "associatedResources" ||
-                        target.name === "associatedPrompts")
-                ) {
-                    const sel = getEditSelections(containerId);
-                    const value = String(target.value);
-                    if (target.checked) {
-                        sel.add(value);
-                    } else {
-                        sel.delete(value);
-                    }
-                }
-            });
-        },
-    );
-
-    // Clear selections when the add-server form is reset
-    const form = document.getElementById("add-server-form");
-    if (form) {
-        form.addEventListener("reset", function () {
-            [
-                "associatedTools",
-                "associatedResources",
-                "associatedPrompts",
-            ].forEach((k) => {
-                delete window.editServerSelections[k];
-            });
-        });
-    }
 }
 
 // ===================================================================
@@ -7788,29 +7175,22 @@ if (window.htmx && !window._toolsHtmxHandlerAttached) {
                             }
                         }
 
-                        const editToolSel =
-                            getEditSelections("edit-server-tools");
-                        if (
-                            (serverTools && serverTools.length > 0) ||
-                            editToolSel.size > 0
-                        ) {
+                        if (serverTools && serverTools.length > 0) {
                             newCheckboxes.forEach((cb) => {
                                 const toolId = cb.value;
                                 const toolName =
-                                    cb.getAttribute("data-tool-name");
+                                    cb.getAttribute("data-tool-name"); // Use the data attribute directly
                                 if (toolId && toolName) {
-                                    if (
-                                        (serverTools &&
-                                            serverTools.includes(toolName)) ||
-                                        editToolSel.has(toolId)
-                                    ) {
+                                    // Check if this tool name exists in server associated tools
+                                    if (serverTools.includes(toolName)) {
                                         cb.checked = true;
-                                        editToolSel.add(toolId);
                                     }
                                 }
                                 cb.removeAttribute("data-auto-check");
                             });
 
+                            // Trigger an update to display the correct count based on server.associatedTools
+                            // This will make sure the pill counters reflect the total associated tools count
                             const event = new Event("change", {
                                 bubbles: true,
                             });
@@ -7819,19 +7199,34 @@ if (window.htmx && !window._toolsHtmxHandlerAttached) {
                     }
                     // If we're in the Add Server tools container, restore persisted selections
                     else if (container.id === "associatedTools") {
-                        const addToolSel = getEditSelections("associatedTools");
-                        if (addToolSel.size > 0) {
-                            newCheckboxes.forEach((cb) => {
-                                if (addToolSel.has(cb.value)) {
-                                    cb.checked = true;
-                                }
-                                cb.removeAttribute("data-auto-check");
-                            });
+                        try {
+                            const dataAttr = container.getAttribute(
+                                "data-selected-tools",
+                            );
+                            if (dataAttr) {
+                                const selectedIds = JSON.parse(dataAttr);
+                                if (
+                                    Array.isArray(selectedIds) &&
+                                    selectedIds.length > 0
+                                ) {
+                                    newCheckboxes.forEach((cb) => {
+                                        if (selectedIds.includes(cb.value)) {
+                                            cb.checked = true;
+                                        }
+                                        cb.removeAttribute("data-auto-check");
+                                    });
 
-                            const event = new Event("change", {
-                                bubbles: true,
-                            });
-                            container.dispatchEvent(event);
+                                    const event = new Event("change", {
+                                        bubbles: true,
+                                    });
+                                    container.dispatchEvent(event);
+                                }
+                            }
+                        } catch (e) {
+                            console.warn(
+                                "Error restoring associatedTools selections:",
+                                e,
+                            );
                         }
                     }
                 }
@@ -7884,9 +7279,6 @@ if (window.htmx && !window._resourcesHtmxHandlerAttached) {
                 }
 
                 if (container) {
-                    // Populate resource mapping for pill display names
-                    updateResourceMapping(container);
-
                     const newCheckboxes = container.querySelectorAll(
                         "input[data-auto-check=true]",
                     );
@@ -7911,16 +7303,30 @@ if (window.htmx && !window._resourcesHtmxHandlerAttached) {
                     }
 
                     // Also check for edit mode: pre-select items based on server's associated resources
-                    const editResSel = getEditSelections(
-                        "edit-server-resources",
-                    );
                     const dataAttr = container.getAttribute(
                         "data-server-resources",
                     );
-                    let associatedResourceIds = [];
                     if (dataAttr) {
                         try {
-                            associatedResourceIds = JSON.parse(dataAttr);
+                            const associatedResourceIds = JSON.parse(dataAttr);
+                            newCheckboxes.forEach((cb) => {
+                                const checkboxValue = cb.value;
+                                if (
+                                    associatedResourceIds.includes(
+                                        checkboxValue,
+                                    )
+                                ) {
+                                    cb.checked = true;
+                                }
+                                cb.removeAttribute("data-auto-check");
+                            });
+
+                            if (newCheckboxes.length > 0) {
+                                const event = new Event("change", {
+                                    bubbles: true,
+                                });
+                                container.dispatchEvent(event);
+                            }
                         } catch (e) {
                             console.error(
                                 "Error parsing data-server-resources:",
@@ -7928,47 +7334,37 @@ if (window.htmx && !window._resourcesHtmxHandlerAttached) {
                             );
                         }
                     }
-                    if (
-                        associatedResourceIds.length > 0 ||
-                        editResSel.size > 0
-                    ) {
-                        newCheckboxes.forEach((cb) => {
-                            const checkboxValue = cb.value;
-                            if (
-                                associatedResourceIds.includes(checkboxValue) ||
-                                editResSel.has(checkboxValue)
-                            ) {
-                                cb.checked = true;
-                                editResSel.add(checkboxValue);
-                            }
-                            cb.removeAttribute("data-auto-check");
-                        });
-
-                        if (newCheckboxes.length > 0) {
-                            const event = new Event("change", {
-                                bubbles: true,
-                            });
-                            container.dispatchEvent(event);
-                        }
-                    }
 
                     // If we're in the Add Server resources container, restore persisted selections
                     else if (container.id === "associatedResources") {
-                        const addResSel = getEditSelections(
-                            "associatedResources",
-                        );
-                        if (addResSel.size > 0) {
-                            newCheckboxes.forEach((cb) => {
-                                if (addResSel.has(cb.value)) {
-                                    cb.checked = true;
-                                }
-                                cb.removeAttribute("data-auto-check");
-                            });
+                        try {
+                            const dataAttr = container.getAttribute(
+                                "data-selected-resources",
+                            );
+                            if (dataAttr) {
+                                const selectedIds = JSON.parse(dataAttr);
+                                if (
+                                    Array.isArray(selectedIds) &&
+                                    selectedIds.length > 0
+                                ) {
+                                    newCheckboxes.forEach((cb) => {
+                                        if (selectedIds.includes(cb.value)) {
+                                            cb.checked = true;
+                                        }
+                                        cb.removeAttribute("data-auto-check");
+                                    });
 
-                            const event = new Event("change", {
-                                bubbles: true,
-                            });
-                            container.dispatchEvent(event);
+                                    const event = new Event("change", {
+                                        bubbles: true,
+                                    });
+                                    container.dispatchEvent(event);
+                                }
+                            }
+                        } catch (e) {
+                            console.warn(
+                                "Error restoring associatedResources selections:",
+                                e,
+                            );
                         }
                     }
                 }
@@ -8020,9 +7416,6 @@ if (window.htmx && !window._promptsHtmxHandlerAttached) {
                 }
 
                 if (container) {
-                    // Populate prompt mapping for pill display names
-                    updatePromptMapping(container);
-
                     const newCheckboxes = container.querySelectorAll(
                         "input[data-auto-check=true]",
                     );
@@ -8047,16 +7440,28 @@ if (window.htmx && !window._promptsHtmxHandlerAttached) {
                     }
 
                     // Also check for edit mode: pre-select items based on server's associated prompts
-                    const editPromptSel = getEditSelections(
-                        "edit-server-prompts",
-                    );
                     const dataAttr = container.getAttribute(
                         "data-server-prompts",
                     );
-                    let associatedPromptIds = [];
                     if (dataAttr) {
                         try {
-                            associatedPromptIds = JSON.parse(dataAttr);
+                            const associatedPromptIds = JSON.parse(dataAttr);
+                            newCheckboxes.forEach((cb) => {
+                                const checkboxValue = cb.value;
+                                if (
+                                    associatedPromptIds.includes(checkboxValue)
+                                ) {
+                                    cb.checked = true;
+                                }
+                                cb.removeAttribute("data-auto-check");
+                            });
+
+                            if (newCheckboxes.length > 0) {
+                                const event = new Event("change", {
+                                    bubbles: true,
+                                });
+                                container.dispatchEvent(event);
+                            }
                         } catch (e) {
                             console.error(
                                 "Error parsing data-server-prompts:",
@@ -8064,46 +7469,37 @@ if (window.htmx && !window._promptsHtmxHandlerAttached) {
                             );
                         }
                     }
-                    if (
-                        associatedPromptIds.length > 0 ||
-                        editPromptSel.size > 0
-                    ) {
-                        newCheckboxes.forEach((cb) => {
-                            const checkboxValue = cb.value;
-                            if (
-                                associatedPromptIds.includes(checkboxValue) ||
-                                editPromptSel.has(checkboxValue)
-                            ) {
-                                cb.checked = true;
-                                editPromptSel.add(checkboxValue);
-                            }
-                            cb.removeAttribute("data-auto-check");
-                        });
-
-                        if (newCheckboxes.length > 0) {
-                            const event = new Event("change", {
-                                bubbles: true,
-                            });
-                            container.dispatchEvent(event);
-                        }
-                    }
 
                     // If we're in the Add Server prompts container, restore persisted selections
                     else if (container.id === "associatedPrompts") {
-                        const addPromptSel =
-                            getEditSelections("associatedPrompts");
-                        if (addPromptSel.size > 0) {
-                            newCheckboxes.forEach((cb) => {
-                                if (addPromptSel.has(cb.value)) {
-                                    cb.checked = true;
-                                }
-                                cb.removeAttribute("data-auto-check");
-                            });
+                        try {
+                            const dataAttr = container.getAttribute(
+                                "data-selected-prompts",
+                            );
+                            if (dataAttr) {
+                                const selectedIds = JSON.parse(dataAttr);
+                                if (
+                                    Array.isArray(selectedIds) &&
+                                    selectedIds.length > 0
+                                ) {
+                                    newCheckboxes.forEach((cb) => {
+                                        if (selectedIds.includes(cb.value)) {
+                                            cb.checked = true;
+                                        }
+                                        cb.removeAttribute("data-auto-check");
+                                    });
 
-                            const event = new Event("change", {
-                                bubbles: true,
-                            });
-                            container.dispatchEvent(event);
+                                    const event = new Event("change", {
+                                        bubbles: true,
+                                    });
+                                    container.dispatchEvent(event);
+                                }
+                            }
+                        } catch (e) {
+                            console.warn(
+                                "Error restoring associatedPrompts selections:",
+                                e,
+                            );
                         }
                     }
                 }
@@ -8128,53 +7524,6 @@ const ADMIN_ONLY_TABS = new Set([
     "maintenance",
 ]);
 
-function normalizeTabName(tabName) {
-    if (!tabName || typeof tabName !== "string") {
-        return "";
-    }
-    return tabName
-        .replace(/^#/, "")
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9-]/g, "");
-}
-
-function getUiHiddenSections() {
-    const rawHiddenSections = Array.isArray(window.UI_HIDDEN_SECTIONS)
-        ? window.UI_HIDDEN_SECTIONS
-        : [];
-    const hiddenSections = new Set();
-    rawHiddenSections.forEach((section) => {
-        const normalizedSection = normalizeTabName(String(section));
-        if (normalizedSection) {
-            hiddenSections.add(normalizedSection);
-        }
-    });
-    return hiddenSections;
-}
-
-function getUiHiddenTabs() {
-    const rawHiddenTabs = Array.isArray(window.UI_HIDDEN_TABS)
-        ? window.UI_HIDDEN_TABS
-        : [];
-    const hiddenTabs = new Set();
-    rawHiddenTabs.forEach((tab) => {
-        const normalizedTab = normalizeTabName(String(tab));
-        if (normalizedTab) {
-            hiddenTabs.add(normalizedTab);
-        }
-    });
-    return hiddenTabs;
-}
-
-function isTabHidden(tabName) {
-    const normalizedTab = normalizeTabName(tabName);
-    if (!normalizedTab) {
-        return false;
-    }
-    return getUiHiddenTabs().has(normalizedTab);
-}
-
 function isAdminUser() {
     return Boolean(window.IS_ADMIN);
 }
@@ -8183,96 +7532,8 @@ function isAdminOnlyTab(tabName) {
     return ADMIN_ONLY_TABS.has(tabName);
 }
 
-function getVisibleSidebarTabs() {
-    const sidebarLinks = document.querySelectorAll('.sidebar-link[href^="#"]');
-    const visibleTabs = [];
-
-    sidebarLinks.forEach((link) => {
-        const href = link.getAttribute("href") || "";
-        const normalizedTab = normalizeTabName(href);
-        if (!normalizedTab) {
-            return;
-        }
-        visibleTabs.push(normalizedTab);
-    });
-
-    return Array.from(new Set(visibleTabs));
-}
-
-function isTabAvailable(tabName) {
-    const normalizedTab = normalizeTabName(tabName);
-    if (!normalizedTab) {
-        return false;
-    }
-
-    const panelExists = Boolean(safeGetElement(`${normalizedTab}-panel`, true));
-    const navExists = Boolean(
-        document.querySelector(`.sidebar-link[href="#${normalizedTab}"]`),
-    );
-
-    return panelExists && navExists;
-}
-
 function getDefaultTabName() {
-    const visibleTabs = getVisibleSidebarTabs().filter((tabName) => {
-        if (isTabHidden(tabName)) {
-            return false;
-        }
-        if (!isAdminUser() && isAdminOnlyTab(tabName)) {
-            return false;
-        }
-        return isTabAvailable(tabName);
-    });
-
-    if (visibleTabs.includes("overview")) {
-        return "overview";
-    }
-    if (visibleTabs.includes("gateways")) {
-        return "gateways";
-    }
-    if (visibleTabs.length > 0) {
-        return visibleTabs[0];
-    }
-
-    // Backwards-compatible fallback for minimal DOM states (unit tests, etc).
-    // Previously, the presence of overview-panel alone controlled the default.
-    if (!isTabHidden("overview") && safeGetElement("overview-panel", true)) {
-        return "overview";
-    }
-    return "gateways";
-}
-
-function resolveTabForNavigation(tabName) {
-    const normalizedTab = normalizeTabName(tabName);
-    if (!normalizedTab) {
-        return getDefaultTabName();
-    }
-    if (isTabHidden(normalizedTab)) {
-        return getDefaultTabName();
-    }
-    if (!isAdminUser() && isAdminOnlyTab(normalizedTab)) {
-        return getDefaultTabName();
-    }
-    if (!isTabAvailable(normalizedTab)) {
-        return getDefaultTabName();
-    }
-    return normalizedTab;
-}
-
-function updateHashForTab(tabName) {
-    const normalizedTab = normalizeTabName(tabName);
-    if (!normalizedTab) {
-        return;
-    }
-
-    const desiredHash = `#${normalizedTab}`;
-    if (window.location.hash === desiredHash) {
-        return;
-    }
-
-    const url = new URL(window.location.href);
-    url.hash = desiredHash;
-    safeReplaceState({}, "", url.toString());
+    return safeGetElement("overview-panel", true) ? "overview" : "gateways";
 }
 
 let tabSwitchTimeout = null;
@@ -8345,54 +7606,14 @@ function cleanUpUrlParamsForTab(targetTabName) {
 
 function showTab(tabName) {
     try {
-        tabName = normalizeTabName(tabName);
-        if (!tabName) {
-            console.warn("showTab called without a valid tab name");
-            return;
-        }
-
-        if (isTabHidden(tabName)) {
-            const fallbackTab = getDefaultTabName();
-            console.warn(
-                `Blocked navigation to hidden tab "${tabName}", redirecting to "${fallbackTab}"`,
-            );
-            if (fallbackTab && fallbackTab !== tabName) {
-                updateHashForTab(fallbackTab);
-                showTab(fallbackTab);
-            }
-            return;
-        }
-
         if (!isAdminUser() && isAdminOnlyTab(tabName)) {
             console.warn(`Blocked non-admin access to tab: ${tabName}`);
             const fallbackTab = getDefaultTabName();
-            if (fallbackTab && tabName !== fallbackTab) {
-                updateHashForTab(fallbackTab);
+            if (tabName !== fallbackTab) {
                 showTab(fallbackTab);
             }
             return;
         }
-
-        // Idempotency: a single click can trigger multiple navigation paths
-        // (inline onclick, hashchange, and JS click bindings). If the requested
-        // tab is already visible, do nothing to avoid duplicate loads/HTMX calls.
-        const existingPanel = safeGetElement(`${tabName}-panel`, true);
-        if (existingPanel && !existingPanel.classList.contains("hidden")) {
-            const visiblePanels = document.querySelectorAll(
-                ".tab-panel:not(.hidden)",
-            );
-            const existingNav = document.querySelector(
-                `.sidebar-link[href="#${tabName}"]`,
-            );
-            if (existingNav) {
-                existingNav.classList.add("active");
-            }
-            // If multiple panels are visible, continue to force a clean state.
-            if (visiblePanels.length <= 1) {
-                return;
-            }
-        }
-
         console.log(`Switching to tab: ${tabName}`);
 
         // Clear any pending tab switch
@@ -8439,11 +7660,6 @@ function showTab(tabName) {
             panel.classList.remove("hidden");
         } else {
             console.error(`Panel ${tabName}-panel not found`);
-            const fallbackTab = getDefaultTabName();
-            if (fallbackTab && fallbackTab !== tabName) {
-                updateHashForTab(fallbackTab);
-                showTab(fallbackTab);
-            }
             return;
         }
 
@@ -9357,6 +8573,45 @@ function initToolSelect(
         return;
     }
 
+    // Instrument changes to the data-selected-tools attribute for debugging
+    if (!container.dataset.attrObserverAttached) {
+        try {
+            const attrObserver = new MutationObserver((mutationsList) => {
+                for (const mut of mutationsList) {
+                    if (
+                        mut.type === "attributes" &&
+                        mut.attributeName === "data-selected-tools"
+                    ) {
+                        const oldVal = mut.oldValue;
+                        const newVal = container.getAttribute(
+                            "data-selected-tools",
+                        );
+                        console.info(
+                            `[DATA-INSTRUMENT] ${selectId} data-selected-tools changed — old: ${oldVal} new: ${newVal}`,
+                        );
+                    }
+                }
+            });
+
+            // Observe attribute changes and capture previous value
+            attrObserver.observe(container, {
+                attributes: true,
+                attributeOldValue: true,
+                attributeFilter: ["data-selected-tools"],
+            });
+
+            // Prevent double attaching
+            container.dataset.attrObserverAttached = "true";
+            // Keep a reference so it doesn't get GC'd (and so we could disconnect if needed)
+            container._dbgAttrObserver = attrObserver;
+        } catch (e) {
+            console.error(
+                "[DATA-INSTRUMENT] failed to attach attribute observer:",
+                e,
+            );
+        }
+    }
+
     const pillClasses =
         "inline-block bg-green-100 text-green-800 text-xs px-2 py-1 rounded-full dark:bg-green-900 dark:text-green-200";
 
@@ -9377,18 +8632,37 @@ function initToolSelect(
 
             // Check if this is the edit server tools container
             const isEditServerMode = selectId === "edit-server-tools";
+            let serverTools = null;
 
-            // Get persisted selections for Add Server mode from the Map store
-            let persistedToolIds = [];
-            if (selectId === "associatedTools") {
-                const addToolSel = getEditSelections("associatedTools");
-                persistedToolIds = Array.from(addToolSel);
+            if (isEditServerMode) {
+                const dataAttr = container.getAttribute("data-server-tools");
+                if (dataAttr) {
+                    try {
+                        serverTools = JSON.parse(dataAttr);
+                    } catch (e) {
+                        console.error("Error parsing data-server-tools:", e);
+                    }
+                }
             }
 
-            // Get edit server selection store for edit mode
-            const editToolSel = isEditServerMode
-                ? getEditSelections("edit-server-tools")
-                : null;
+            // Get persisted selections for Add Server mode
+            let persistedToolIds = [];
+            if (selectId === "associatedTools") {
+                const dataAttr = container.getAttribute("data-selected-tools");
+                if (dataAttr) {
+                    try {
+                        persistedToolIds = JSON.parse(dataAttr);
+                    } catch (e) {
+                        console.error("Error parsing data-selected-tools:", e);
+                    }
+                }
+                if (
+                    (!persistedToolIds || persistedToolIds.length === 0) &&
+                    Array.isArray(window._selectedAssociatedTools)
+                ) {
+                    persistedToolIds = window._selectedAssociatedTools.slice();
+                }
+            }
 
             let count = checked.length;
             const pillsData = [];
@@ -9406,29 +8680,13 @@ function initToolSelect(
                     console.error("Error parsing allToolIds:", e);
                 }
             }
-            // If in edit server mode, use the selection store count (includes new selections)
-            else if (isEditServerMode && editToolSel) {
-                // Sync current DOM state into store (update() may fire before store listener)
-                checkboxes.forEach((cb) => {
-                    if (cb.checked) {
-                        editToolSel.add(cb.value);
-                    } else {
-                        editToolSel.delete(cb.value);
-                    }
-                });
-                count = editToolSel.size;
-                // Build pills data from the selection store using toolMapping
-                if (editToolSel.size > 0) {
-                    editToolSel.forEach((id) => {
-                        const toolName = window.toolMapping
-                            ? window.toolMapping[id]
-                            : null;
-                        pillsData.push({
-                            id,
-                            name: toolName || id.substring(0, 8) + "...",
-                        });
-                    });
-                }
+            // If in edit server mode and we have server tools data, use that count
+            else if (
+                isEditServerMode &&
+                serverTools &&
+                Array.isArray(serverTools)
+            ) {
+                count = serverTools.length;
             }
             // If in Add Server mode with persisted selections, use persisted count and build pills from persisted data
             else if (
@@ -9438,16 +8696,14 @@ function initToolSelect(
             ) {
                 count = persistedToolIds.length;
                 // Build pill data from persisted IDs using toolMapping
-                persistedToolIds.forEach((id) => {
-                    const toolName = window.toolMapping
-                        ? window.toolMapping[id]
-                        : null;
-                    // Use tool name if available, otherwise fallback to ID
-                    pillsData.push({
-                        id,
-                        name: toolName || id.substring(0, 8) + "...",
+                if (window.toolMapping) {
+                    persistedToolIds.forEach((id) => {
+                        const toolName = window.toolMapping[id];
+                        if (toolName) {
+                            pillsData.push({ id, name: toolName });
+                        }
                     });
-                });
+                }
             }
 
             // Rebuild pills safely - show first 3, then summarize the rest
@@ -9455,13 +8711,32 @@ function initToolSelect(
             const maxPillsToShow = 3;
 
             // Determine which pills to display based on mode
-            if (pillsData.length > 0) {
-                // In Add Server or Edit Server mode with persisted/store data, show pills from selections
+            if (selectId === "associatedTools" && pillsData.length > 0) {
+                // In Add Server mode with persisted data, show pills from persisted selections
                 pillsData.slice(0, maxPillsToShow).forEach((item) => {
                     const span = document.createElement("span");
                     span.className = pillClasses;
                     span.textContent = item.name || "Unnamed";
                     span.title = item.name;
+                    pillsBox.appendChild(span);
+                });
+            } else if (
+                isEditServerMode &&
+                serverTools &&
+                Array.isArray(serverTools) &&
+                window.toolMapping
+            ) {
+                // In edit server mode, show the server tools rather than just currently checked ones
+                const allLoadedTools = Array.from(checkboxes);
+                const pillsToDisplay = allLoadedTools.filter((checkbox) => {
+                    const toolName = window.toolMapping[checkbox.value];
+                    return toolName && serverTools.includes(toolName);
+                });
+                pillsToDisplay.slice(0, maxPillsToShow).forEach((cb) => {
+                    const span = document.createElement("span");
+                    span.className = pillClasses;
+                    span.textContent =
+                        cb.nextElementSibling?.textContent?.trim() || "Unnamed";
                     pillsBox.appendChild(span);
                 });
             } else {
@@ -9508,9 +8783,6 @@ function initToolSelect(
                 'input[type="checkbox"]',
             );
             checkboxes.forEach((cb) => (cb.checked = false));
-
-            getEditSelections(selectId).clear();
-            container.removeAttribute("data-server-tools");
 
             // Clear the "select all" flag
             const selectAllInput = container.querySelector(
@@ -9615,10 +8887,6 @@ function initToolSelect(
                     container.appendChild(allIdsInput);
                 }
                 allIdsInput.value = JSON.stringify(allToolIds);
-
-                // Populate in-memory store so selections survive innerHTML replacement
-                const editSel = getEditSelections(selectId);
-                allToolIds.forEach((id) => editSel.add(String(id)));
 
                 update();
 
@@ -9725,17 +8993,75 @@ function initToolSelect(
                 // If we're in the Add Server tools container, persist selected IDs
                 else if (selectId === "associatedTools") {
                     try {
+                        // Incrementally update persisted selection instead of
+                        // replacing it wholesale. This preserves selections made
+                        // in previous filtered views where those checkboxes are
+                        // not present in the current DOM.
                         const changedEl = e.target;
-                        const changedId = String(changedEl.value);
-                        const addToolSel = getEditSelections("associatedTools");
+                        const changedId = changedEl.value;
+
+                        // Load existing persisted set: prefer container attribute,
+                        // fall back to the in-memory window variable.
+                        let persisted = [];
+                        const dataAttr = container.getAttribute(
+                            "data-selected-tools",
+                        );
+                        if (dataAttr) {
+                            try {
+                                const parsed = JSON.parse(dataAttr);
+                                if (Array.isArray(parsed)) {
+                                    persisted = parsed.slice();
+                                }
+                            } catch (parseErr) {
+                                console.error(
+                                    "Error parsing existing data-selected-tools:",
+                                    parseErr,
+                                );
+                            }
+                        } else if (
+                            Array.isArray(window._selectedAssociatedTools)
+                        ) {
+                            persisted = window._selectedAssociatedTools.slice();
+                        }
+
                         if (changedEl.checked) {
-                            addToolSel.add(changedId);
+                            if (!persisted.includes(changedId)) {
+                                persisted.push(changedId);
+                            }
                         } else {
-                            addToolSel.delete(changedId);
+                            persisted = persisted.filter(
+                                (x) => x !== changedId,
+                            );
+                        }
+
+                        // Ensure any currently visible checked boxes are included
+                        const visibleChecked = Array.from(
+                            container.querySelectorAll(
+                                'input[type="checkbox"]:checked',
+                            ),
+                        ).map((cb) => cb.value);
+                        visibleChecked.forEach((id) => {
+                            if (!persisted.includes(id)) {
+                                persisted.push(id);
+                            }
+                        });
+
+                        // Persist back to both the container attribute and global fallback
+                        container.setAttribute(
+                            "data-selected-tools",
+                            JSON.stringify(persisted),
+                        );
+                        try {
+                            window._selectedAssociatedTools = persisted.slice();
+                        } catch (e) {
+                            console.error(
+                                "Error persisting window._selectedAssociatedTools:",
+                                e,
+                            );
                         }
                     } catch (err) {
                         console.error(
-                            "Error updating associatedTools store (incremental):",
+                            "Error updating data-selected-tools (incremental):",
                             err,
                         );
                     }
@@ -9786,20 +9112,31 @@ function initResourceSelect(
                 'input[name="allResourceIds"]',
             );
 
-            // Check if this is the edit server resources container
-            const isEditServerMode = selectId === "edit-server-resources";
-
-            // Get persisted selections for Add Server mode from the Map store
+            // Get persisted selections for Add Server mode
             let persistedResourceIds = [];
             if (selectId === "associatedResources") {
-                const addResSel = getEditSelections("associatedResources");
-                persistedResourceIds = Array.from(addResSel);
+                const dataAttr = container.getAttribute(
+                    "data-selected-resources",
+                );
+                if (dataAttr) {
+                    try {
+                        persistedResourceIds = JSON.parse(dataAttr);
+                    } catch (e) {
+                        console.error(
+                            "Error parsing data-selected-resources:",
+                            e,
+                        );
+                    }
+                }
+                if (
+                    (!persistedResourceIds ||
+                        persistedResourceIds.length === 0) &&
+                    Array.isArray(window._selectedAssociatedResources)
+                ) {
+                    persistedResourceIds =
+                        window._selectedAssociatedResources.slice();
+                }
             }
-
-            // Get edit server selection store for edit mode
-            const editResourceSel = isEditServerMode
-                ? getEditSelections("edit-server-resources")
-                : null;
 
             let count = checked.length;
             const pillsData = [];
@@ -9814,44 +9151,6 @@ function initResourceSelect(
                     count = allIds.length;
                 } catch (e) {
                     console.error("Error parsing allResourceIds:", e);
-                }
-            }
-            // If in edit server mode, use the selection store count (includes new selections)
-            else if (isEditServerMode && editResourceSel) {
-                // Sync current DOM state into store (update() may fire before store listener)
-                checkboxes.forEach((cb) => {
-                    if (cb.checked) {
-                        editResourceSel.add(cb.value);
-                    } else {
-                        editResourceSel.delete(cb.value);
-                    }
-                });
-                count = editResourceSel.size;
-                // Build pills data from the selection store
-                if (editResourceSel.size > 0) {
-                    const checkboxMap = new Map();
-                    checkboxes.forEach((cb) => {
-                        checkboxMap.set(
-                            cb.value,
-                            cb.nextElementSibling?.textContent?.trim() ||
-                                cb.value,
-                        );
-                    });
-                    editResourceSel.forEach((id) => {
-                        // Check checkboxMap first (visible items), then resourceMapping, then fallback to ID
-                        let name = checkboxMap.get(id);
-                        if (
-                            !name &&
-                            window.resourceMapping &&
-                            window.resourceMapping[id]
-                        ) {
-                            name = window.resourceMapping[id];
-                        }
-                        if (!name) {
-                            name = id.substring(0, 8) + "...";
-                        }
-                        pillsData.push({ id, name });
-                    });
                 }
             }
             // If in Add Server mode with persisted selections, use persisted count and build pills from persisted data
@@ -9870,11 +9169,7 @@ function initResourceSelect(
                     );
                 });
                 persistedResourceIds.forEach((id) => {
-                    const name =
-                        checkboxMap.get(id) ||
-                        (window.resourceMapping &&
-                            window.resourceMapping[id]) ||
-                        id;
+                    const name = checkboxMap.get(id) || id;
                     pillsData.push({ id, name });
                 });
             }
@@ -9884,8 +9179,8 @@ function initResourceSelect(
             const maxPillsToShow = 3;
 
             // Determine which pills to display based on mode
-            if (pillsData.length > 0) {
-                // In Add Server or Edit Server mode with persisted/store data, show pills from selections
+            if (selectId === "associatedResources" && pillsData.length > 0) {
+                // In Add Server mode with persisted data, show pills from persisted selections
                 pillsData.slice(0, maxPillsToShow).forEach((item) => {
                     const span = document.createElement("span");
                     span.className = pillClasses;
@@ -9937,9 +9232,6 @@ function initResourceSelect(
                 'input[type="checkbox"]',
             );
             checkboxes.forEach((cb) => (cb.checked = false));
-
-            getEditSelections(selectId).clear();
-            container.removeAttribute("data-server-resources");
 
             // Remove any select-all hidden inputs
             const selectAllInput = container.querySelector(
@@ -10044,10 +9336,6 @@ function initResourceSelect(
                 }
                 allIdsInput.value = JSON.stringify(allIds);
 
-                // Populate in-memory store so selections survive innerHTML replacement
-                const editSel = getEditSelections(selectId);
-                allIds.forEach((id) => editSel.add(String(id)));
-
                 update();
 
                 newSelectBtn.textContent = `✓ All ${allIds.length} resources selected`;
@@ -10097,7 +9385,12 @@ function initResourceSelect(
                     } catch (err) {
                         console.error("Error updating allResourceIds:", err);
                     }
-                } else if (selectId === "edit-server-resources") {
+                }
+
+                // If we're in the edit-server-resources container, maintain the
+                // `data-server-resources` attribute so user selections persist
+                // across gateway-filtered reloads.
+                else if (selectId === "edit-server-resources") {
                     try {
                         let serverResources = [];
                         const dataAttr = container.getAttribute(
@@ -10114,21 +9407,23 @@ function initResourceSelect(
                             }
                         }
 
-                        const idVal = String(e.target.value);
-                        if (e.target.checked) {
-                            if (!serverResources.includes(idVal)) {
-                                serverResources.push(idVal);
+                        const idVal = e.target.value;
+                        if (!Number.isNaN(idVal)) {
+                            if (e.target.checked) {
+                                if (!serverResources.includes(idVal)) {
+                                    serverResources.push(idVal);
+                                }
+                            } else {
+                                serverResources = serverResources.filter(
+                                    (x) => x !== idVal,
+                                );
                             }
-                        } else {
-                            serverResources = serverResources.filter(
-                                (x) => String(x) !== idVal,
+
+                            container.setAttribute(
+                                "data-server-resources",
+                                JSON.stringify(serverResources),
                             );
                         }
-
-                        container.setAttribute(
-                            "data-server-resources",
-                            JSON.stringify(serverResources),
-                        );
                     } catch (err) {
                         console.error(
                             "Error updating data-server-resources:",
@@ -10140,18 +9435,68 @@ function initResourceSelect(
                 else if (selectId === "associatedResources") {
                     try {
                         const changedEl = e.target;
-                        const changedId = String(changedEl.value);
-                        const addResSel = getEditSelections(
-                            "associatedResources",
+                        const changedId = changedEl.value;
+
+                        let persisted = [];
+                        const dataAttr = container.getAttribute(
+                            "data-selected-resources",
                         );
+                        if (dataAttr) {
+                            try {
+                                const parsed = JSON.parse(dataAttr);
+                                if (Array.isArray(parsed)) {
+                                    persisted = parsed.slice();
+                                }
+                            } catch (parseErr) {
+                                console.error(
+                                    "Error parsing existing data-selected-resources:",
+                                    parseErr,
+                                );
+                            }
+                        } else if (
+                            Array.isArray(window._selectedAssociatedResources)
+                        ) {
+                            persisted =
+                                window._selectedAssociatedResources.slice();
+                        }
+
                         if (changedEl.checked) {
-                            addResSel.add(changedId);
+                            if (!persisted.includes(changedId)) {
+                                persisted.push(changedId);
+                            }
                         } else {
-                            addResSel.delete(changedId);
+                            persisted = persisted.filter(
+                                (x) => x !== changedId,
+                            );
+                        }
+
+                        const visibleChecked = Array.from(
+                            container.querySelectorAll(
+                                'input[type="checkbox"]:checked',
+                            ),
+                        ).map((cb) => cb.value);
+                        visibleChecked.forEach((id) => {
+                            if (!persisted.includes(id)) {
+                                persisted.push(id);
+                            }
+                        });
+
+                        container.setAttribute(
+                            "data-selected-resources",
+                            JSON.stringify(persisted),
+                        );
+                        try {
+                            window._selectedAssociatedResources =
+                                persisted.slice();
+                        } catch (err) {
+                            console.error(
+                                "Error persisting window._selectedAssociatedResources:",
+                                err,
+                            );
                         }
                     } catch (err) {
                         console.error(
-                            "Error updating associatedResources store (incremental):",
+                            "Error updating data-selected-resources (incremental):",
                             err,
                         );
                     }
@@ -10202,20 +9547,30 @@ function initPromptSelect(
                 'input[name="allPromptIds"]',
             );
 
-            // Check if this is the edit server prompts container
-            const isEditServerMode = selectId === "edit-server-prompts";
-
-            // Get persisted selections for Add Server mode from the Map store
+            // Get persisted selections for Add Server mode
             let persistedPromptIds = [];
             if (selectId === "associatedPrompts") {
-                const addPromptSel = getEditSelections("associatedPrompts");
-                persistedPromptIds = Array.from(addPromptSel);
+                const dataAttr = container.getAttribute(
+                    "data-selected-prompts",
+                );
+                if (dataAttr) {
+                    try {
+                        persistedPromptIds = JSON.parse(dataAttr);
+                    } catch (e) {
+                        console.error(
+                            "Error parsing data-selected-prompts:",
+                            e,
+                        );
+                    }
+                }
+                if (
+                    (!persistedPromptIds || persistedPromptIds.length === 0) &&
+                    Array.isArray(window._selectedAssociatedPrompts)
+                ) {
+                    persistedPromptIds =
+                        window._selectedAssociatedPrompts.slice();
+                }
             }
-
-            // Get edit server selection store for edit mode
-            const editPromptSel = isEditServerMode
-                ? getEditSelections("edit-server-prompts")
-                : null;
 
             let count = checked.length;
             const pillsData = [];
@@ -10230,44 +9585,6 @@ function initPromptSelect(
                     count = allIds.length;
                 } catch (e) {
                     console.error("Error parsing allPromptIds:", e);
-                }
-            }
-            // If in edit server mode, use the selection store count (includes new selections)
-            else if (isEditServerMode && editPromptSel) {
-                // Sync current DOM state into store (update() may fire before store listener)
-                checkboxes.forEach((cb) => {
-                    if (cb.checked) {
-                        editPromptSel.add(cb.value);
-                    } else {
-                        editPromptSel.delete(cb.value);
-                    }
-                });
-                count = editPromptSel.size;
-                // Build pills data from the selection store
-                if (editPromptSel.size > 0) {
-                    const checkboxMap = new Map();
-                    checkboxes.forEach((cb) => {
-                        checkboxMap.set(
-                            cb.value,
-                            cb.nextElementSibling?.textContent?.trim() ||
-                                cb.value,
-                        );
-                    });
-                    editPromptSel.forEach((id) => {
-                        // Check checkboxMap first (visible items), then promptMapping, then fallback to ID
-                        let name = checkboxMap.get(id);
-                        if (
-                            !name &&
-                            window.promptMapping &&
-                            window.promptMapping[id]
-                        ) {
-                            name = window.promptMapping[id];
-                        }
-                        if (!name) {
-                            name = id.substring(0, 8) + "...";
-                        }
-                        pillsData.push({ id, name });
-                    });
                 }
             }
             // If in Add Server mode with persisted selections, use persisted count and build pills from persisted data
@@ -10286,10 +9603,7 @@ function initPromptSelect(
                     );
                 });
                 persistedPromptIds.forEach((id) => {
-                    const name =
-                        checkboxMap.get(id) ||
-                        (window.promptMapping && window.promptMapping[id]) ||
-                        id;
+                    const name = checkboxMap.get(id) || id;
                     pillsData.push({ id, name });
                 });
             }
@@ -10299,8 +9613,8 @@ function initPromptSelect(
             const maxPillsToShow = 3;
 
             // Determine which pills to display based on mode
-            if (pillsData.length > 0) {
-                // In Add Server or Edit Server mode with persisted/store data, show pills from selections
+            if (selectId === "associatedPrompts" && pillsData.length > 0) {
+                // In Add Server mode with persisted data, show pills from persisted selections
                 pillsData.slice(0, maxPillsToShow).forEach((item) => {
                     const span = document.createElement("span");
                     span.className = pillClasses;
@@ -10352,9 +9666,6 @@ function initPromptSelect(
                 'input[type="checkbox"]',
             );
             checkboxes.forEach((cb) => (cb.checked = false));
-
-            getEditSelections(selectId).clear();
-            container.removeAttribute("data-server-prompts");
 
             // Remove any select-all hidden inputs
             const selectAllInput = container.querySelector(
@@ -10458,10 +9769,6 @@ function initPromptSelect(
                 }
                 allIdsInput.value = JSON.stringify(allIds);
 
-                // Populate in-memory store so selections survive innerHTML replacement
-                const editSel = getEditSelections(selectId);
-                allIds.forEach((id) => editSel.add(String(id)));
-
                 update();
 
                 newSelectBtn.textContent = `✓ All ${allIds.length} prompts selected`;
@@ -10511,7 +9818,12 @@ function initPromptSelect(
                     } catch (err) {
                         console.error("Error updating allPromptIds:", err);
                     }
-                } else if (selectId === "edit-server-prompts") {
+                }
+
+                // If we're in the edit-server-prompts container, maintain the
+                // `data-server-prompts` attribute so user selections persist
+                // across gateway-filtered reloads.
+                else if (selectId === "edit-server-prompts") {
                     try {
                         let serverPrompts = [];
                         const dataAttr = container.getAttribute(
@@ -10528,21 +9840,23 @@ function initPromptSelect(
                             }
                         }
 
-                        const idVal = String(e.target.value);
-                        if (e.target.checked) {
-                            if (!serverPrompts.includes(idVal)) {
-                                serverPrompts.push(idVal);
+                        const idVal = e.target.value;
+                        if (!Number.isNaN(idVal)) {
+                            if (e.target.checked) {
+                                if (!serverPrompts.includes(idVal)) {
+                                    serverPrompts.push(idVal);
+                                }
+                            } else {
+                                serverPrompts = serverPrompts.filter(
+                                    (x) => x !== idVal,
+                                );
                             }
-                        } else {
-                            serverPrompts = serverPrompts.filter(
-                                (x) => String(x) !== idVal,
+
+                            container.setAttribute(
+                                "data-server-prompts",
+                                JSON.stringify(serverPrompts),
                             );
                         }
-
-                        container.setAttribute(
-                            "data-server-prompts",
-                            JSON.stringify(serverPrompts),
-                        );
                     } catch (err) {
                         console.error(
                             "Error updating data-server-prompts:",
@@ -10555,17 +9869,68 @@ function initPromptSelect(
                 else if (selectId === "associatedPrompts") {
                     try {
                         const changedEl = e.target;
-                        const changedId = String(changedEl.value);
-                        const addPromptSel =
-                            getEditSelections("associatedPrompts");
+                        const changedId = changedEl.value;
+
+                        let persisted = [];
+                        const dataAttr = container.getAttribute(
+                            "data-selected-prompts",
+                        );
+                        if (dataAttr) {
+                            try {
+                                const parsed = JSON.parse(dataAttr);
+                                if (Array.isArray(parsed)) {
+                                    persisted = parsed.slice();
+                                }
+                            } catch (parseErr) {
+                                console.error(
+                                    "Error parsing existing data-selected-prompts:",
+                                    parseErr,
+                                );
+                            }
+                        } else if (
+                            Array.isArray(window._selectedAssociatedPrompts)
+                        ) {
+                            persisted =
+                                window._selectedAssociatedPrompts.slice();
+                        }
+
                         if (changedEl.checked) {
-                            addPromptSel.add(changedId);
+                            if (!persisted.includes(changedId)) {
+                                persisted.push(changedId);
+                            }
                         } else {
-                            addPromptSel.delete(changedId);
+                            persisted = persisted.filter(
+                                (x) => x !== changedId,
+                            );
+                        }
+
+                        const visibleChecked = Array.from(
+                            container.querySelectorAll(
+                                'input[type="checkbox"]:checked',
+                            ),
+                        ).map((cb) => cb.value);
+                        visibleChecked.forEach((id) => {
+                            if (!persisted.includes(id)) {
+                                persisted.push(id);
+                            }
+                        });
+
+                        container.setAttribute(
+                            "data-selected-prompts",
+                            JSON.stringify(persisted),
+                        );
+                        try {
+                            window._selectedAssociatedPrompts =
+                                persisted.slice();
+                        } catch (err) {
+                            console.error(
+                                "Error persisting window._selectedAssociatedPrompts:",
+                                err,
+                            );
                         }
                     } catch (err) {
                         console.error(
-                            "Error updating associatedPrompts store (incremental):",
+                            "Error updating data-selected-prompts (incremental):",
                             err,
                         );
                     }
@@ -10629,33 +9994,18 @@ function initGatewaySelect(
                 }
             });
 
-            // Update "no results" message – ensure element exists even if template is cached
-            // Use edit-modal message element when operating on the edit container
-            const noMsgId = selectId.includes("Edit")
-                ? "noEditGatewayMessage"
-                : "noGatewayMessage";
-            const searchQuerySpanId = selectId.includes("Edit")
-                ? "searchQueryEditServers"
-                : "searchQueryServers";
-            const { msg: noMsg, span: searchQuerySpan } =
-                ensureNoResultsElement(
-                    selectId,
-                    noMsgId,
-                    searchQuerySpanId,
-                    "MCP server",
-                );
+            // Update "no results" message if it exists
+            const noMsg = document.getElementById("noGatewayMessage");
+            const searchQuerySpan =
+                document.getElementById("searchQueryServers");
 
-            if (query && visibleCount === 0) {
-                container.style.display = "none";
-                if (noMsg) {
+            if (noMsg) {
+                if (query && visibleCount === 0) {
                     noMsg.style.display = "block";
                     if (searchQuerySpan) {
                         searchQuerySpan.textContent = query;
                     }
-                }
-            } else {
-                container.style.display = "";
-                if (noMsg) {
+                } else {
                     noMsg.style.display = "none";
                 }
             }
@@ -10781,16 +10131,10 @@ function initGatewaySelect(
             newSelectBtn.textContent = "Selecting all gateways...";
 
             try {
-                // Fetch all gateway IDs from the server.
-                // Respect View Public checkbox: omit team_id when checked.
-                // Use the correct checkbox for the active modal context.
+                // Fetch all gateway IDs from the server
                 const selectedTeamId = getCurrentTeamId();
-                const vpCbId = selectId.includes("Edit")
-                    ? "edit-server-view-public"
-                    : "add-server-view-public";
-                const vpCb = document.getElementById(vpCbId);
                 const params = new URLSearchParams();
-                if (selectedTeamId && (!vpCb || !vpCb.checked)) {
+                if (selectedTeamId) {
                     params.set("team_id", selectedTeamId);
                 }
                 const queryString = params.toString();
@@ -11096,25 +10440,12 @@ function reloadAssociatedItems() {
         ? "edit-server-prompts"
         : "associatedPrompts";
 
-    // Respect View Public checkbox: include team_id only when unchecked
-    const vpCheckboxId = useEditContainers
-        ? "edit-server-view-public"
-        : "add-server-view-public";
-    const vpCheckbox = document.getElementById(vpCheckboxId);
-    const urlTeamId = new URL(window.location.href).searchParams.get("team_id");
-    const teamIdSuffix =
-        urlTeamId && (!vpCheckbox || !vpCheckbox.checked)
-            ? `&team_id=${encodeURIComponent(urlTeamId)}`
-            : "";
-
     // Reload tools
     const toolsContainer = document.getElementById(toolsContainerId);
     if (toolsContainer) {
-        let toolsUrl = `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector`;
-        if (gatewayIdParam) {
-            toolsUrl += `&gateway_id=${encodeURIComponent(gatewayIdParam)}`;
-        }
-        toolsUrl += teamIdSuffix;
+        const toolsUrl = gatewayIdParam
+            ? `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
+            : `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector`;
 
         console.log(
             "[Filter Update DEBUG] Tools URL:",
@@ -11155,25 +10486,6 @@ function reloadAssociatedItems() {
                         selectBtn,
                         clearBtn,
                     );
-                    // Re-apply active search so a previously-hidden container is correctly shown/hidden
-                    const toolSearchInput = document.getElementById(
-                        useEditContainers ? "searchEditTools" : "searchTools",
-                    );
-                    if (toolSearchInput && toolSearchInput.value.trim()) {
-                        if (useEditContainers) {
-                            serverSideEditToolSearch(
-                                toolSearchInput.value.trim(),
-                            );
-                        } else {
-                            serverSideToolSearch(toolSearchInput.value.trim());
-                        }
-                    } else if (toolSearchInput) {
-                        const toolContainer =
-                            document.getElementById(toolsContainerId);
-                        if (toolContainer) {
-                            toolContainer.style.display = "";
-                        }
-                    }
                 })
                 .catch((err) => {
                     console.error(
@@ -11196,11 +10508,9 @@ function reloadAssociatedItems() {
     // Reload resources - use fetch directly to avoid HTMX race conditions
     const resourcesContainer = document.getElementById(resourcesContainerId);
     if (resourcesContainer) {
-        let resourcesUrl = `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector`;
-        if (gatewayIdParam) {
-            resourcesUrl += `&gateway_id=${encodeURIComponent(gatewayIdParam)}`;
-        }
-        resourcesUrl += teamIdSuffix;
+        const resourcesUrl = gatewayIdParam
+            ? `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
+            : `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector`;
 
         console.log("[Filter Update DEBUG] Resources URL:", resourcesUrl);
 
@@ -11225,23 +10535,59 @@ function reloadAssociatedItems() {
                     "[Filter Update DEBUG] Resources fetch successful, HTML length:",
                     html.length,
                 );
-                // Flush current DOM state into the Map store before replacing container
-                if (resourcesContainerId === "associatedResources") {
-                    const addResSel = getEditSelections("associatedResources");
-                    resourcesContainer
-                        .querySelectorAll('input[name="associatedResources"]')
-                        .forEach((cb) => {
-                            const value = String(cb.value);
-                            if (cb.checked) {
-                                addResSel.add(value);
-                            } else {
-                                addResSel.delete(value);
+                // Persist current selections to window fallback before replacing container
+                // AND preserve the data-selected-resources attribute
+                let persistedResourceIds = [];
+                try {
+                    // First, try to get from the container's data attribute
+                    const dataAttr = resourcesContainer.getAttribute(
+                        "data-selected-resources",
+                    );
+                    if (dataAttr) {
+                        try {
+                            const parsed = JSON.parse(dataAttr);
+                            if (Array.isArray(parsed)) {
+                                persistedResourceIds = parsed.slice();
                             }
-                        });
+                        } catch (e) {
+                            console.error(
+                                "Error parsing data-selected-resources:",
+                                e,
+                            );
+                        }
+                    }
+
+                    // Merge with currently checked items
+                    const currentChecked = Array.from(
+                        resourcesContainer.querySelectorAll(
+                            'input[type="checkbox"]:checked',
+                        ),
+                    ).map((cb) => cb.value);
+                    const merged = new Set([
+                        ...persistedResourceIds,
+                        ...currentChecked,
+                    ]);
+                    persistedResourceIds = Array.from(merged);
+
+                    // Update window fallback
+                    window._selectedAssociatedResources =
+                        persistedResourceIds.slice();
+                } catch (e) {
+                    console.error(
+                        "Error capturing current resource selections before reload:",
+                        e,
+                    );
                 }
 
                 resourcesContainer.innerHTML = html;
 
+                // Immediately restore the data-selected-resources attribute after innerHTML replacement
+                if (persistedResourceIds.length > 0) {
+                    resourcesContainer.setAttribute(
+                        "data-selected-resources",
+                        JSON.stringify(persistedResourceIds),
+                    );
+                }
                 // If HTMX is available, process the newly-inserted HTML so hx-*
                 // triggers (like the infinite-scroll 'intersect' trigger) are
                 // initialized. To avoid HTMX re-triggering the container's
@@ -11309,29 +10655,89 @@ function reloadAssociatedItems() {
                     ? "clearAllEditResourcesBtn"
                     : "clearAllResourcesBtn";
 
-                // Restore persisted selections from Map store (Add Server mode)
-                if (resourcesContainerId === "associatedResources") {
-                    try {
-                        const addResSel = getEditSelections(
-                            "associatedResources",
-                        );
-                        if (addResSel.size > 0) {
+                // The data-selected-resources attribute should already be restored above,
+                // but double-check and merge with window fallback if needed
+                try {
+                    const dataAttr = resourcesContainer.getAttribute(
+                        "data-selected-resources",
+                    );
+                    let selectedIds = [];
+                    if (dataAttr) {
+                        try {
+                            const parsed = JSON.parse(dataAttr);
+                            if (Array.isArray(parsed)) {
+                                selectedIds = parsed.slice();
+                            }
+                        } catch (e) {
+                            console.error(
+                                "Error parsing data-selected-resources:",
+                                e,
+                            );
+                        }
+                    }
+
+                    // Merge with window fallback if it has additional selections
+                    if (
+                        Array.isArray(window._selectedAssociatedResources) &&
+                        window._selectedAssociatedResources.length > 0
+                    ) {
+                        const merged = new Set([
+                            ...selectedIds,
+                            ...window._selectedAssociatedResources,
+                        ]);
+                        const mergedArray = Array.from(merged);
+                        if (mergedArray.length > selectedIds.length) {
+                            resourcesContainer.setAttribute(
+                                "data-selected-resources",
+                                JSON.stringify(mergedArray),
+                            );
+                            console.log(
+                                "[Filter Update DEBUG] Merged additional selections from window fallback",
+                            );
+                        }
+                    }
+                } catch (e) {
+                    console.error(
+                        "Error restoring data-selected-resources after fetch reload:",
+                        e,
+                    );
+                }
+
+                // First restore persisted selections from data-selected-resources (Add Server mode)
+                try {
+                    const dataAttr = resourcesContainer.getAttribute(
+                        "data-selected-resources",
+                    );
+                    if (
+                        dataAttr &&
+                        resourcesContainerId === "associatedResources"
+                    ) {
+                        const selectedIds = JSON.parse(dataAttr);
+                        if (
+                            Array.isArray(selectedIds) &&
+                            selectedIds.length > 0
+                        ) {
                             const resourceCheckboxes =
                                 resourcesContainer.querySelectorAll(
                                     'input[type="checkbox"][name="associatedResources"]',
                                 );
                             resourceCheckboxes.forEach((cb) => {
-                                if (addResSel.has(String(cb.value))) {
+                                if (selectedIds.includes(cb.value)) {
                                     cb.checked = true;
                                 }
                             });
+                            console.log(
+                                "[Filter Update DEBUG] Restored",
+                                selectedIds.length,
+                                "persisted resource selections",
+                            );
                         }
-                    } catch (e) {
-                        console.warn(
-                            "Error restoring persisted resource selections:",
-                            e,
-                        );
                     }
+                } catch (e) {
+                    console.warn(
+                        "Error restoring persisted resource selections:",
+                        e,
+                    );
                 }
 
                 initResourceSelect(
@@ -11382,25 +10788,6 @@ function reloadAssociatedItems() {
                 } catch (e) {
                     console.warn("Error restoring associated resources:", e);
                 }
-                // Re-apply active search so a previously-hidden container is correctly shown/hidden
-                const resSearchInput = document.getElementById(
-                    useEditContainers
-                        ? "searchEditResources"
-                        : "searchResources",
-                );
-                if (resSearchInput && resSearchInput.value.trim()) {
-                    if (useEditContainers) {
-                        serverSideEditResourcesSearch(
-                            resSearchInput.value.trim(),
-                        );
-                    } else {
-                        serverSideResourceSearch(resSearchInput.value.trim());
-                    }
-                } else if (resSearchInput) {
-                    if (resourcesContainer) {
-                        resourcesContainer.style.display = "";
-                    }
-                }
                 console.log(
                     "[Filter Update DEBUG] Resources reloaded successfully via fetch",
                 );
@@ -11418,32 +10805,35 @@ function reloadAssociatedItems() {
     // Reload prompts
     const promptsContainer = document.getElementById(promptsContainerId);
     if (promptsContainer) {
-        let promptsUrl = `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector`;
-        if (gatewayIdParam) {
-            promptsUrl += `&gateway_id=${encodeURIComponent(gatewayIdParam)}`;
-        }
-        promptsUrl += teamIdSuffix;
+        const promptsUrl = gatewayIdParam
+            ? `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
+            : `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector`;
 
-        // Flush current DOM state into the Map store before HTMX replaces the container
-        if (promptsContainerId === "associatedPrompts") {
-            try {
-                const addPromptSel = getEditSelections("associatedPrompts");
-                promptsContainer
-                    .querySelectorAll('input[name="associatedPrompts"]')
-                    .forEach((cb) => {
-                        const value = String(cb.value);
-                        if (cb.checked) {
-                            addPromptSel.add(value);
-                        } else {
-                            addPromptSel.delete(value);
-                        }
-                    });
-            } catch (e) {
-                console.error(
-                    "Error capturing current prompt selections before reload:",
-                    e,
-                );
+        // Persist current prompt selections before HTMX replaces the container
+        try {
+            const currentCheckedPrompts = Array.from(
+                promptsContainer.querySelectorAll(
+                    'input[type="checkbox"]:checked',
+                ),
+            ).map((cb) => cb.value);
+            if (
+                !Array.isArray(window._selectedAssociatedPrompts) ||
+                window._selectedAssociatedPrompts.length === 0
+            ) {
+                window._selectedAssociatedPrompts =
+                    currentCheckedPrompts.slice();
+            } else {
+                const merged = new Set([
+                    ...(window._selectedAssociatedPrompts || []),
+                    ...currentCheckedPrompts,
+                ]);
+                window._selectedAssociatedPrompts = Array.from(merged);
             }
+        } catch (e) {
+            console.error(
+                "Error capturing current prompt selections before reload:",
+                e,
+            );
         }
 
         if (window.htmx) {
@@ -11451,30 +10841,58 @@ function reloadAssociatedItems() {
                 target: `#${promptsContainerId}`,
                 swap: "innerHTML",
             }).then(() => {
-                // Restore persisted selections from Map store (Add Server mode)
-                if (promptsContainerId === "associatedPrompts") {
-                    try {
-                        const addPromptSel =
-                            getEditSelections("associatedPrompts");
-                        const containerEl =
-                            document.getElementById(promptsContainerId);
-                        if (containerEl && addPromptSel.size > 0) {
-                            const promptCheckboxes =
-                                containerEl.querySelectorAll(
-                                    'input[type="checkbox"][name="associatedPrompts"]',
-                                );
-                            promptCheckboxes.forEach((cb) => {
-                                if (addPromptSel.has(String(cb.value))) {
-                                    cb.checked = true;
-                                }
-                            });
-                        }
-                    } catch (e) {
-                        console.error(
-                            "Error restoring prompt selections after HTMX reload:",
-                            e,
+                try {
+                    const containerEl =
+                        document.getElementById(promptsContainerId);
+                    if (containerEl) {
+                        const existingAttr = containerEl.getAttribute(
+                            "data-selected-prompts",
                         );
+                        let existingIds = null;
+                        if (existingAttr) {
+                            try {
+                                existingIds = JSON.parse(existingAttr);
+                            } catch (e) {
+                                console.error(
+                                    "Error parsing existing data-selected-prompts after reload:",
+                                    e,
+                                );
+                            }
+                        }
+
+                        if (
+                            (!existingIds ||
+                                !Array.isArray(existingIds) ||
+                                existingIds.length === 0) &&
+                            Array.isArray(window._selectedAssociatedPrompts) &&
+                            window._selectedAssociatedPrompts.length > 0
+                        ) {
+                            containerEl.setAttribute(
+                                "data-selected-prompts",
+                                JSON.stringify(
+                                    window._selectedAssociatedPrompts.slice(),
+                                ),
+                            );
+                        } else if (
+                            Array.isArray(existingIds) &&
+                            Array.isArray(window._selectedAssociatedPrompts) &&
+                            window._selectedAssociatedPrompts.length > 0
+                        ) {
+                            const merged = new Set([
+                                ...(existingIds || []),
+                                ...window._selectedAssociatedPrompts,
+                            ]);
+                            containerEl.setAttribute(
+                                "data-selected-prompts",
+                                JSON.stringify(Array.from(merged)),
+                            );
+                        }
                     }
+                } catch (e) {
+                    console.error(
+                        "Error restoring data-selected-prompts after HTMX reload:",
+                        e,
+                    );
                 }
                 // Re-initialize the prompt select after content is loaded
                 const pPills = useEditContainers
@@ -11498,25 +10916,6 @@ function reloadAssociatedItems() {
                     pSelectBtn,
                     pClearBtn,
                 );
-                // Re-apply active search so a previously-hidden container is correctly shown/hidden
-                const promptSearchInput = document.getElementById(
-                    useEditContainers ? "searchEditPrompts" : "searchPrompts",
-                );
-                if (promptSearchInput && promptSearchInput.value.trim()) {
-                    if (useEditContainers) {
-                        serverSideEditPromptsSearch(
-                            promptSearchInput.value.trim(),
-                        );
-                    } else {
-                        serverSidePromptSearch(promptSearchInput.value.trim());
-                    }
-                } else if (promptSearchInput) {
-                    const promptContainer =
-                        document.getElementById(promptsContainerId);
-                    if (promptContainer) {
-                        promptContainer.style.display = "";
-                    }
-                }
             });
         }
     }
@@ -11542,52 +10941,18 @@ document.addEventListener("DOMContentLoaded", function () {
 // INACTIVE ITEMS HANDLING
 // ===================================================================
 
-async function handleToggleSubmit(event, type) {
+function handleToggleSubmit(event, type) {
     event.preventDefault();
 
     const isInactiveCheckedBool = isInactiveChecked(type);
     const form = event.target;
-    const teamId = new URL(window.location.href).searchParams.get("team_id");
+    const hiddenField = document.createElement("input");
+    hiddenField.type = "hidden";
+    hiddenField.name = "is_inactive_checked";
+    hiddenField.value = isInactiveCheckedBool;
 
-    // Build FormData from current form state (captures any fields already
-    // appended by handleDeleteSubmit such as purge_metrics).
-    const formData = new FormData(form);
-    formData.set("is_inactive_checked", String(isInactiveCheckedBool));
-    if (teamId && !formData.has("team_id")) {
-        formData.set("team_id", teamId);
-    }
-    const csrfToken =
-        typeof getCookie === "function"
-            ? getCookie("mcpgateway_csrf_token") || ""
-            : "";
-    if (csrfToken) {
-        formData.set("csrf_token", csrfToken);
-    }
-
-    try {
-        // Use redirect:'manual' so the browser does not follow the 303
-        // redirect to the backend-direct URL (which bypasses the proxy).
-        await fetch(form.action, {
-            method: "POST",
-            body: formData,
-            credentials: "include",
-            redirect: "manual",
-        });
-    } catch (e) {
-        // Network error — still navigate so the user sees refreshed state.
-        console.error("Toggle submit error:", e);
-    }
-
-    // Navigate using proxy-aware helper so proxy prefix is preserved.
-    const fragment = _TOGGLE_FRAGMENT_MAP[type] || type;
-    const params = new URLSearchParams();
-    if (isInactiveCheckedBool) {
-        params.set("include_inactive", "true");
-    }
-    if (teamId) {
-        params.set("team_id", teamId);
-    }
-    _navigateAdmin(fragment, params);
+    form.appendChild(hiddenField);
+    form.submit();
 }
 
 function handleSubmitWithConfirmation(event, type) {
@@ -11622,6 +10987,17 @@ function handleDeleteSubmit(event, type, name = "", inactiveType = "") {
         purgeField.name = "purge_metrics";
         purgeField.value = "true";
         form.appendChild(purgeField);
+    }
+
+    // Inject team_id from URL for RBAC team context derivation (defense-in-depth)
+    const teamId = new URL(window.location.href).searchParams.get("team_id");
+    if (teamId) {
+        const form = event.target;
+        const teamField = document.createElement("input");
+        teamField.type = "hidden";
+        teamField.name = "team_id";
+        teamField.value = teamId;
+        form.appendChild(teamField);
     }
 
     const toggleType = inactiveType || type;
@@ -12020,9 +11396,6 @@ async function testTool(toolId) {
 }
 
 async function loadTools() {
-    if (getUiHiddenSections().has("tools")) {
-        return;
-    }
     const toolBody = document.getElementById("toolBody");
     console.log("Loading tools...");
     try {
@@ -12083,23 +11456,23 @@ async function loadTools() {
                     </td>
                     <td class="px-2 py-4 whitespace-nowrap text-sm font-medium w-32">
                     <div class="grid grid-cols-2 gap-x-2 gap-y-0 max-w-48">
-                        <button data-action="enrich-tool" data-tool-id="${id}"
+                        <button onclick="enrichTool('${id}')"
                         class="col-span-2 px-2 py-1 text-xs font-medium rounded-md text-teal-600 hover:bg-teal-50">
                         Enrich
                         </button>
-                        <button data-action="generate-tool-tests" data-tool-id="${id}"
+                        <button onclick="generateToolTestCases('${id}')"
                         class="col-span-2 px-2 py-1 text-[11px] font-small rounded-md text-purple-600 hover:bg-purple-50">
                         Generate Test Cases
                         </button>
-                        <button data-action="validate-tool" data-tool-id="${id}"
+                        <button onclick="validateTool('${id}')"
                         class="col-span-2 px-2 py-1 text-xs font-medium rounded-md text-yellow-600 hover:bg-yellow-50">
                         Validate
                         </button>
-                        <button data-action="view-tool" data-tool-id="${id}"
+                        <button onclick="viewTool('${id}')"
                         class="px-2 py-1 text-xs font-medium rounded-md text-indigo-600 hover:bg-indigo-50">
                         View
                         </button>
-                        <button data-action="edit-tool" data-tool-id="${id}"
+                        <button onclick="editTool('${id}')"
                         class="px-2 py-1 text-xs font-medium rounded-md text-green-600 hover:bg-green-50">
                         Edit
                         </button>
@@ -12125,40 +11498,6 @@ async function loadTools() {
 
 document.addEventListener("DOMContentLoaded", loadTools);
 
-// Event delegation for tool table action buttons (inline onclick stripped by innerHTML sanitizer).
-// Bind to #tool-ops-main-content-wrapper (exists in admin.html at DOMContentLoaded) rather than
-// #toolBody (injected later via HTMX partial) so the listener survives HTMX content swaps.
-document.addEventListener("DOMContentLoaded", function () {
-    const wrapper =
-        document.getElementById("tool-ops-main-content-wrapper") ||
-        document.getElementById("toolBody");
-    if (wrapper) {
-        wrapper.addEventListener("click", function (e) {
-            const btn = e.target.closest("[data-action]");
-            if (!btn) return;
-            const toolId = btn.dataset.toolId;
-            if (!toolId) return;
-            switch (btn.dataset.action) {
-                case "enrich-tool":
-                    enrichTool(toolId);
-                    break;
-                case "generate-tool-tests":
-                    generateToolTestCases(toolId);
-                    break;
-                case "validate-tool":
-                    validateTool(toolId);
-                    break;
-                case "view-tool":
-                    viewTool(toolId);
-                    break;
-                case "edit-tool":
-                    editTool(toolId);
-                    break;
-            }
-        });
-    }
-});
-
 async function enrichTool(toolId) {
     try {
         console.log(`Enriching tool ID: ${toolId}`);
@@ -12182,7 +11521,7 @@ async function enrichTool(toolId) {
 
         // 3. BUTTON STATE: Immediate feedback with better state management
         const enrichButton = document.querySelector(
-            `[data-action="enrich-tool"][data-tool-id="${toolId}"]`,
+            `[onclick*="enrichTool('${toolId}')"]`,
         );
         if (enrichButton) {
             if (enrichButton.disabled) {
@@ -12245,11 +11584,9 @@ async function enrichTool(toolId) {
         }
 
         const data = await response.json();
-        if (enrichButton) {
-            enrichButton.disabled = false;
-            enrichButton.textContent = "Enrich";
-            enrichButton.classList.remove("opacity-50", "cursor-not-allowed");
-        }
+        enrichButton.disabled = false;
+        enrichButton.textContent = "Enrich";
+        enrichButton.classList.remove("opacity-50", "cursor-not-allowed");
         console.log(`Tool ${toolId} enriched successfully`, data);
         // showSuccessMessage(`Tool ${toolId} enriched successfully`);
 
@@ -12271,7 +11608,7 @@ async function enrichTool(toolId) {
         showErrorMessage(error.message);
     } finally {
         const testButton = document.querySelector(
-            `[data-action="enrich-tool"][data-tool-id="${toolId}"]`,
+            `[onclick*="enrichTool('${toolId}')"]`,
         );
         if (testButton) {
             testButton.disabled = false;
@@ -12519,7 +11856,7 @@ async function generateToolTestCases(toolId) {
 
         // 3. BUTTON STATE: Immediate feedback with better state management
         const tcgButton = document.querySelector(
-            `[data-action="generate-tool-tests"][data-tool-id="${toolId}"]`,
+            `[onclick*="generateToolTestCases('${toolId}')"]`,
         );
         if (tcgButton) {
             if (tcgButton.disabled) {
@@ -12555,17 +11892,15 @@ async function generateToolTestCases(toolId) {
 
         openModal("testcase-gen-modal");
 
-        if (tcgButton) {
-            tcgButton.disabled = false;
-            tcgButton.textContent = "Generate Test Cases";
-            tcgButton.classList.remove("opacity-50", "cursor-not-allowed");
-        }
+        tcgButton.disabled = false;
+        tcgButton.textContent = "Generate Test Cases";
+        tcgButton.classList.remove("opacity-50", "cursor-not-allowed");
     } catch (error) {
         console.error("Error fetching tool details for testing:", error);
         showErrorMessage(error.message);
     } finally {
         const testButton = document.querySelector(
-            `[data-action="generate-tool-tests"][data-tool-id="${toolId}"]`,
+            `[onclick*="generateToolTestCases('${toolId}')"]`,
         );
         if (testButton) {
             testButton.disabled = false;
@@ -12633,7 +11968,7 @@ async function generateTestCases() {
         showErrorMessage(error.message);
     } finally {
         const testButton = document.querySelector(
-            `[data-action="generate-tool-tests"][data-tool-id="${toolId}"]`,
+            `[onclick*="generateToolTestCases('${toolId}')"]`,
         );
         if (testButton) {
             testButton.disabled = false;
@@ -12674,7 +12009,7 @@ async function validateTool(toolId) {
 
         // 3. BUTTON STATE: Immediate feedback with better state management
         const validateButton = document.querySelector(
-            `[data-action="validate-tool"][data-tool-id="${toolId}"]`,
+            `[onclick*="validateTool('${toolId}')"]`,
         );
         if (validateButton) {
             if (validateButton.disabled) {
@@ -13349,7 +12684,7 @@ async function validateTool(toolId) {
         showErrorMessage(error.message);
     } finally {
         const testButton = document.querySelector(
-            `[data-action="validate-tool"][data-tool-id="${toolId}"]`,
+            `[onclick*="validateTool('${toolId}')"]`,
         );
         if (testButton) {
             testButton.disabled = false;
@@ -15496,7 +14831,9 @@ async function handleGatewayFormSubmit(e) {
                 searchParams.set("team_id", teamId);
             }
 
-            _navigateAdmin("gateways", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#gateways`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Error:", error);
@@ -15579,7 +14916,9 @@ async function handleResourceFormSubmit(e) {
             if (teamId) {
                 searchParams.set("team_id", teamId);
             }
-            _navigateAdmin("resources", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#resources`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Error:", error);
@@ -15646,7 +14985,9 @@ async function handlePromptFormSubmit(e) {
         if (teamId) {
             searchParams.set("team_id", teamId);
         }
-        _navigateAdmin("prompts", searchParams);
+        const queryString = searchParams.toString();
+        const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#prompts`;
+        window.location.href = redirectUrl;
     } catch (error) {
         console.error("Error:", error);
         if (status) {
@@ -15718,7 +15059,9 @@ async function handleEditPromptFormSubmit(e) {
         if (teamId) {
             searchParams.set("team_id", teamId);
         }
-        _navigateAdmin("prompts", searchParams);
+        const queryString = searchParams.toString();
+        const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#prompts`;
+        window.location.href = redirectUrl;
     } catch (error) {
         console.error("Error:", error);
         showErrorMessage(error.message);
@@ -15760,58 +15103,6 @@ async function handleServerFormSubmit(e) {
         );
         teamId && formData.append("team_id", teamId);
 
-        // Build tools selection from Map (includes selections across pagination + search)
-        const toolsContainer = document.getElementById("associatedTools");
-        if (toolsContainer) {
-            const toolSel = getEditSelections("associatedTools");
-            // Also flush any currently visible checked boxes in case listeners missed something
-            toolsContainer
-                .querySelectorAll('input[name="associatedTools"]')
-                .forEach((cb) => {
-                    if (cb.checked) toolSel.add(String(cb.value));
-                });
-            if (toolSel.size > 0) {
-                formData.delete("associatedTools");
-                toolSel.forEach((id) => formData.append("associatedTools", id));
-            }
-        }
-
-        // Build resources selection from Map
-        const resourcesContainer = document.getElementById(
-            "associatedResources",
-        );
-        if (resourcesContainer) {
-            const resSel = getEditSelections("associatedResources");
-            resourcesContainer
-                .querySelectorAll('input[name="associatedResources"]')
-                .forEach((cb) => {
-                    if (cb.checked) resSel.add(String(cb.value));
-                });
-            if (resSel.size > 0) {
-                formData.delete("associatedResources");
-                resSel.forEach((id) =>
-                    formData.append("associatedResources", id),
-                );
-            }
-        }
-
-        // Build prompts selection from Map
-        const promptsContainer = document.getElementById("associatedPrompts");
-        if (promptsContainer) {
-            const promptSel = getEditSelections("associatedPrompts");
-            promptsContainer
-                .querySelectorAll('input[name="associatedPrompts"]')
-                .forEach((cb) => {
-                    if (cb.checked) promptSel.add(String(cb.value));
-                });
-            if (promptSel.size > 0) {
-                formData.delete("associatedPrompts");
-                promptSel.forEach((id) =>
-                    formData.append("associatedPrompts", id),
-                );
-            }
-        }
-
         const response = await fetch(`${window.ROOT_PATH}/admin/servers`, {
             method: "POST",
             body: formData,
@@ -15836,7 +15127,9 @@ async function handleServerFormSubmit(e) {
                 searchParams.set("team_id", teamId);
             }
 
-            _navigateAdmin("catalog", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#catalog`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Add Server Error:", error);
@@ -15963,7 +15256,9 @@ async function handleA2AFormSubmit(e) {
                 searchParams.set("team_id", teamId);
             }
 
-            _navigateAdmin("a2a-agents", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#a2a-agents`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Add A2A Agent Error:", error);
@@ -16061,7 +15356,9 @@ async function handleToolFormSubmit(event) {
             if (teamId) {
                 searchParams.set("team_id", teamId);
             }
-            _navigateAdmin("tools", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#tools`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Fetch error:", error);
@@ -16129,7 +15426,9 @@ async function handleEditToolFormSubmit(event) {
             if (teamId) {
                 searchParams.set("team_id", teamId);
             }
-            _navigateAdmin("tools", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#tools`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Fetch error:", error);
@@ -16222,7 +15521,9 @@ async function handleEditGatewayFormSubmit(e) {
         if (teamId) {
             searchParams.set("team_id", teamId);
         }
-        _navigateAdmin("gateways", searchParams);
+        const queryString = searchParams.toString();
+        const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#gateways`;
+        window.location.href = redirectUrl;
     } catch (error) {
         console.error("Error:", error);
         showErrorMessage(error.message);
@@ -16321,7 +15622,9 @@ async function handleEditA2AAgentFormSubmit(e) {
         if (teamId) {
             searchParams.set("team_id", teamId);
         }
-        _navigateAdmin("a2a-agents", searchParams);
+        const queryString = searchParams.toString();
+        const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#a2a-agents`;
+        window.location.href = redirectUrl;
     } catch (error) {
         console.error("Error:", error);
         showErrorMessage(error.message);
@@ -16352,42 +15655,6 @@ async function handleEditServerFormSubmit(e) {
         const isInactiveCheckedBool = isInactiveChecked("servers");
         formData.append("is_inactive_checked", isInactiveCheckedBool);
 
-        // Merge persistent selection store into FormData so off-screen selections are included
-        [
-            { containerId: "edit-server-tools", fieldName: "associatedTools" },
-            {
-                containerId: "edit-server-resources",
-                fieldName: "associatedResources",
-            },
-            {
-                containerId: "edit-server-prompts",
-                fieldName: "associatedPrompts",
-            },
-        ].forEach(({ containerId, fieldName }) => {
-            const container = document.getElementById(containerId);
-            if (!container) return;
-
-            const sel = getEditSelections(containerId);
-
-            // Sync current DOM state into the store
-            container
-                .querySelectorAll(`input[name="${fieldName}"]`)
-                .forEach((cb) => {
-                    const value = String(cb.value);
-                    if (cb.checked) {
-                        sel.add(value);
-                    } else {
-                        sel.delete(value);
-                    }
-                });
-
-            // Override FormData with the full store contents
-            formData.delete(fieldName);
-            if (sel.size > 0) {
-                sel.forEach((uuid) => formData.append(fieldName, uuid));
-            }
-        });
-
         // Submit via fetch
         const response = await fetch(form.action, {
             method: "POST",
@@ -16414,7 +15681,9 @@ async function handleEditServerFormSubmit(e) {
             if (teamId) {
                 searchParams.set("team_id", teamId);
             }
-            _navigateAdmin("catalog", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#catalog`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Error:", error);
@@ -16487,7 +15756,9 @@ async function handleEditResFormSubmit(e) {
             if (teamId) {
                 searchParams.set("team_id", teamId);
             }
-            _navigateAdmin("resources", searchParams);
+            const queryString = searchParams.toString();
+            const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#resources`;
+            window.location.href = redirectUrl;
         }
     } catch (error) {
         console.error("Error:", error);
@@ -16581,7 +15852,9 @@ async function handleGrpcServiceFormSubmit(e) {
             searchParams.set("team_id", teamId);
         }
 
-        _navigateAdmin("grpc-services", searchParams);
+        const queryString = searchParams.toString();
+        const redirectUrl = `${window.ROOT_PATH}/admin${queryString ? `?${queryString}` : ""}#grpc-services`;
+        window.location.href = redirectUrl;
     } catch (error) {
         console.error("Add gRPC Service Error:", error);
         if (status) {
@@ -16920,7 +16193,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
         // 2. Initialize tool selects
         initializeToolSelects();
-        ensureAddStoreListeners();
 
         // 3. Set up all event listeners
         initializeEventListeners();
@@ -17146,31 +16418,41 @@ function initializeEventListeners() {
 }
 
 function setupTabNavigation() {
-    const availableTabs = getVisibleSidebarTabs().filter((tabName) => {
-        if (isTabHidden(tabName)) {
-            return false;
-        }
-        if (!isAdminUser() && isAdminOnlyTab(tabName)) {
-            return false;
-        }
-        return isTabAvailable(tabName);
-    });
+    const tabs = [
+        "catalog",
+        "tools",
+        "resources",
+        "prompts",
+        "gateways",
+        "a2a-agents",
+        "roots",
+        "metrics",
+        "plugins",
+        "logs",
+        "export-import",
+        "version-info",
+    ];
 
-    availableTabs.forEach((tabName) => {
-        const tabElement = safeGetElement(`tab-${tabName}`, true);
-        if (!tabElement) {
-            return;
+    const visibleTabs = isAdminUser()
+        ? tabs
+        : tabs.filter((tabName) => !ADMIN_ONLY_TABS.has(tabName));
+
+    visibleTabs.forEach((tabName) => {
+        // Suppress warnings for optional tabs that might not be enabled
+        const optionalTabs = [
+            "roots",
+            "metrics",
+            "logs",
+            "export-import",
+            "version-info",
+            "plugins",
+        ];
+        const suppressWarning = optionalTabs.includes(tabName);
+
+        const tabElement = safeGetElement(`tab-${tabName}`, suppressWarning);
+        if (tabElement) {
+            tabElement.addEventListener("click", () => showTab(tabName));
         }
-        // The sidebar anchors already have inline onclick handlers in admin.html.
-        // Avoid adding a second click handler that would call showTab twice.
-        if (tabElement.hasAttribute("onclick")) {
-            return;
-        }
-        if (tabElement.dataset.tabBound === "true") {
-            return;
-        }
-        tabElement.dataset.tabBound = "true";
-        tabElement.addEventListener("click", () => showTab(tabName));
     });
 }
 
@@ -18085,230 +17367,55 @@ window.testSearchInit = function () {
 /**
  * Clear search functionality for different entity types
  */
-const PANEL_SEARCH_CONFIG = {
-    catalog: {
-        tableName: "servers",
-        partialPath: "servers/partial",
-        targetSelector: "#servers-table",
-        indicatorSelector: "#servers-loading",
-        searchInputId: "catalog-search-input",
-        tagInputId: "catalog-tag-filter",
-        inactiveCheckboxId: "show-inactive-servers",
-        defaultPerPage: 50,
-    },
-    tools: {
-        tableName: "tools",
-        partialPath: "tools/partial",
-        targetSelector: "#tools-table",
-        indicatorSelector: "#tools-loading",
-        searchInputId: "tools-search-input",
-        tagInputId: "tools-tag-filter",
-        inactiveCheckboxId: "show-inactive-tools",
-        defaultPerPage: 50,
-    },
-    resources: {
-        tableName: "resources",
-        partialPath: "resources/partial",
-        targetSelector: "#resources-table",
-        indicatorSelector: "#resources-loading",
-        searchInputId: "resources-search-input",
-        tagInputId: "resources-tag-filter",
-        inactiveCheckboxId: "show-inactive-resources",
-        defaultPerPage: 50,
-    },
-    prompts: {
-        tableName: "prompts",
-        partialPath: "prompts/partial",
-        targetSelector: "#prompts-table",
-        indicatorSelector: "#prompts-loading",
-        searchInputId: "prompts-search-input",
-        tagInputId: "prompts-tag-filter",
-        inactiveCheckboxId: "show-inactive-prompts",
-        defaultPerPage: 50,
-    },
-    gateways: {
-        tableName: "gateways",
-        partialPath: "gateways/partial",
-        targetSelector: "#gateways-table",
-        indicatorSelector: "#gateways-loading",
-        searchInputId: "gateways-search-input",
-        tagInputId: "gateways-tag-filter",
-        inactiveCheckboxId: "show-inactive-gateways",
-        defaultPerPage: 50,
-    },
-    "a2a-agents": {
-        tableName: "agents",
-        partialPath: "a2a/partial",
-        targetSelector: "#agents-table",
-        indicatorSelector: "#agents-loading",
-        searchInputId: "a2a-agents-search-input",
-        tagInputId: "a2a-agents-tag-filter",
-        inactiveCheckboxId: "show-inactive-a2a-agents",
-        defaultPerPage: 50,
-    },
-};
-
-const panelSearchReloadTimers = {};
-
-function getPanelSearchConfig(entityType) {
-    return PANEL_SEARCH_CONFIG[entityType] || null;
-}
-
-function getPanelSearchStateFromUrl(tableName) {
-    const params = new URLSearchParams(window.location.search);
-    const prefix = `${tableName}_`;
-    return {
-        query: (params.get(prefix + "q") || "").trim(),
-        tags: (params.get(prefix + "tags") || "").trim(),
-    };
-}
-
-function updatePanelSearchStateInUrl(tableName, query, tags) {
-    const currentUrl = new URL(window.location.href);
-    const params = new URLSearchParams(currentUrl.searchParams);
-    const prefix = `${tableName}_`;
-    const normalizedQuery = (query || "").trim();
-    const normalizedTags = (tags || "").trim();
-
-    if (normalizedQuery) {
-        params.set(prefix + "q", normalizedQuery);
-    } else {
-        params.delete(prefix + "q");
-    }
-
-    if (normalizedTags) {
-        params.set(prefix + "tags", normalizedTags);
-    } else {
-        params.delete(prefix + "tags");
-    }
-
-    // Search/filter changes always reset to first page.
-    params.set(prefix + "page", "1");
-
-    const newUrl =
-        currentUrl.pathname +
-        (params.toString() ? `?${params.toString()}` : "") +
-        currentUrl.hash;
-    safeReplaceState({}, "", newUrl);
-}
-
-function getPanelPerPage(panelConfig) {
-    const selector = document.querySelector(
-        `#${panelConfig.tableName}-pagination-controls select`,
-    );
-    if (!selector) {
-        return panelConfig.defaultPerPage;
-    }
-    const parsed = parseInt(selector.value, 10);
-    return Number.isNaN(parsed) ? panelConfig.defaultPerPage : parsed;
-}
-
-function loadSearchablePanel(entityType) {
-    const panelConfig = getPanelSearchConfig(entityType);
-    if (!panelConfig) {
-        return;
-    }
-
-    const searchInput = document.getElementById(panelConfig.searchInputId);
-    const tagInput = document.getElementById(panelConfig.tagInputId);
-    const query = (searchInput?.value || "").trim();
-    const tags = (tagInput?.value || "").trim();
-
-    // Persist search state in namespaced URL params for pagination/shareability.
-    updatePanelSearchStateInUrl(panelConfig.tableName, query, tags);
-
-    const includeInactive = Boolean(
-        document.getElementById(panelConfig.inactiveCheckboxId)?.checked,
-    );
-    const params = new URLSearchParams();
-    params.set("page", "1");
-    params.set("per_page", String(getPanelPerPage(panelConfig)));
-    params.set("include_inactive", includeInactive ? "true" : "false");
-    if (query) {
-        params.set("q", query);
-    }
-    if (tags) {
-        params.set("tags", tags);
-    }
-    const currentTeamId = getCurrentTeamId();
-    if (currentTeamId) {
-        params.set("team_id", currentTeamId);
-    }
-
-    const url = `${window.ROOT_PATH}/admin/${panelConfig.partialPath}?${params.toString()}`;
-    if (window.htmx && window.htmx.ajax) {
-        window.htmx.ajax("GET", url, {
-            target: panelConfig.targetSelector,
-            swap: "outerHTML",
-            indicator: panelConfig.indicatorSelector,
-        });
-    }
-}
-
-function queueSearchablePanelReload(entityType, delayMs = 250) {
-    if (panelSearchReloadTimers[entityType]) {
-        clearTimeout(panelSearchReloadTimers[entityType]);
-    }
-    panelSearchReloadTimers[entityType] = setTimeout(() => {
-        loadSearchablePanel(entityType);
-    }, delayMs);
-}
-
 function clearSearch(entityType) {
     try {
-        const panelConfig = getPanelSearchConfig(entityType);
-        if (panelConfig) {
+        if (entityType === "catalog") {
+            const searchInput = document.getElementById("catalog-search-input");
+            if (searchInput) {
+                searchInput.value = "";
+                filterServerTable(""); // Clear the filter
+            }
+        } else if (entityType === "tools") {
+            const searchInput = document.getElementById("tools-search-input");
+            if (searchInput) {
+                searchInput.value = "";
+                filterToolsTable(""); // Clear the filter
+            }
+        } else if (entityType === "resources") {
             const searchInput = document.getElementById(
-                panelConfig.searchInputId,
+                "resources-search-input",
             );
             if (searchInput) {
                 searchInput.value = "";
+                filterResourcesTable(""); // Clear the filter
             }
-            const tagInput = document.getElementById(panelConfig.tagInputId);
-            if (tagInput) {
-                tagInput.value = "";
+        } else if (entityType === "prompts") {
+            const searchInput = document.getElementById("prompts-search-input");
+            if (searchInput) {
+                searchInput.value = "";
+                filterPromptsTable(""); // Clear the filter
             }
-            // Keep rows visible even if HTMX reload is delayed/missed.
-            if (
-                entityType === "catalog" &&
-                typeof filterServerTable === "function"
-            ) {
-                filterServerTable("");
-            } else if (
-                entityType === "tools" &&
-                typeof filterToolsTable === "function"
-            ) {
-                filterToolsTable("");
-            } else if (
-                entityType === "resources" &&
-                typeof filterResourcesTable === "function"
-            ) {
-                filterResourcesTable("");
-            } else if (
-                entityType === "prompts" &&
-                typeof filterPromptsTable === "function"
-            ) {
-                filterPromptsTable("");
-            } else if (
-                entityType === "gateways" &&
-                typeof filterGatewaysTable === "function"
-            ) {
-                filterGatewaysTable("");
-            } else if (
-                entityType === "a2a-agents" &&
-                typeof filterA2AAgentsTable === "function"
-            ) {
-                filterA2AAgentsTable("");
+        } else if (entityType === "a2a-agents") {
+            const searchInput = document.getElementById(
+                "a2a-agents-search-input",
+            );
+            if (searchInput) {
+                searchInput.value = "";
+                filterA2AAgentsTable(""); // Clear the filter
             }
-            loadSearchablePanel(entityType);
-            return;
-        }
-
-        if (entityType === "tokens") {
+        } else if (entityType === "gateways") {
+            const searchInput = document.getElementById(
+                "gateways-search-input",
+            );
+            if (searchInput) {
+                searchInput.value = "";
+                filterGatewaysTable(""); // Clear the filter
+            }
+        } else if (entityType === "tokens") {
             const searchInput = document.getElementById("tokens-search-input");
             if (searchInput) {
                 searchInput.value = "";
-                performTokenSearch("");
+                performTokenSearch(""); // Clear the search and reload
             }
         }
     } catch (error) {
@@ -18326,56 +17433,135 @@ window.clearSearch = clearSearch;
 function initializeSearchInputs() {
     console.log("🔍 Initializing search inputs...");
 
-    // Clone inputs to remove existing listeners from previous initialization runs.
-    Object.values(PANEL_SEARCH_CONFIG).forEach((panelConfig) => {
-        const input = document.getElementById(panelConfig.searchInputId);
+    // Clone inputs to remove existing event listeners before re-adding.
+    // This prevents duplicate listeners when re-initializing after reset.
+    const searchInputIds = [
+        "catalog-search-input",
+        "gateways-search-input",
+        "tools-search-input",
+        "resources-search-input",
+        "prompts-search-input",
+        "a2a-agents-search-input",
+        "tokens-search-input",
+    ];
+
+    searchInputIds.forEach((inputId) => {
+        const input = document.getElementById(inputId);
         if (input) {
-            const clonedInput = input.cloneNode(true);
-            clonedInput.removeAttribute("oninput");
-            input.parentNode.replaceChild(clonedInput, input);
+            const newInput = input.cloneNode(true);
+            input.parentNode.replaceChild(newInput, input);
         }
     });
 
-    Object.entries(PANEL_SEARCH_CONFIG).forEach(([entityType, panelConfig]) => {
-        const searchInput = document.getElementById(panelConfig.searchInputId);
-        const tagInput = document.getElementById(panelConfig.tagInputId);
-        if (!searchInput) {
-            return;
+    // Virtual Servers search
+    const catalogSearchInput = document.getElementById("catalog-search-input");
+    if (catalogSearchInput) {
+        catalogSearchInput.addEventListener("input", function () {
+            filterServerTable(this.value);
+        });
+        console.log("✅ Virtual Servers search initialized");
+        // Reapply current search term if any (preserves search after HTMX swap)
+        const currentSearch = catalogSearchInput.value || "";
+        if (currentSearch) {
+            filterServerTable(currentSearch);
         }
+    }
 
-        const searchState = getPanelSearchStateFromUrl(panelConfig.tableName);
-        if (searchState.query) {
-            searchInput.value = searchState.query;
-        }
-        if (tagInput && searchState.tags) {
-            tagInput.value = searchState.tags;
-        }
+    // MCP Servers (Gateways) search
+    const gatewaysSearchInput = document.getElementById(
+        "gateways-search-input",
+    );
+    if (gatewaysSearchInput) {
+        console.log("✅ Found MCP Servers search input");
 
-        searchInput.addEventListener("input", () => {
-            queueSearchablePanelReload(entityType, 250);
+        // Use addEventListener instead of direct assignment
+        gatewaysSearchInput.addEventListener("input", function (e) {
+            const searchValue = e.target.value;
+            console.log("🔍 MCP Servers search triggered:", searchValue);
+            filterGatewaysTable(searchValue);
         });
 
-        const panel = document.getElementById(`${entityType}-panel`);
-        const isVisible = Boolean(panel && !panel.classList.contains("hidden"));
-        if (isVisible && (searchState.query || searchState.tags)) {
-            queueSearchablePanelReload(entityType, 0);
-        }
-    });
+        // Add keyup as backup
+        gatewaysSearchInput.addEventListener("keyup", function (e) {
+            const searchValue = e.target.value;
+            filterGatewaysTable(searchValue);
+        });
 
-    // Tokens search (server-side, not part of PANEL_SEARCH_CONFIG)
+        // Add change as backup
+        gatewaysSearchInput.addEventListener("change", function (e) {
+            const searchValue = e.target.value;
+            filterGatewaysTable(searchValue);
+        });
+
+        console.log("✅ MCP Servers search events attached");
+
+        // Reapply current search term if any (preserves search after HTMX swap)
+        const currentSearch = gatewaysSearchInput.value || "";
+        if (currentSearch) {
+            filterGatewaysTable(currentSearch);
+        }
+    } else {
+        console.error("❌ MCP Servers search input not found!");
+
+        // Debug available inputs
+        const allInputs = document.querySelectorAll('input[type="text"]');
+        console.log(
+            "Available text inputs:",
+            Array.from(allInputs).map((input) => ({
+                id: input.id,
+                placeholder: input.placeholder,
+                className: input.className,
+            })),
+        );
+    }
+
+    // Tools search
+    const toolsSearchInput = document.getElementById("tools-search-input");
+    if (toolsSearchInput) {
+        toolsSearchInput.addEventListener("input", function () {
+            filterToolsTable(this.value);
+        });
+        console.log("✅ Tools search initialized");
+    }
+
+    // Resources search
+    const resourcesSearchInput = document.getElementById(
+        "resources-search-input",
+    );
+    if (resourcesSearchInput) {
+        resourcesSearchInput.addEventListener("input", function () {
+            filterResourcesTable(this.value);
+        });
+        console.log("✅ Resources search initialized");
+    }
+
+    // Prompts search
+    const promptsSearchInput = document.getElementById("prompts-search-input");
+    if (promptsSearchInput) {
+        promptsSearchInput.addEventListener("input", function () {
+            filterPromptsTable(this.value);
+        });
+        console.log("✅ Prompts search initialized");
+    }
+
+    // A2A Agents search
+    const agentsSearchInput = document.getElementById(
+        "a2a-agents-search-input",
+    );
+    if (agentsSearchInput) {
+        agentsSearchInput.addEventListener("input", function () {
+            filterA2AAgentsTable(this.value);
+        });
+        console.log("✅ A2A Agents search initialized");
+    }
+
+    // Tokens search
     const tokensSearchInput = document.getElementById("tokens-search-input");
     if (tokensSearchInput) {
-        const clonedTokensInput = tokensSearchInput.cloneNode(true);
-        tokensSearchInput.parentNode.replaceChild(
-            clonedTokensInput,
-            tokensSearchInput,
-        );
-        const freshTokensInput = document.getElementById("tokens-search-input");
-        if (freshTokensInput) {
-            freshTokensInput.addEventListener("input", function () {
-                debouncedServerSideTokenSearch(this.value);
-            });
-        }
+        tokensSearchInput.addEventListener("input", function () {
+            debouncedServerSideTokenSearch(this.value);
+        });
+        console.log("✅ Tokens search initialized");
     }
 }
 
@@ -18388,293 +17574,6 @@ const {
     debouncedInit: initializeSearchInputsDebounced,
     reset: resetSearchInputsState,
 } = createMemoizedInit(initializeSearchInputs, 300, "SearchInputs");
-
-const GLOBAL_SEARCH_ENTITY_CONFIG = {
-    servers: { label: "Servers", tab: "catalog", viewFunction: "viewServer" },
-    gateways: {
-        label: "Gateways",
-        tab: "gateways",
-        viewFunction: "viewGateway",
-    },
-    tools: { label: "Tools", tab: "tools", viewFunction: "viewTool" },
-    resources: {
-        label: "Resources",
-        tab: "resources",
-        viewFunction: "viewResource",
-    },
-    prompts: { label: "Prompts", tab: "prompts", viewFunction: "viewPrompt" },
-    agents: {
-        label: "A2A Agents",
-        tab: "a2a-agents",
-        viewFunction: "viewAgent",
-    },
-    teams: { label: "Teams", tab: "teams", viewFunction: "showTeamEditModal" },
-    users: { label: "Users", tab: "users", viewFunction: "showUserEditModal" },
-};
-
-let globalSearchDebounceTimer = null;
-let globalSearchRequestId = 0;
-
-function renderGlobalSearchMessage(message) {
-    const container = document.getElementById("global-search-results");
-    if (!container) {
-        return;
-    }
-    container.innerHTML = `<div class="p-4 text-sm text-gray-500 dark:text-gray-400">${escapeHtml(message)}</div>`;
-}
-
-function renderGlobalSearchResults(payload) {
-    const container = document.getElementById("global-search-results");
-    if (!container) {
-        return;
-    }
-
-    const groups = Array.isArray(payload?.groups) ? payload.groups : [];
-    const hiddenSections = getUiHiddenSections();
-    const visibleGroups = groups.filter(
-        (group) =>
-            Array.isArray(group.items) &&
-            group.items.length > 0 &&
-            !hiddenSections.has(group.entity_type),
-    );
-
-    if (visibleGroups.length === 0) {
-        renderGlobalSearchMessage("No matching results.");
-        return;
-    }
-
-    let html = "";
-    visibleGroups.forEach((group) => {
-        const entityType = group.entity_type;
-        const config = GLOBAL_SEARCH_ENTITY_CONFIG[entityType] || {
-            label: entityType,
-        };
-        html += `<div class="border-b border-gray-200 dark:border-gray-700">`;
-        html += `<div class="px-4 py-2 text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wide">${escapeHtml(config.label)} (${group.items.length})</div>`;
-
-        group.items.forEach((item) => {
-            const itemId = item.id || item.email || item.slug || "";
-            const name =
-                item.display_name ||
-                item.original_name ||
-                item.name ||
-                item.full_name ||
-                item.email ||
-                item.slug ||
-                item.id ||
-                "Unnamed";
-            const summary =
-                item.description ||
-                item.email ||
-                item.slug ||
-                item.url ||
-                item.endpoint_url ||
-                item.original_name ||
-                item.id ||
-                "";
-            html += `
-                <button
-                  type="button"
-                  class="global-search-result-item w-full text-left px-4 py-2 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
-                  data-entity="${escapeHtml(entityType)}"
-                  data-id="${escapeHtml(itemId)}"
-                  data-action="navigate-search-result"
-                >
-                  <div class="text-sm font-medium text-gray-900 dark:text-gray-100">${escapeHtml(name)}</div>
-                  <div class="text-xs text-gray-500 dark:text-gray-400 truncate">${escapeHtml(summary)}</div>
-                </button>
-            `;
-        });
-        html += "</div>";
-    });
-
-    container.innerHTML = html;
-
-    // Attach click listeners (inline onclick stripped by innerHTML sanitizer)
-    container
-        .querySelectorAll('[data-action="navigate-search-result"]')
-        .forEach((btn) => {
-            btn.addEventListener("click", () =>
-                navigateToGlobalSearchResult(btn),
-            );
-        });
-}
-
-async function runGlobalSearch(query) {
-    const normalizedQuery = (query || "").trim();
-    const requestId = ++globalSearchRequestId;
-
-    if (!normalizedQuery) {
-        renderGlobalSearchMessage("Start typing to search all entities.");
-        return;
-    }
-
-    renderGlobalSearchMessage("Searching...");
-    const params = new URLSearchParams();
-    params.set("q", normalizedQuery);
-    params.set("limit_per_type", "8");
-    const searchableEntityTypes = [
-        "servers",
-        "gateways",
-        "tools",
-        "resources",
-        "prompts",
-        "agents",
-        "teams",
-        "users",
-    ];
-    const visibleEntityTypes = searchableEntityTypes.filter((entityType) => {
-        if (entityType === "users" && !isAdminUser()) {
-            return false;
-        }
-        return !getUiHiddenSections().has(entityType);
-    });
-    if (visibleEntityTypes.length === 0) {
-        renderGlobalSearchMessage("No searchable sections are visible.");
-        return;
-    }
-    params.set("entity_types", visibleEntityTypes.join(","));
-
-    const currentTeamId = getCurrentTeamId();
-    if (currentTeamId) {
-        params.set("team_id", currentTeamId);
-    }
-
-    try {
-        const response = await fetchWithAuth(
-            `${window.ROOT_PATH}/admin/search?${params.toString()}`,
-        );
-        if (!response.ok) {
-            throw new Error(
-                `Search request failed (${response.status} ${response.statusText})`,
-            );
-        }
-
-        const payload = await response.json();
-        // Ignore out-of-order responses.
-        if (requestId !== globalSearchRequestId) {
-            return;
-        }
-        renderGlobalSearchResults(payload);
-    } catch (error) {
-        if (requestId !== globalSearchRequestId) {
-            return;
-        }
-        console.error("Error running global search:", error);
-        renderGlobalSearchMessage("Search failed. Please try again.");
-    }
-}
-
-function openGlobalSearchModal() {
-    const modal = document.getElementById("global-search-modal");
-    const input = document.getElementById("global-search-input");
-    if (!modal || !input) {
-        return;
-    }
-
-    modal.classList.remove("hidden");
-    modal.setAttribute("aria-hidden", "false");
-    input.focus();
-    if (input.value.trim()) {
-        runGlobalSearch(input.value);
-    } else {
-        renderGlobalSearchMessage("Start typing to search all entities.");
-    }
-}
-
-function closeGlobalSearchModal() {
-    const modal = document.getElementById("global-search-modal");
-    if (!modal) {
-        return;
-    }
-
-    modal.classList.add("hidden");
-    modal.setAttribute("aria-hidden", "true");
-}
-
-function navigateToGlobalSearchResult(button) {
-    if (!button) {
-        return;
-    }
-
-    const entityType = button.dataset.entity;
-    const entityId = button.dataset.id;
-    if (!entityType || !entityId) {
-        return;
-    }
-
-    const config = GLOBAL_SEARCH_ENTITY_CONFIG[entityType];
-    closeGlobalSearchModal();
-    if (!config) {
-        return;
-    }
-
-    showTab(config.tab);
-    const viewFunction = window[config.viewFunction];
-    if (typeof viewFunction === "function") {
-        setTimeout(() => {
-            viewFunction(entityId);
-        }, 120);
-    }
-}
-
-function initializeGlobalSearch() {
-    const input = document.getElementById("global-search-input");
-    if (input && !input.dataset.listenerAttached) {
-        input.dataset.listenerAttached = "true";
-        input.addEventListener("input", (event) => {
-            const value = event.target?.value || "";
-            if (globalSearchDebounceTimer) {
-                clearTimeout(globalSearchDebounceTimer);
-            }
-            globalSearchDebounceTimer = setTimeout(() => {
-                runGlobalSearch(value);
-            }, 220);
-        });
-
-        input.addEventListener("keydown", (event) => {
-            if (event.key === "Escape") {
-                closeGlobalSearchModal();
-                event.preventDefault();
-                return;
-            }
-            if (event.key === "Enter") {
-                const firstResult = document.querySelector(
-                    "#global-search-results .global-search-result-item",
-                );
-                if (firstResult) {
-                    navigateToGlobalSearchResult(firstResult);
-                    event.preventDefault();
-                }
-            }
-        });
-    }
-
-    if (!window.__globalSearchHotkeysBound) {
-        window.__globalSearchHotkeysBound = true;
-        document.addEventListener("keydown", (event) => {
-            const isShortcut =
-                (event.ctrlKey || event.metaKey) &&
-                event.key.toLowerCase() === "k";
-            if (isShortcut) {
-                event.preventDefault();
-                openGlobalSearchModal();
-                return;
-            }
-            if (event.key === "Escape") {
-                const modal = document.getElementById("global-search-modal");
-                if (modal && !modal.classList.contains("hidden")) {
-                    closeGlobalSearchModal();
-                    event.preventDefault();
-                }
-            }
-        });
-    }
-}
-
-window.openGlobalSearchModal = openGlobalSearchModal;
-window.closeGlobalSearchModal = closeGlobalSearchModal;
-window.navigateToGlobalSearchResult = navigateToGlobalSearchResult;
 
 function handleAuthTypeChange() {
     const authType = this.value;
@@ -18927,45 +17826,18 @@ function setupIntegrationTypeHandlers() {
     }
 }
 
-let tabHashChangeListenerRegistered = false;
-
 function initializeTabState() {
     console.log("Initializing tab state...");
 
-    const initialHashTab = normalizeTabName(window.location.hash);
-    const initialRequestedTab = initialHashTab || getDefaultTabName();
-    const initialTab = resolveTabForNavigation(initialRequestedTab);
-
-    if (initialTab) {
-        if (initialHashTab && initialHashTab !== initialTab) {
-            updateHashForTab(initialTab);
-        }
-        showTab(initialTab);
+    const hash = window.location.hash;
+    if (hash) {
+        showTab(hash.slice(1));
     } else {
-        console.warn("No available tabs found during initialization");
-    }
-
-    if (!tabHashChangeListenerRegistered) {
-        window.addEventListener("hashchange", () => {
-            const hashTab = normalizeTabName(window.location.hash);
-            const requestedTab = hashTab || getDefaultTabName();
-            const resolvedTab = resolveTabForNavigation(requestedTab);
-
-            if (!resolvedTab) {
-                return;
-            }
-
-            if (hashTab && hashTab !== resolvedTab) {
-                updateHashForTab(resolvedTab);
-            }
-
-            showTab(resolvedTab);
-        });
-        tabHashChangeListenerRegistered = true;
+        showTab("gateways");
     }
 
     // Pre-load version info if that's the initial tab
-    if (isAdminUser() && initialTab === "version-info") {
+    if (isAdminUser() && window.location.hash === "#version-info") {
         setTimeout(() => {
             const panel = safeGetElement("version-info-panel");
             if (panel && panel.innerHTML.trim() === "") {
@@ -18992,7 +17864,7 @@ function initializeTabState() {
     }
 
     // Pre-load maintenance panel if that's the initial tab
-    if (isAdminUser() && initialTab === "maintenance") {
+    if (isAdminUser() && window.location.hash === "#maintenance") {
         setTimeout(() => {
             const panel = safeGetElement("maintenance-panel");
             if (panel && panel.innerHTML.trim() === "") {
@@ -19588,11 +18460,7 @@ function addTagToFilter(entityType, tag) {
     if (!currentTags.includes(tag)) {
         currentTags.push(tag);
         filterInput.value = currentTags.join(", ");
-        if (getPanelSearchConfig(entityType)) {
-            queueSearchablePanelReload(entityType, 0);
-        } else {
-            filterEntitiesByTags(entityType, filterInput.value);
-        }
+        filterEntitiesByTags(entityType, filterInput.value);
     }
 }
 
@@ -19699,17 +18567,9 @@ function updateFilterEmptyState(entityType, visibleCount, isFiltering) {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
                     </svg>
                     <h3 class="text-lg font-medium text-gray-900 dark:text-gray-100 mb-2">No matching ${entityType}</h3>
-                    <p class="text-gray-500 dark:text-gray-400">No ${entityType} found with the specified tags. Try adjusting your filter or <button data-action="clear-tag-filter" class="text-indigo-600 hover:text-indigo-500 underline">clear the filter</button>.</p>
+                    <p class="text-gray-500 dark:text-gray-400">No ${entityType} found with the specified tags. Try adjusting your filter or <button onclick="clearTagFilter('${entityType}')" class="text-indigo-600 hover:text-indigo-500 underline">clear the filter</button>.</p>
                 </div>
             `;
-            const clearBtn = emptyMessage.querySelector(
-                '[data-action="clear-tag-filter"]',
-            );
-            if (clearBtn) {
-                clearBtn.addEventListener("click", () =>
-                    clearTagFilter(entityType),
-                );
-            }
             tableContainer.appendChild(emptyMessage);
         }
         emptyMessage.style.display = "block";
@@ -19726,11 +18586,7 @@ function clearTagFilter(entityType) {
     const filterInput = document.getElementById(`${entityType}-tag-filter`);
     if (filterInput) {
         filterInput.value = "";
-        // Apply immediate local reset for responsive UX and test compatibility.
         filterEntitiesByTags(entityType, "");
-        if (getPanelSearchConfig(entityType)) {
-            loadSearchablePanel(entityType);
-        }
     }
 }
 
@@ -19875,6 +18731,7 @@ function addAuthHeader(containerId, options = {}) {
                 type="text"
                 placeholder="Header Key (e.g., X-API-Key)"
                 class="auth-header-key block w-full px-1.5 rounded-md border border-gray-300 dark:border-gray-700 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-900 dark:placeholder-gray-300 dark:text-gray-300 text-sm"
+                oninput="updateAuthHeadersJSON('${containerId}')"
             />
         </div>
         <div class="flex-1">
@@ -19885,11 +18742,12 @@ function addAuthHeader(containerId, options = {}) {
                     placeholder="Header Value"
                     data-sensitive-label="header value"
                     class="auth-header-value block w-full px-1.5 rounded-md border border-gray-300 dark:border-gray-700 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:bg-gray-900 dark:placeholder-gray-300 dark:text-gray-300 text-sm pr-16"
+                    oninput="updateAuthHeadersJSON('${containerId}')"
                 />
                 <button
                     type="button"
                     class="absolute inset-y-0 right-0 flex items-center px-2 text-xs font-medium text-indigo-600 hover:text-indigo-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 dark:text-indigo-300"
-                    data-action="toggle-mask"
+                    onclick="toggleInputMask('${valueInputId}', this)"
                     aria-pressed="false"
                     aria-label="Show header value"
                 >
@@ -19899,7 +18757,7 @@ function addAuthHeader(containerId, options = {}) {
         </div>
         <button
             type="button"
-            data-action="remove-header"
+            onclick="removeAuthHeader('${headerId}', '${containerId}')"
             class="inline-flex items-center px-2 py-1 border border-transparent text-sm leading-4 font-medium rounded-md text-red-700 bg-red-100 hover:bg-red-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 dark:bg-red-900 dark:text-red-300 dark:hover:bg-red-800"
             title="Remove header"
         >
@@ -19908,18 +18766,6 @@ function addAuthHeader(containerId, options = {}) {
             </svg>
         </button>
     `;
-    const toggleBtn = headerRow.querySelector('[data-action="toggle-mask"]');
-    if (toggleBtn) {
-        toggleBtn.addEventListener("click", function () {
-            toggleInputMask(valueInputId, this);
-        });
-    }
-    const removeBtn = headerRow.querySelector('[data-action="remove-header"]');
-    if (removeBtn) {
-        removeBtn.addEventListener("click", () =>
-            removeAuthHeader(headerId, containerId),
-        );
-    }
 
     container.appendChild(headerRow);
 
@@ -19927,10 +18773,6 @@ function addAuthHeader(containerId, options = {}) {
     const valueInput = headerRow.querySelector(".auth-header-value");
     if (keyInput) {
         keyInput.value = options.key ?? "";
-        // Attach event listener programmatically
-        keyInput.addEventListener("input", () =>
-            updateAuthHeadersJSON(containerId),
-        );
     }
     if (valueInput) {
         if (options.isMasked) {
@@ -19944,10 +18786,6 @@ function addAuthHeader(containerId, options = {}) {
                 delete valueInput.dataset.realValue;
             }
         }
-        // Attach event listener programmatically
-        valueInput.addEventListener("input", () =>
-            updateAuthHeadersJSON(containerId),
-        );
     }
 
     updateAuthHeadersJSON(containerId);
@@ -20172,7 +19010,7 @@ async function fetchToolsForGateway(gatewayId, gatewayName) {
     try {
         const response = await fetch(
             `${window.ROOT_PATH}/oauth/fetch-tools/${gatewayId}`,
-            { method: "POST", credentials: "include" },
+            { method: "POST" },
         );
 
         const result = await response.json();
@@ -20215,7 +19053,7 @@ async function fetchToolsForGateway(gatewayId, gatewayName) {
 // Expose fetch tools function to global scope
 window.fetchToolsForGateway = fetchToolsForGateway;
 
-console.log("🛡️ ContextForge AI Gateway admin.js initialized");
+console.log("🛡️ ContextForge MCP Gateway admin.js initialized");
 
 // ===================================================================
 // BULK IMPORT TOOLS — MODAL WIRING
@@ -20763,15 +19601,11 @@ function updateDropZoneStatus(fileName, importData) {
                 <div class="text-xs text-gray-500 dark:text-gray-400">
                     ${totalEntities} entities • Version ${escapeHtml(importData.version || "unknown")}
                 </div>
-                <button class="text-xs text-blue-600 dark:text-blue-400 hover:underline" data-action="reset-import">
+                <button class="text-xs text-blue-600 dark:text-blue-400 hover:underline" onclick="resetImportFile()">
                     Choose different file
                 </button>
             </div>
         `;
-        const resetBtn = dropZone.querySelector('[data-action="reset-import"]');
-        if (resetBtn) {
-            resetBtn.addEventListener("click", resetImportFile);
-        }
     }
 }
 
@@ -21303,7 +20137,7 @@ async function testA2AAgent(agentId, agentName, endpointUrl) {
         }
         if (queryInput) {
             // Reset to default value
-            queryInput.value = "Hello from ContextForge Admin UI test!";
+            queryInput.value = "Hello from MCP Gateway Admin UI test!";
         }
         if (resultDiv) {
             resultDiv.classList.add("hidden");
@@ -21360,7 +20194,7 @@ async function handleA2ATestSubmit(e) {
         const agentId = safeGetElement("a2a-test-agent-id")?.value;
         const query =
             safeGetElement("a2a-test-query")?.value ||
-            "Hello from ContextForge Admin UI test!";
+            "Hello from MCP Gateway Admin UI test!";
 
         if (!agentId) {
             throw new Error("Agent ID is missing");
@@ -21669,25 +20503,6 @@ function setupTokenListEventHandlers(container) {
  * Get the currently selected team ID from the team selector
  */
 function getCurrentTeamId() {
-    const isKnownTeamId = (teamId) => {
-        if (!teamId) {
-            return false;
-        }
-
-        const teamsData = Array.isArray(window.USER_TEAMS_DATA)
-            ? window.USER_TEAMS_DATA
-            : Array.isArray(window.USER_TEAMS)
-              ? window.USER_TEAMS
-              : [];
-
-        // If team data is unavailable, do not block existing behavior.
-        if (teamsData.length === 0) {
-            return true;
-        }
-
-        return teamsData.some((team) => team && team.id === teamId);
-    };
-
     // First, try to get from Alpine.js component (most reliable)
     const teamSelector = document.querySelector('[x-data*="selectedTeam"]');
     if (
@@ -21703,7 +20518,7 @@ function getCurrentTeamId() {
             return null;
         }
 
-        return isKnownTeamId(selectedTeam) ? selectedTeam : null;
+        return selectedTeam;
     }
 
     // Fallback: check URL parameters
@@ -21714,7 +20529,7 @@ function getCurrentTeamId() {
         return null;
     }
 
-    return isKnownTeamId(teamId) ? teamId : null;
+    return teamId;
 }
 
 /**
@@ -21851,54 +20666,6 @@ function setupCreateTokenForm() {
         // User can create public-only tokens in that context
         await createToken(form);
     });
-
-    // Attach HTMX error handlers to the tokens panel so that a transient backend
-    // failure (e.g. DB pool exhaustion / idle transaction timeout) shows an
-    // actionable error with a retry button instead of leaving the table stale.
-    const tokensPanel = document.getElementById("tokens-panel");
-    if (tokensPanel && !tokensPanel.dataset.htmxErrorHandlerAttached) {
-        tokensPanel.dataset.htmxErrorHandlerAttached = "true";
-        tokensPanel.addEventListener("htmx:responseError", function (evt) {
-            const tokensTable = document.getElementById("tokens-table");
-            if (tokensTable) {
-                const status =
-                    evt.detail && evt.detail.xhr
-                        ? evt.detail.xhr.status
-                        : "error";
-                tokensTable.innerHTML =
-                    '<div class="bg-red-50 border border-red-300 text-red-700 px-4 py-3 rounded dark:bg-red-900 dark:border-red-600 dark:text-red-200">' +
-                    "<strong>Failed to load tokens.</strong> The backend may be temporarily unavailable (HTTP " +
-                    status +
-                    "). " +
-                    '<button type="button" data-action="retry-tokens" class="underline font-medium">Retry</button></div>';
-                const retryBtn = tokensTable.querySelector(
-                    '[data-action="retry-tokens"]',
-                );
-                if (retryBtn) {
-                    retryBtn.addEventListener("click", () =>
-                        loadTokensList(true),
-                    );
-                }
-            }
-        });
-        tokensPanel.addEventListener("htmx:sendError", function () {
-            const tokensTable = document.getElementById("tokens-table");
-            if (tokensTable) {
-                tokensTable.innerHTML =
-                    '<div class="bg-red-50 border border-red-300 text-red-700 px-4 py-3 rounded dark:bg-red-900 dark:border-red-600 dark:text-red-200">' +
-                    "<strong>Failed to load tokens.</strong> Network error — check your connection and " +
-                    '<button type="button" data-action="retry-tokens" class="underline font-medium">retry</button>.</div>';
-                const retryBtn = tokensTable.querySelector(
-                    '[data-action="retry-tokens"]',
-                );
-                if (retryBtn) {
-                    retryBtn.addEventListener("click", () =>
-                        loadTokensList(true),
-                    );
-                }
-            }
-        });
-    }
 }
 
 /**
@@ -22052,40 +20819,20 @@ async function createToken(form) {
         scope.usage_limits = {};
         payload.scope = scope;
 
-        const requestHeaders = await getAuthHeaders(true);
         const response = await fetchWithTimeout(`${window.ROOT_PATH}/tokens`, {
             method: "POST",
-            headers: requestHeaders,
+            headers: {
+                Authorization: `Bearer ${await getAuthToken()}`,
+                "Content-Type": "application/json",
+            },
             body: JSON.stringify(payload),
         });
 
         if (!response.ok) {
-            let errorMsg = await parseErrorResponse(
+            const errorMsg = await parseErrorResponse(
                 response,
                 `Failed to create token (${response.status})`,
             );
-
-            // Common conflict path: duplicate token name (same user + same team scope).
-            const genericCreateTokenError =
-                "Unable to complete the operation. Please try again.";
-            if (
-                response.status === 409 &&
-                errorMsg === genericCreateTokenError
-            ) {
-                const scopeLabel = currentTeamId
-                    ? "the selected team"
-                    : "All Teams (public-only)";
-                errorMsg = `Token name already exists in ${scopeLabel}. Choose a different token name.`;
-            }
-            if (
-                response.status === 400 &&
-                typeof errorMsg === "string" &&
-                errorMsg.startsWith("Team not found:")
-            ) {
-                errorMsg =
-                    "Selected team is no longer available. Switch the header selector to All Teams and try again.";
-            }
-
             throw new Error(errorMsg);
         }
 
@@ -22093,34 +20840,12 @@ async function createToken(form) {
         showTokenCreatedModal(result);
         form.reset();
 
-        // Clear any lingering inline error
-        const inlineMessagesSuccess = document.getElementById(
-            "token-creation-messages",
-        );
-        if (inlineMessagesSuccess) {
-            inlineMessagesSuccess.innerHTML = "";
-        }
-
         // Show appropriate success message
         const tokenType = currentTeamId ? "team-scoped" : "public-only";
         showNotification(`${tokenType} token created successfully!`, "success");
     } catch (error) {
         console.error("Error creating token:", error);
         showNotification(`Error creating token: ${error.message}`, "error");
-        // Also show inline near the form — the toast may be missed if the user scrolled
-        const inlineMessages = document.getElementById(
-            "token-creation-messages",
-        );
-        if (inlineMessages) {
-            inlineMessages.innerHTML =
-                '<div class="bg-red-50 border border-red-300 text-red-700 px-4 py-3 rounded dark:bg-red-900 dark:border-red-600 dark:text-red-200">' +
-                "<strong>Failed to create token:</strong> " +
-                escapeHtml(error.message) +
-                "</div>";
-            setTimeout(function () {
-                inlineMessages.innerHTML = "";
-            }, 15000);
-        }
     } finally {
         submitButton.textContent = originalText;
         submitButton.disabled = false;
@@ -22177,7 +20902,7 @@ function showTokenCreatedModal(tokenData) {
                             id="new-token-value"
                         />
                         <button
-                            data-copy-token-target="new-token-value"
+                            onclick="copyToClipboard('new-token-value')"
                             class="px-3 py-2 bg-indigo-600 text-white text-sm rounded-r-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         >
                             Copy
@@ -22214,22 +20939,6 @@ function showTokenCreatedModal(tokenData) {
             });
         });
 
-    // Bind copy action without relying on inline handlers
-    const copyTokenButton = modal.querySelector("[data-copy-token-target]");
-    if (copyTokenButton) {
-        copyTokenButton.addEventListener("click", function (event) {
-            event.preventDefault();
-            const elementId = event.currentTarget.getAttribute(
-                "data-copy-token-target",
-            );
-            if (elementId) {
-                copyToClipboard(elementId).catch((error) => {
-                    console.warn("Copy token action failed", error);
-                });
-            }
-        });
-    }
-
     // Focus the token input for easy selection
     const tokenInput = modal.querySelector("#new-token-value");
     tokenInput.focus();
@@ -22239,65 +20948,13 @@ function showTokenCreatedModal(tokenData) {
 /**
  * Copy text to clipboard
  */
-async function copyToClipboard(elementId) {
+function copyToClipboard(elementId) {
     const element = document.getElementById(elementId);
-    if (!element) {
-        return;
-    }
-
-    const textToCopy =
-        typeof element.value === "string"
-            ? element.value
-            : (element.textContent || "").trim();
-
-    const fallbackCopy = () => {
-        if (typeof element.focus === "function") {
-            element.focus();
-        }
-        if (typeof element.select === "function") {
-            element.select();
-        }
-        if (typeof element.setSelectionRange === "function") {
-            element.setSelectionRange(0, textToCopy.length);
-        }
-
-        if (typeof document.execCommand !== "function") {
-            return false;
-        }
-        try {
-            return document.execCommand("copy");
-        } catch (error) {
-            console.warn("Fallback copy failed", error);
-            return false;
-        }
-    };
-
-    if (!textToCopy) {
-        showNotification("No token available to copy", "error");
-        return;
-    }
-
-    const hasClipboardApi =
-        typeof navigator !== "undefined" &&
-        navigator.clipboard &&
-        typeof navigator.clipboard.writeText === "function";
-
-    if (hasClipboardApi) {
-        try {
-            await navigator.clipboard.writeText(textToCopy);
-            showNotification("Token copied to clipboard", "success");
-            return;
-        } catch (error) {
-            console.warn("Clipboard API copy failed, trying fallback", error);
-        }
-    }
-
-    if (fallbackCopy()) {
+    if (element) {
+        element.select();
+        document.execCommand("copy");
         showNotification("Token copied to clipboard", "success");
-        return;
     }
-
-    showNotification("Failed to copy token. Please copy it manually.", "error");
 }
 
 /**
@@ -22313,12 +20970,14 @@ async function revokeToken(tokenId, tokenName) {
     }
 
     try {
-        const requestHeaders = await getAuthHeaders(true);
         const response = await fetchWithTimeout(
             `${window.ROOT_PATH}/tokens/${tokenId}`,
             {
                 method: "DELETE",
-                headers: requestHeaders,
+                headers: {
+                    Authorization: `Bearer ${await getAuthToken()}`,
+                    "Content-Type": "application/json",
+                },
                 body: JSON.stringify({
                     reason: "Revoked by user via admin interface",
                 }),
@@ -22346,11 +21005,13 @@ async function revokeToken(tokenId, tokenName) {
  */
 async function viewTokenUsage(tokenId) {
     try {
-        const requestHeaders = await getAuthHeaders(true);
         const response = await fetchWithTimeout(
             `${window.ROOT_PATH}/tokens/${tokenId}/usage`,
             {
-                headers: requestHeaders,
+                headers: {
+                    Authorization: `Bearer ${await getAuthToken()}`,
+                    "Content-Type": "application/json",
+                },
             },
         );
 
@@ -22380,7 +21041,7 @@ function showUsageStatsModal(stats) {
         <div class="relative top-20 mx-auto p-5 border w-11/12 max-w-2xl shadow-lg rounded-md bg-white dark:bg-gray-800">
             <div class="flex items-center justify-between mb-4">
                 <h3 class="text-lg font-medium text-gray-900 dark:text-white">Token Usage Statistics (Last ${stats.period_days} Days)</h3>
-                <button data-action="close-stats-modal" class="text-gray-400 hover:text-gray-600">
+                <button onclick="this.closest('.fixed').remove()" class="text-gray-400 hover:text-gray-600">
                     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
                     </svg>
@@ -22435,7 +21096,7 @@ function showUsageStatsModal(stats) {
 
             <div class="flex justify-end">
                 <button
-                    data-action="close-stats-modal"
+                    onclick="this.closest('.fixed').remove()"
                     class="px-4 py-2 bg-gray-600 text-white rounded-md hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-gray-500"
                 >
                     Close
@@ -22443,13 +21104,6 @@ function showUsageStatsModal(stats) {
             </div>
         </div>
     `;
-
-    // Attach close listeners (inline onclick is stripped by innerHTML sanitizer)
-    modal
-        .querySelectorAll('[data-action="close-stats-modal"]')
-        .forEach((btn) => {
-            btn.addEventListener("click", () => modal.remove());
-        });
 
     document.body.appendChild(modal);
 }
@@ -22733,24 +21387,6 @@ async function getAuthToken() {
 }
 
 /**
- * Build auth headers for API requests.
- * Avoids sending an empty Bearer header when token is not JS-readable (e.g., HttpOnly cookie auth).
- */
-async function getAuthHeaders(includeJsonContentType = false) {
-    const headers = {};
-    if (includeJsonContentType) {
-        headers["Content-Type"] = "application/json";
-    }
-
-    const token = await getAuthToken();
-    if (token) {
-        headers.Authorization = `Bearer ${token}`;
-    }
-
-    return headers;
-}
-
-/**
  * Fetch helper that always includes auth context.
  * Ensures HTTP-only cookies are sent even when JS cannot read them.
  */
@@ -22785,51 +21421,11 @@ window.copyToClipboard = copyToClipboard;
 /**
  * Show user edit modal and load edit form
  */
-async function showUserEditModal(userEmail) {
+function showUserEditModal(userEmail) {
     const modal = document.getElementById("user-edit-modal");
-    const modalContent = document.getElementById("user-edit-modal-content");
-    if (!modal || !modalContent || !userEmail) {
-        return;
-    }
-
-    modalContent.innerHTML = `
-        <div class="flex items-center justify-center py-8 text-sm text-gray-500 dark:text-gray-400">
-            Loading user details...
-        </div>
-    `;
-
     if (modal) {
         modal.style.display = "block";
         modal.classList.remove("hidden");
-    }
-
-    const rootPath = window.ROOT_PATH || "";
-    const url = `${rootPath}/admin/users/${encodeURIComponent(userEmail)}/edit`;
-
-    try {
-        if (window.htmx && typeof window.htmx.ajax === "function") {
-            await window.htmx.ajax("GET", url, {
-                target: "#user-edit-modal-content",
-                swap: "innerHTML",
-            });
-            return;
-        }
-
-        const response = await fetchWithAuth(url, { method: "GET" });
-        if (!response.ok) {
-            throw new Error(
-                `Failed to load user edit form (${response.status} ${response.statusText})`,
-            );
-        }
-
-        modalContent.innerHTML = await response.text();
-    } catch (error) {
-        console.error("Error loading user edit form:", error);
-        modalContent.innerHTML = `
-            <div class="p-4 text-sm text-red-600 dark:text-red-400">
-                Failed to load user details.
-            </div>
-        `;
     }
 }
 
@@ -23803,7 +22399,7 @@ function displayPublicTeams(teams) {
                     ${team.member_count} members
                 </div>
                 <button
-                    data-action="request-join" data-team-id="${escapeHtml(team.id)}"
+                    onclick="requestToJoinTeam('${escapeHtml(team.id)}')"
                     class="px-3 py-2 border border-transparent text-sm leading-4 font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
                 >
                     Request to Join
@@ -23819,15 +22415,6 @@ function displayPublicTeams(teams) {
             ${teamsHtml}
         </div>
     `;
-
-    // Attach click listeners (inline onclick stripped by innerHTML sanitizer)
-    container
-        .querySelectorAll('[data-action="request-join"]')
-        .forEach((btn) => {
-            btn.addEventListener("click", () =>
-                requestToJoinTeam(btn.dataset.teamId),
-            );
-        });
 }
 
 /**
@@ -24238,15 +22825,15 @@ function displayImportPreview(preview) {
         <!-- Selection Controls -->
         <div class="flex justify-between items-center mb-4">
             <div class="space-x-4">
-                <button data-action="select-all"
+                <button onclick="selectAllItems()"
                         class="text-sm text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 underline">
                     Select All
                 </button>
-                <button data-action="select-none"
+                <button onclick="selectNoneItems()"
                         class="text-sm text-gray-600 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-300 underline">
                     Select None
                 </button>
-                <button data-action="select-custom"
+                <button onclick="selectOnlyCustom()"
                         class="text-sm text-green-600 dark:text-green-400 hover:text-green-800 dark:hover:text-green-300 underline">
                     Custom Items Only
                 </button>
@@ -24274,7 +22861,7 @@ function displayImportPreview(preview) {
                                 <input type="checkbox"
                                        class="gateway-checkbox mt-1 mr-3"
                                        data-gateway="${gatewayName}"
-                                       data-action="update-count">
+                                       onchange="updateSelectionCount()">
                                 <div class="flex-1">
                                     <div class="font-medium text-gray-900 dark:text-white">
                                         ${bundle.gateway.name}
@@ -24327,7 +22914,7 @@ function displayImportPreview(preview) {
                                            class="item-checkbox mt-1 mr-3"
                                            data-type="${entityType}"
                                            data-id="${item.id}"
-                                           data-action="update-count">
+                                           onchange="updateSelectionCount()">
                                     <div class="flex-1">
                                         <div class="text-sm font-medium text-gray-900 dark:text-white">
                                             ${item.name}
@@ -24382,48 +22969,23 @@ function displayImportPreview(preview) {
 
         <!-- Action Buttons -->
         <div class="flex justify-between pt-6 border-t border-gray-200 dark:border-gray-700">
-            <button data-action="reset-selection"
+            <button onclick="resetImportSelection()"
                     class="px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-md hover:bg-gray-50 dark:hover:bg-gray-700">
                 🔄 Reset Selection
             </button>
 
             <div class="space-x-3">
-                <button data-action="preview-selected"
+                <button onclick="handleSelectiveImport(true)"
                         class="px-4 py-2 text-sm font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-900 border border-blue-200 dark:border-blue-800 rounded-md hover:bg-blue-100 dark:hover:bg-blue-800">
                     🧪 Preview Selected
                 </button>
-                <button data-action="import-selected"
+                <button onclick="handleSelectiveImport(false)"
                         class="px-4 py-2 text-sm font-medium text-white bg-green-600 border border-transparent rounded-md hover:bg-green-700">
                     ✅ Import Selected Items
                 </button>
             </div>
         </div>
     `;
-
-    // Attach event listeners (inline onclick/onchange is stripped by innerHTML sanitizer)
-    previewContainer
-        .querySelector('[data-action="select-all"]')
-        ?.addEventListener("click", () => selectAllItems());
-    previewContainer
-        .querySelector('[data-action="select-none"]')
-        ?.addEventListener("click", () => selectNoneItems());
-    previewContainer
-        .querySelector('[data-action="select-custom"]')
-        ?.addEventListener("click", () => selectOnlyCustom());
-    previewContainer
-        .querySelector('[data-action="reset-selection"]')
-        ?.addEventListener("click", () => resetImportSelection());
-    previewContainer
-        .querySelector('[data-action="preview-selected"]')
-        ?.addEventListener("click", () => handleSelectiveImport(true));
-    previewContainer
-        .querySelector('[data-action="import-selected"]')
-        ?.addEventListener("click", () => handleSelectiveImport(false));
-    previewContainer
-        .querySelectorAll('[data-action="update-count"]')
-        .forEach((cb) => {
-            cb.addEventListener("change", () => updateSelectionCount());
-        });
 
     // Store preview data and show preview section
     window.currentImportPreview = preview;
@@ -24626,22 +23188,11 @@ function resetImportSelection() {
         "gateways",
         "catalog",
     ];
-    const SECTION_HIDE_KEY_OVERRIDES = {
-        catalog: "servers",
-    };
-
-    function isSectionHidden(sectionName) {
-        const hideKey = SECTION_HIDE_KEY_OVERRIDES[sectionName] || sectionName;
-        return getUiHiddenSections().has(hideKey);
-    }
 
     // Save initial markup on first full load so we can restore exactly if needed
     document.addEventListener("DOMContentLoaded", () => {
         window.__initialSectionMarkup = window.__initialSectionMarkup || {};
         SECTION_NAMES.forEach((s) => {
-            if (isSectionHidden(s)) {
-                return;
-            }
             const el = document.getElementById(`${s}-section`);
             if (el && !(s in window.__initialSectionMarkup)) {
                 // store the exact innerHTML produced by the server initially
@@ -24821,7 +23372,7 @@ function resetImportSelection() {
             "prompts",
             "servers",
             "gateways",
-        ].filter((sectionName) => !isSectionHidden(sectionName));
+        ];
 
         sections.forEach((section) => {
             const header = document.querySelector(
@@ -24873,7 +23424,7 @@ function resetImportSelection() {
             "prompts",
             "servers",
             "gateways",
-        ].filter((sectionName) => !isSectionHidden(sectionName));
+        ];
 
         // ensure there is a ROOT_PATH set
         if (!window.ROOT_PATH) {
@@ -25732,7 +24283,7 @@ async function loadVirtualServersForChat() {
                 <div class="server-item relative p-3 border rounded-lg cursor-pointer transition-colors
                     ${llmChatState.selectedServerId === server.id ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-900" : "border-gray-200 dark:border-gray-600 hover:border-indigo-300 dark:hover:border-indigo-600"}
                     ${!isActive ? "opacity-50" : ""}"
-                    data-action="select-server" data-server-id="${server.id}" data-server-name="${escapeHtml(server.name)}" data-is-active="${isActive}" data-requires-token="${requiresToken}" data-visibility="${visibility}"
+                    onclick="selectServerForChat('${server.id}', '${escapeHtml(server.name)}', ${isActive}, ${requiresToken}, '${visibility}')"
                     style="position: relative;">
 
                     ${
@@ -25785,21 +24336,6 @@ async function loadVirtualServersForChat() {
                 }
             });
         });
-
-        // Attach click listeners (inline onclick stripped by innerHTML sanitizer)
-        serversList
-            .querySelectorAll('[data-action="select-server"]')
-            .forEach((item) => {
-                item.addEventListener("click", () => {
-                    selectServerForChat(
-                        item.dataset.serverId,
-                        item.dataset.serverName,
-                        item.dataset.isActive === "true",
-                        item.dataset.requiresToken === "true",
-                        item.dataset.visibility,
-                    );
-                });
-            });
     } catch (error) {
         console.error("Error loading servers for chat:", error);
         serversList.innerHTML =
@@ -25812,6 +24348,7 @@ async function loadVirtualServersForChat() {
 /**
  * Select a server for chat
  */
+// eslint-disable-next-line no-unused-vars
 async function selectServerForChat(
     serverId,
     serverName,
@@ -25872,7 +24409,7 @@ async function selectServerForChat(
     // Update UI to show selected server in dropdown list
     const serverItems = document.querySelectorAll(".server-item");
     serverItems.forEach((item) => {
-        if (item.dataset.serverId === serverId) {
+        if (item.onclick.toString().includes(serverId)) {
             item.classList.add(
                 "border-indigo-500",
                 "bg-indigo-50",
@@ -27623,21 +26160,13 @@ function initializeChatInputResize() {
  */
 async function serverSideToolSearch(searchTerm) {
     const container = document.getElementById("associatedTools");
-    const { msg: noResultsMessage, span: searchQuerySpan } =
-        ensureNoResultsElement(
-            "associatedTools",
-            "noToolsMessage",
-            "searchQueryTools",
-            "tool",
-        );
+    const noResultsMessage = safeGetElement("noToolsMessage", true);
+    const searchQuerySpan = safeGetElement("searchQueryTools", true);
 
     if (!container) {
         console.error("associatedTools container not found");
         return;
     }
-
-    // Ensure container is visible (may have been hidden by a previous no-results search)
-    container.style.display = "";
 
     // Get selected gateway IDs to maintain filtering
     const selectedGatewayIds = getSelectedGatewayIds
@@ -27646,18 +26175,101 @@ async function serverSideToolSearch(searchTerm) {
     const gatewayIdParam =
         selectedGatewayIds.length > 0 ? selectedGatewayIds.join(",") : "";
 
-    // Flush current DOM state into the persistent selection store before clearing the container
-    const toolSel = getEditSelections("associatedTools");
-    container
-        .querySelectorAll('input[name="associatedTools"]')
-        .forEach((cb) => {
-            const value = String(cb.value);
-            if (cb.checked) {
-                toolSel.add(value);
-            } else {
-                toolSel.delete(value);
+    console.log(
+        `[Tool Search] Searching with gateway filter: ${gatewayIdParam || "none (showing all)"}`,
+    );
+
+    // --- DOM instrumentation for debugging replacement during searches ---
+    // Assign a stable debug id to the container (persists through innerHTML swaps
+    // but will change if the element is replaced). Observe the parent node for
+    // childList mutations and log if the container is removed or replaced.
+    let _domInstrObserver = null;
+    let _domInstrId = null;
+    try {
+        if (!container.dataset.debugNodeId) {
+            container.dataset.debugNodeId = `dbg-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+        }
+        _domInstrId = container.dataset.debugNodeId;
+        console.info(
+            `[DOM-INSTRUMENT] serverSideToolSearch start for #associatedTools debugId=${_domInstrId} searchTerm='${searchTerm}'`,
+        );
+
+        const parentNode = container.parentNode;
+        if (parentNode) {
+            _domInstrObserver = new MutationObserver((mutationsList) => {
+                for (const mut of mutationsList) {
+                    if (mut.type === "childList") {
+                        const current =
+                            document.getElementById("associatedTools");
+                        if (!current) {
+                            console.warn(
+                                `[DOM-INSTRUMENT] associatedTools element REMOVED during search (original debugId=${_domInstrId})`,
+                                mut,
+                            );
+                        } else {
+                            const curId = current.dataset.debugNodeId || null;
+                            if (curId !== _domInstrId) {
+                                console.warn(
+                                    `[DOM-INSTRUMENT] associatedTools element REPLACED during search. original=${_domInstrId} current=${curId}`,
+                                    mut,
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+            try {
+                _domInstrObserver.observe(parentNode, { childList: true });
+            } catch (e) {
+                console.error(
+                    "[DOM-INSTRUMENT] Failed to observe parent node for associatedTools:",
+                    e,
+                );
             }
-        });
+        }
+    } catch (e) {
+        console.error("[DOM-INSTRUMENT] setup error:", e);
+    }
+
+    // Persist current selections to window fallback AND data attribute before we replace/clear the container
+    let persistedToolIds = [];
+    try {
+        // First get from data attribute if it exists
+        const dataAttr = container.getAttribute("data-selected-tools");
+        if (dataAttr) {
+            try {
+                const parsed = JSON.parse(dataAttr);
+                if (Array.isArray(parsed)) {
+                    persistedToolIds = parsed.slice();
+                }
+            } catch (e) {
+                console.error("Error parsing data-selected-tools:", e);
+            }
+        }
+
+        // Then merge with currently checked items (important for search results)
+        const currentChecked = Array.from(
+            container.querySelectorAll('input[type="checkbox"]:checked'),
+        ).map((cb) => cb.value);
+        const merged = new Set([...persistedToolIds, ...currentChecked]);
+        persistedToolIds = Array.from(merged);
+
+        // Update both the window fallback and the container attribute
+        window._selectedAssociatedTools = persistedToolIds.slice();
+        if (persistedToolIds.length > 0) {
+            container.setAttribute(
+                "data-selected-tools",
+                JSON.stringify(persistedToolIds),
+            );
+        }
+
+        console.log(
+            `[Tool Search] Persisted ${persistedToolIds.length} tool selections before search:`,
+            persistedToolIds,
+        );
+    } catch (e) {
+        console.error("Error capturing current selections before search:", e);
+    }
 
     // Show loading state
     container.innerHTML = `
@@ -27673,20 +26285,9 @@ async function serverSideToolSearch(searchTerm) {
     if (searchTerm.trim() === "") {
         // If search term is empty, reload the default tool list with gateway filter
         try {
-            let toolsUrl = gatewayIdParam
+            const toolsUrl = gatewayIdParam
                 ? `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector`;
-
-            // Respect View Public checkbox state: include team_id only when unchecked
-            const viewPublicCb = document.getElementById(
-                "add-server-view-public",
-            );
-            const urlTeamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            if (urlTeamId && (!viewPublicCb || !viewPublicCb.checked)) {
-                toolsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
-            }
 
             console.log(
                 `[Tool Search] Loading default tools with URL: ${toolsUrl}`,
@@ -27696,8 +26297,60 @@ async function serverSideToolSearch(searchTerm) {
             if (response.ok) {
                 const html = await response.text();
 
+                // Preserve the data-selected-tools attribute before replacing innerHTML
+                let persistedToolIds = [];
+                try {
+                    const dataAttr = container.getAttribute(
+                        "data-selected-tools",
+                    );
+                    if (dataAttr) {
+                        try {
+                            const parsed = JSON.parse(dataAttr);
+                            if (Array.isArray(parsed)) {
+                                persistedToolIds = parsed.slice();
+                            }
+                        } catch (e) {
+                            console.error(
+                                "Error parsing data-selected-tools before clearing search:",
+                                e,
+                            );
+                        }
+                    }
+
+                    // Merge with currently checked items
+                    const currentChecked = Array.from(
+                        container.querySelectorAll(
+                            'input[type="checkbox"]:checked',
+                        ),
+                    ).map((cb) => cb.value);
+                    const merged = new Set([
+                        ...persistedToolIds,
+                        ...currentChecked,
+                    ]);
+                    persistedToolIds = Array.from(merged);
+
+                    // Update window fallback
+                    window._selectedAssociatedTools = persistedToolIds.slice();
+                } catch (e) {
+                    console.error(
+                        "Error capturing current tool selections before clearing search:",
+                        e,
+                    );
+                }
+
                 container.innerHTML = html;
 
+                // Immediately restore the data-selected-tools attribute after innerHTML replacement
+                if (persistedToolIds.length > 0) {
+                    container.setAttribute(
+                        "data-selected-tools",
+                        JSON.stringify(persistedToolIds),
+                    );
+                }
+
+                // If the container has been re-rendered server-side and our
+                // `data-selected-tools` attribute was lost, restore from the
+                // global fallback `window._selectedAssociatedTools`.
                 try {
                     updateToolMapping(container);
 
@@ -27711,15 +26364,40 @@ async function serverSideToolSearch(searchTerm) {
                         "clearAllToolsBtn",
                     );
 
-                    if (toolSel.size > 0) {
+                    const dataAttr = container.getAttribute(
+                        "data-selected-tools",
+                    );
+                    let selectedIds = null;
+                    if (dataAttr) {
+                        try {
+                            selectedIds = JSON.parse(dataAttr);
+                        } catch (e) {
+                            console.error(
+                                "Error parsing server data-selected-tools:",
+                                e,
+                            );
+                        }
+                    }
+
+                    if (
+                        (!selectedIds ||
+                            !Array.isArray(selectedIds) ||
+                            selectedIds.length === 0) &&
+                        Array.isArray(window._selectedAssociatedTools)
+                    ) {
+                        selectedIds = window._selectedAssociatedTools.slice();
+                    }
+
+                    if (Array.isArray(selectedIds) && selectedIds.length > 0) {
                         const checkboxes = container.querySelectorAll(
                             'input[name="associatedTools"]',
                         );
                         checkboxes.forEach((cb) => {
-                            if (toolSel.has(String(cb.value))) {
+                            if (selectedIds.includes(cb.value)) {
                                 cb.checked = true;
                             }
                         });
+
                         const firstCb = container.querySelector(
                             'input[type="checkbox"]',
                         );
@@ -27761,11 +26439,7 @@ async function serverSideToolSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
-        // Respect View Public checkbox state: include team_id only when unchecked
-        const addViewPublicCb = document.getElementById(
-            "add-server-view-public",
-        );
-        if (selectedTeamId && (!addViewPublicCb || !addViewPublicCb.checked)) {
+        if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
         }
         const searchUrl = `${window.ROOT_PATH}/admin/tools/search?${params.toString()}`;
@@ -27810,6 +26484,59 @@ async function serverSideToolSearch(searchTerm) {
             });
 
             container.innerHTML = searchResultsHtml;
+            // If server-side didn't provide `data-selected-tools` (or provided
+            // an empty array), restore/merge from the in-memory fallback so
+            // the attribute isn't left empty and selectors can pick it up.
+            try {
+                const existingAttr = container.getAttribute(
+                    "data-selected-tools",
+                );
+                let existingIds = null;
+                if (existingAttr) {
+                    try {
+                        existingIds = JSON.parse(existingAttr);
+                    } catch (e) {
+                        console.error(
+                            "Error parsing existing data-selected-tools after search insert:",
+                            e,
+                        );
+                    }
+                }
+
+                if (
+                    (!existingIds ||
+                        !Array.isArray(existingIds) ||
+                        existingIds.length === 0) &&
+                    Array.isArray(window._selectedAssociatedTools) &&
+                    window._selectedAssociatedTools.length > 0
+                ) {
+                    // Write a merged view back to the container attribute so
+                    // subsequent init/observers see the selection
+                    container.setAttribute(
+                        "data-selected-tools",
+                        JSON.stringify(window._selectedAssociatedTools.slice()),
+                    );
+                } else if (
+                    Array.isArray(existingIds) &&
+                    Array.isArray(window._selectedAssociatedTools) &&
+                    window._selectedAssociatedTools.length > 0
+                ) {
+                    // Merge the two sets to avoid losing either
+                    const merged = new Set([
+                        ...(existingIds || []),
+                        ...window._selectedAssociatedTools,
+                    ]);
+                    container.setAttribute(
+                        "data-selected-tools",
+                        JSON.stringify(Array.from(merged)),
+                    );
+                }
+            } catch (e) {
+                console.error(
+                    "Error restoring data-selected-tools attribute after inserting search results:",
+                    e,
+                );
+            }
 
             // Update tool mapping with search results
             updateToolMapping(container);
@@ -27825,23 +26552,59 @@ async function serverSideToolSearch(searchTerm) {
                     "clearAllToolsBtn",
                 );
 
-                if (toolSel.size > 0) {
-                    const checkboxes = container.querySelectorAll(
-                        'input[name="associatedTools"]',
+                // Restore any previously selected tool IDs stored on the container
+                try {
+                    const dataAttr = container.getAttribute(
+                        "data-selected-tools",
                     );
-                    checkboxes.forEach((cb) => {
-                        if (toolSel.has(String(cb.value))) {
-                            cb.checked = true;
+                    let selectedIds = null;
+                    if (dataAttr) {
+                        try {
+                            selectedIds = JSON.parse(dataAttr);
+                        } catch (e) {
+                            console.error(
+                                "Error parsing data-selected-tools:",
+                                e,
+                            );
                         }
-                    });
-                    const firstCb = container.querySelector(
-                        'input[type="checkbox"]',
-                    );
-                    if (firstCb) {
-                        firstCb.dispatchEvent(
-                            new Event("change", { bubbles: true }),
-                        );
                     }
+
+                    // If parsed attribute is missing or an empty array, fall back
+                    // to the in-memory `window._selectedAssociatedTools` saved earlier.
+                    if (
+                        (!selectedIds ||
+                            !Array.isArray(selectedIds) ||
+                            selectedIds.length === 0) &&
+                        Array.isArray(window._selectedAssociatedTools)
+                    ) {
+                        selectedIds = window._selectedAssociatedTools.slice();
+                    }
+
+                    if (Array.isArray(selectedIds) && selectedIds.length > 0) {
+                        const checkboxes = container.querySelectorAll(
+                            'input[name="associatedTools"]',
+                        );
+                        checkboxes.forEach((cb) => {
+                            if (selectedIds.includes(cb.value)) {
+                                cb.checked = true;
+                            }
+                        });
+
+                        // Trigger update so pills/counts refresh
+                        const firstCb = container.querySelector(
+                            'input[type="checkbox"]',
+                        );
+                        if (firstCb) {
+                            firstCb.dispatchEvent(
+                                new Event("change", { bubbles: true }),
+                            );
+                        }
+                    }
+                } catch (e) {
+                    console.error(
+                        "Error restoring data-selected-tools after search:",
+                        e,
+                    );
                 }
             } catch (e) {
                 console.error(
@@ -27857,7 +26620,6 @@ async function serverSideToolSearch(searchTerm) {
         } else {
             // Show no results message
             container.innerHTML = "";
-            container.style.display = "none";
             if (noResultsMessage) {
                 if (searchQuerySpan) {
                     searchQuerySpan.textContent = searchTerm;
@@ -27948,21 +26710,13 @@ function updateResourceMapping(container) {
  */
 async function serverSidePromptSearch(searchTerm) {
     const container = document.getElementById("associatedPrompts");
-    const { msg: noResultsMessage, span: searchQuerySpan } =
-        ensureNoResultsElement(
-            "associatedPrompts",
-            "noPromptsMessage",
-            "searchPromptsQuery",
-            "prompt",
-        );
+    const noResultsMessage = safeGetElement("noPromptsMessage", true);
+    const searchQuerySpan = safeGetElement("searchPromptsQuery", true);
 
     if (!container) {
         console.error("associatedPrompts container not found");
         return;
     }
-
-    // Ensure container is visible (may have been hidden by a previous no-results search)
-    container.style.display = "";
 
     // Get selected gateway IDs to maintain filtering
     const selectedGatewayIds = getSelectedGatewayIds
@@ -27971,18 +26725,33 @@ async function serverSidePromptSearch(searchTerm) {
     const gatewayIdParam =
         selectedGatewayIds.length > 0 ? selectedGatewayIds.join(",") : "";
 
-    // Flush current DOM state into the persistent selection store before clearing the container
-    const promptSel = getEditSelections("associatedPrompts");
-    container
-        .querySelectorAll('input[name="associatedPrompts"]')
-        .forEach((cb) => {
-            const value = String(cb.value);
-            if (cb.checked) {
-                promptSel.add(value);
-            } else {
-                promptSel.delete(value);
-            }
-        });
+    console.log(
+        `[Prompt Search] Searching with gateway filter: ${gatewayIdParam || "none (showing all)"}`,
+    );
+
+    // Persist current selections to window fallback before we replace/clear the container
+    try {
+        const currentChecked = Array.from(
+            container.querySelectorAll('input[type="checkbox"]:checked'),
+        ).map((cb) => cb.value);
+        if (
+            !Array.isArray(window._selectedAssociatedPrompts) ||
+            window._selectedAssociatedPrompts.length === 0
+        ) {
+            window._selectedAssociatedPrompts = currentChecked.slice();
+        } else {
+            const merged = new Set([
+                ...(window._selectedAssociatedPrompts || []),
+                ...currentChecked,
+            ]);
+            window._selectedAssociatedPrompts = Array.from(merged);
+        }
+    } catch (e) {
+        console.error(
+            "Error capturing current prompt selections before search:",
+            e,
+        );
+    }
 
     // Show loading state
     container.innerHTML = `
@@ -27998,20 +26767,9 @@ async function serverSidePromptSearch(searchTerm) {
     if (searchTerm.trim() === "") {
         // If search term is empty, reload the default prompt selector with gateway filter
         try {
-            let promptsUrl = gatewayIdParam
+            const promptsUrl = gatewayIdParam
                 ? `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector`;
-
-            // Respect View Public checkbox state: include team_id only when unchecked
-            const viewPublicCb = document.getElementById(
-                "add-server-view-public",
-            );
-            const urlTeamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            if (urlTeamId && (!viewPublicCb || !viewPublicCb.checked)) {
-                promptsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
-            }
 
             console.log(
                 `[Prompt Search] Loading default prompts with URL: ${promptsUrl}`,
@@ -28022,15 +26780,39 @@ async function serverSidePromptSearch(searchTerm) {
                 const html = await response.text();
                 container.innerHTML = html;
 
-                // Populate prompt mapping for pill display names
-                updatePromptMapping(container);
-
                 // Hide no results message
                 if (noResultsMessage) {
                     noResultsMessage.style.display = "none";
                 }
 
                 try {
+                    // Update mapping and ensure persisted selections are applied
+                    // Initialize prompt mapping if needed
+                    // If the server did not supply `data-selected-prompts`, restore from fallback
+                    const dataAttr = container.getAttribute(
+                        "data-selected-prompts",
+                    );
+                    let selectedIds = null;
+                    if (dataAttr) {
+                        try {
+                            selectedIds = JSON.parse(dataAttr);
+                        } catch (e) {
+                            console.error(
+                                "Error parsing server data-selected-prompts:",
+                                e,
+                            );
+                        }
+                    }
+
+                    if (
+                        (!selectedIds ||
+                            !Array.isArray(selectedIds) ||
+                            selectedIds.length === 0) &&
+                        Array.isArray(window._selectedAssociatedPrompts)
+                    ) {
+                        selectedIds = window._selectedAssociatedPrompts.slice();
+                    }
+
                     initPromptSelect(
                         "associatedPrompts",
                         "selectedPromptsPills",
@@ -28040,12 +26822,12 @@ async function serverSidePromptSearch(searchTerm) {
                         "clearAllPromptsBtn",
                     );
 
-                    if (promptSel.size > 0) {
+                    if (Array.isArray(selectedIds) && selectedIds.length > 0) {
                         const checkboxes = container.querySelectorAll(
                             'input[name="associatedPrompts"]',
                         );
                         checkboxes.forEach((cb) => {
-                            if (promptSel.has(String(cb.value))) {
+                            if (selectedIds.includes(cb.value)) {
                                 cb.checked = true;
                             }
                         });
@@ -28085,11 +26867,7 @@ async function serverSidePromptSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
-        // Respect View Public checkbox state: include team_id only when unchecked
-        const addViewPublicCb = document.getElementById(
-            "add-server-view-public",
-        );
-        if (selectedTeamId && (!addViewPublicCb || !addViewPublicCb.checked)) {
+        if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
         }
         const searchUrl = `${window.ROOT_PATH}/admin/prompts/search?${params.toString()}`;
@@ -28130,10 +26908,58 @@ async function serverSidePromptSearch(searchTerm) {
                 `;
             });
 
-            container.innerHTML = searchResultsHtml;
+            // Before initializing, ensure any persisted selections are merged into the container
+            try {
+                const existingAttr = container.getAttribute(
+                    "data-selected-prompts",
+                );
+                let existingIds = null;
+                if (existingAttr) {
+                    try {
+                        existingIds = JSON.parse(existingAttr);
+                    } catch (e) {
+                        console.error(
+                            "Error parsing existing data-selected-prompts after search insert:",
+                            e,
+                        );
+                    }
+                }
 
-            // Populate prompt mapping for pill display names
-            updatePromptMapping(container);
+                if (
+                    (!existingIds ||
+                        !Array.isArray(existingIds) ||
+                        existingIds.length === 0) &&
+                    Array.isArray(window._selectedAssociatedPrompts) &&
+                    window._selectedAssociatedPrompts.length > 0
+                ) {
+                    container.setAttribute(
+                        "data-selected-prompts",
+                        JSON.stringify(
+                            window._selectedAssociatedPrompts.slice(),
+                        ),
+                    );
+                } else if (
+                    Array.isArray(existingIds) &&
+                    Array.isArray(window._selectedAssociatedPrompts) &&
+                    window._selectedAssociatedPrompts.length > 0
+                ) {
+                    const merged = new Set([
+                        ...(existingIds || []),
+                        ...window._selectedAssociatedPrompts,
+                    ]);
+                    container.setAttribute(
+                        "data-selected-prompts",
+                        JSON.stringify(Array.from(merged)),
+                    );
+                }
+            } catch (e) {
+                console.error(
+                    "Error restoring data-selected-prompts attribute after inserting search results:",
+                    e,
+                );
+            }
+
+            container.innerHTML = searchResultsHtml;
 
             // Initialize prompt select mapping
             initPromptSelect(
@@ -28145,31 +26971,11 @@ async function serverSidePromptSearch(searchTerm) {
                 "clearAllPromptsBtn",
             );
 
-            if (promptSel.size > 0) {
-                const checkboxes = container.querySelectorAll(
-                    'input[name="associatedPrompts"]',
-                );
-                checkboxes.forEach((cb) => {
-                    if (promptSel.has(String(cb.value))) {
-                        cb.checked = true;
-                    }
-                });
-                const firstCb = container.querySelector(
-                    'input[type="checkbox"]',
-                );
-                if (firstCb) {
-                    firstCb.dispatchEvent(
-                        new Event("change", { bubbles: true }),
-                    );
-                }
-            }
-
             if (noResultsMessage) {
                 noResultsMessage.style.display = "none";
             }
         } else {
             container.innerHTML = "";
-            container.style.display = "none";
             if (noResultsMessage) {
                 if (searchQuerySpan) {
                     searchQuerySpan.textContent = searchTerm;
@@ -28192,21 +26998,13 @@ async function serverSidePromptSearch(searchTerm) {
  */
 async function serverSideResourceSearch(searchTerm) {
     const container = document.getElementById("associatedResources");
-    const { msg: noResultsMessage, span: searchQuerySpan } =
-        ensureNoResultsElement(
-            "associatedResources",
-            "noResourcesMessage",
-            "searchResourcesQuery",
-            "resource",
-        );
+    const noResultsMessage = safeGetElement("noResourcesMessage", true);
+    const searchQuerySpan = safeGetElement("searchResourcesQuery", true);
 
     if (!container) {
         console.error("associatedResources container not found");
         return;
     }
-
-    // Ensure container is visible (may have been hidden by a previous no-results search)
-    container.style.display = "";
 
     // Get selected gateway IDs to maintain filtering
     const selectedGatewayIds = getSelectedGatewayIds
@@ -28215,18 +27013,33 @@ async function serverSideResourceSearch(searchTerm) {
     const gatewayIdParam =
         selectedGatewayIds.length > 0 ? selectedGatewayIds.join(",") : "";
 
-    // Flush current DOM state into the persistent selection store before clearing the container
-    const resSel = getEditSelections("associatedResources");
-    container
-        .querySelectorAll('input[name="associatedResources"]')
-        .forEach((cb) => {
-            const value = String(cb.value);
-            if (cb.checked) {
-                resSel.add(value);
-            } else {
-                resSel.delete(value);
-            }
-        });
+    console.log(
+        `[Resource Search] Searching with gateway filter: ${gatewayIdParam || "none (showing all)"}`,
+    );
+
+    // Persist current selections to window fallback before we replace/clear the container
+    try {
+        const currentChecked = Array.from(
+            container.querySelectorAll('input[type="checkbox"]:checked'),
+        ).map((cb) => cb.value);
+        if (
+            !Array.isArray(window._selectedAssociatedResources) ||
+            window._selectedAssociatedResources.length === 0
+        ) {
+            window._selectedAssociatedResources = currentChecked.slice();
+        } else {
+            const merged = new Set([
+                ...(window._selectedAssociatedResources || []),
+                ...currentChecked,
+            ]);
+            window._selectedAssociatedResources = Array.from(merged);
+        }
+    } catch (e) {
+        console.error(
+            "Error capturing current resource selections before search:",
+            e,
+        );
+    }
 
     // Show loading state
     container.innerHTML = `
@@ -28242,20 +27055,9 @@ async function serverSideResourceSearch(searchTerm) {
     if (searchTerm.trim() === "") {
         // If search term is empty, reload the default resource selector with gateway filter
         try {
-            let resourcesUrl = gatewayIdParam
+            const resourcesUrl = gatewayIdParam
                 ? `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector`;
-
-            // Respect View Public checkbox state: include team_id only when unchecked
-            const viewPublicCb = document.getElementById(
-                "add-server-view-public",
-            );
-            const urlTeamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            if (urlTeamId && (!viewPublicCb || !viewPublicCb.checked)) {
-                resourcesUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
-            }
 
             console.log(
                 `[Resource Search] Loading default resources with URL: ${resourcesUrl}`,
@@ -28265,12 +27067,41 @@ async function serverSideResourceSearch(searchTerm) {
             if (response.ok) {
                 const html = await response.text();
 
+                // Persist current selections to window fallback before we replace/clear the container
+                try {
+                    const currentChecked = Array.from(
+                        container.querySelectorAll(
+                            'input[type="checkbox"]:checked',
+                        ),
+                    ).map((cb) => cb.value);
+                    if (
+                        !Array.isArray(window._selectedAssociatedResources) ||
+                        window._selectedAssociatedResources.length === 0
+                    ) {
+                        window._selectedAssociatedResources =
+                            currentChecked.slice();
+                    } else {
+                        const merged = new Set([
+                            ...(window._selectedAssociatedResources || []),
+                            ...currentChecked,
+                        ]);
+                        window._selectedAssociatedResources =
+                            Array.from(merged);
+                    }
+                } catch (e) {
+                    console.error(
+                        "Error capturing current resource selections before search:",
+                        e,
+                    );
+                }
+
                 container.innerHTML = html;
 
-                // Populate resource mapping for pill display names
-                updateResourceMapping(container);
-
+                // If the container has been re-rendered server-side and our
+                // `data-selected-resources` attribute was lost, restore from the
+                // global fallback `window._selectedAssociatedResources`.
                 try {
+                    // Initialize resource mapping if needed
                     initResourceSelect(
                         "associatedResources",
                         "selectedResourcesPills",
@@ -28280,15 +27111,41 @@ async function serverSideResourceSearch(searchTerm) {
                         "clearAllResourcesBtn",
                     );
 
-                    if (resSel.size > 0) {
+                    const dataAttr = container.getAttribute(
+                        "data-selected-resources",
+                    );
+                    let selectedIds = null;
+                    if (dataAttr) {
+                        try {
+                            selectedIds = JSON.parse(dataAttr);
+                        } catch (e) {
+                            console.error(
+                                "Error parsing server data-selected-resources:",
+                                e,
+                            );
+                        }
+                    }
+
+                    if (
+                        (!selectedIds ||
+                            !Array.isArray(selectedIds) ||
+                            selectedIds.length === 0) &&
+                        Array.isArray(window._selectedAssociatedResources)
+                    ) {
+                        selectedIds =
+                            window._selectedAssociatedResources.slice();
+                    }
+
+                    if (Array.isArray(selectedIds) && selectedIds.length > 0) {
                         const checkboxes = container.querySelectorAll(
                             'input[name="associatedResources"]',
                         );
                         checkboxes.forEach((cb) => {
-                            if (resSel.has(String(cb.value))) {
+                            if (selectedIds.includes(cb.value)) {
                                 cb.checked = true;
                             }
                         });
+
                         const firstCb = container.querySelector(
                             'input[type="checkbox"]',
                         );
@@ -28325,11 +27182,7 @@ async function serverSideResourceSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
-        // Respect View Public checkbox state: include team_id only when unchecked
-        const addViewPublicCb = document.getElementById(
-            "add-server-view-public",
-        );
-        if (selectedTeamId && (!addViewPublicCb || !addViewPublicCb.checked)) {
+        if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
         }
         const searchUrl = `${window.ROOT_PATH}/admin/resources/search?${params.toString()}`;
@@ -28368,8 +27221,58 @@ async function serverSideResourceSearch(searchTerm) {
 
             container.innerHTML = searchResultsHtml;
 
-            // Populate resource mapping for pill display names
-            updateResourceMapping(container);
+            // Before initializing, ensure any persisted selections are merged into the container
+            try {
+                const existingAttr = container.getAttribute(
+                    "data-selected-resources",
+                );
+                let existingIds = null;
+                if (existingAttr) {
+                    try {
+                        existingIds = JSON.parse(existingAttr);
+                    } catch (e) {
+                        console.error(
+                            "Error parsing existing data-selected-resources after search insert:",
+                            e,
+                        );
+                    }
+                }
+
+                if (
+                    (!existingIds ||
+                        !Array.isArray(existingIds) ||
+                        existingIds.length === 0) &&
+                    Array.isArray(window._selectedAssociatedResources) &&
+                    window._selectedAssociatedResources.length > 0
+                ) {
+                    container.setAttribute(
+                        "data-selected-resources",
+                        JSON.stringify(
+                            window._selectedAssociatedResources.slice(),
+                        ),
+                    );
+                } else if (
+                    Array.isArray(existingIds) &&
+                    Array.isArray(window._selectedAssociatedResources) &&
+                    window._selectedAssociatedResources.length > 0
+                ) {
+                    const merged = new Set([
+                        ...(existingIds || []),
+                        ...window._selectedAssociatedResources,
+                    ]);
+                    container.setAttribute(
+                        "data-selected-resources",
+                        JSON.stringify(Array.from(merged)),
+                    );
+                }
+            } catch (e) {
+                console.error(
+                    "Error restoring data-selected-resources attribute after inserting search results:",
+                    e,
+                );
+            }
+
+            container.innerHTML = searchResultsHtml;
 
             // Initialize Resource select mapping
             initResourceSelect(
@@ -28381,31 +27284,11 @@ async function serverSideResourceSearch(searchTerm) {
                 "clearAllResourcesBtn",
             );
 
-            if (resSel.size > 0) {
-                const checkboxes = container.querySelectorAll(
-                    'input[name="associatedResources"]',
-                );
-                checkboxes.forEach((cb) => {
-                    if (resSel.has(String(cb.value))) {
-                        cb.checked = true;
-                    }
-                });
-                const firstCb = container.querySelector(
-                    'input[type="checkbox"]',
-                );
-                if (firstCb) {
-                    firstCb.dispatchEvent(
-                        new Event("change", { bubbles: true }),
-                    );
-                }
-            }
-
             if (noResultsMessage) {
                 noResultsMessage.style.display = "none";
             }
         } else {
             container.innerHTML = "";
-            container.style.display = "none";
             if (noResultsMessage) {
                 if (searchQuerySpan) {
                     searchQuerySpan.textContent = searchTerm;
@@ -28428,21 +27311,13 @@ async function serverSideResourceSearch(searchTerm) {
  */
 async function serverSideEditToolSearch(searchTerm) {
     const container = document.getElementById("edit-server-tools");
-    const { msg: noResultsMessage, span: searchQuerySpan } =
-        ensureNoResultsElement(
-            "edit-server-tools",
-            "noEditToolsMessage",
-            "searchQueryEditTools",
-            "tool",
-        );
+    const noResultsMessage = safeGetElement("noEditToolsMessage", true);
+    const searchQuerySpan = safeGetElement("searchQueryEditTools", true);
 
     if (!container) {
         console.error("edit-server-tools container not found");
         return;
     }
-
-    // Ensure container is visible (may have been hidden by a previous no-results search)
-    container.style.display = "";
 
     // Get selected gateway IDs to maintain filtering
     const selectedGatewayIds = getSelectedGatewayIds
@@ -28450,6 +27325,10 @@ async function serverSideEditToolSearch(searchTerm) {
         : [];
     const gatewayIdParam =
         selectedGatewayIds.length > 0 ? selectedGatewayIds.join(",") : "";
+
+    console.log(
+        `[Edit Tool Search] Searching with gateway filter: ${gatewayIdParam || "none (showing all)"}`,
+    );
 
     // Persist current selections before we replace/clear the container
     let serverToolsData = null;
@@ -28461,21 +27340,15 @@ async function serverSideEditToolSearch(searchTerm) {
             serverToolsData = dataAttr;
         }
 
-        // Flush DOM state into the persistent store (add-only — unchecks are
-        // handled by ensureEditStoreListeners() event delegation)
-        const toolSel = getEditSelections("edit-server-tools");
-        container
-            .querySelectorAll('input[name="associatedTools"]')
-            .forEach((cb) => {
-                if (cb.checked) {
-                    toolSel.add(String(cb.value));
-                }
-            });
-
-        // Also capture currently checked items (for backward compat with clear-search path)
+        // Also capture currently checked items (important for search results)
         currentCheckedTools = Array.from(
             container.querySelectorAll('input[type="checkbox"]:checked'),
         ).map((cb) => cb.value);
+
+        console.log(
+            `[Edit Tool Search] Persisted ${currentCheckedTools.length} checked tools before search:`,
+            currentCheckedTools,
+        );
     } catch (e) {
         console.error(
             "Error preserving selections before edit tool search:",
@@ -28497,20 +27370,13 @@ async function serverSideEditToolSearch(searchTerm) {
     if (searchTerm.trim() === "") {
         // If search term is empty, reload the default tool selector partial with gateway filter
         try {
-            let toolsUrl = gatewayIdParam
+            const toolsUrl = gatewayIdParam
                 ? `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector`;
 
-            // Respect View Public checkbox state: include team_id only when unchecked
-            const viewPublicCb = document.getElementById(
-                "edit-server-view-public",
+            console.log(
+                `[Edit Tool Search] Loading default tools with URL: ${toolsUrl}`,
             );
-            const urlTeamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            if (urlTeamId && (!viewPublicCb || !viewPublicCb.checked)) {
-                toolsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
-            }
 
             const response = await fetch(toolsUrl);
             if (response.ok) {
@@ -28534,34 +27400,40 @@ async function serverSideEditToolSearch(searchTerm) {
                 // Update tool mapping
                 updateToolMapping(container);
 
-                // Restore checked state from persistent store + data-server-tools + search-checked
+                // Restore checked state for any tools already associated with the server
+                // PLUS any tools that were checked during the search
                 try {
-                    const persistedToolIds =
-                        getEditSelections("edit-server-tools");
                     const dataAttr =
                         container.getAttribute("data-server-tools");
-                    const serverToolNames = new Set();
+                    const toolsToCheck = new Set();
 
+                    // Add server-associated tools
                     if (dataAttr) {
                         const serverTools = JSON.parse(dataAttr);
-                        if (Array.isArray(serverTools)) {
+                        if (
+                            Array.isArray(serverTools) &&
+                            serverTools.length > 0
+                        ) {
                             serverTools.forEach((t) =>
-                                serverToolNames.add(String(t)),
+                                toolsToCheck.add(String(t)),
                             );
                         }
                     }
 
-                    // Also include tools checked during search (backward compat)
+                    // Add tools that were checked during search
                     if (
                         Array.isArray(currentCheckedTools) &&
                         currentCheckedTools.length > 0
                     ) {
                         currentCheckedTools.forEach((t) =>
-                            persistedToolIds.add(String(t)),
+                            toolsToCheck.add(String(t)),
+                        );
+                        console.log(
+                            `[Edit Tool Search] Restoring ${currentCheckedTools.length} tools checked during search`,
                         );
                     }
 
-                    if (persistedToolIds.size > 0 || serverToolNames.size > 0) {
+                    if (toolsToCheck.size > 0) {
                         const checkboxes = container.querySelectorAll(
                             'input[name="associatedTools"]',
                         );
@@ -28572,12 +27444,10 @@ async function serverSideEditToolSearch(searchTerm) {
                                 (window.toolMapping &&
                                     window.toolMapping[cb.value]);
                             if (
-                                persistedToolIds.has(toolId) ||
-                                (toolName &&
-                                    serverToolNames.has(String(toolName)))
+                                toolsToCheck.has(toolId) ||
+                                (toolName && toolsToCheck.has(String(toolName)))
                             ) {
                                 cb.checked = true;
-                                persistedToolIds.add(toolId);
                             }
                         });
 
@@ -28628,17 +27498,14 @@ async function serverSideEditToolSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
-        // Respect View Public checkbox state: include team_id only when unchecked
-        const editViewPublicCb = document.getElementById(
-            "edit-server-view-public",
-        );
-        if (
-            selectedTeamId &&
-            (!editViewPublicCb || !editViewPublicCb.checked)
-        ) {
+        if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
         }
         const searchUrl = `${window.ROOT_PATH}/admin/tools/search?${params.toString()}`;
+
+        console.log(
+            `[Edit Tool Search] Searching tools with URL: ${searchUrl}`,
+        );
 
         const response = await fetch(searchUrl);
 
@@ -28680,47 +27547,43 @@ async function serverSideEditToolSearch(searchTerm) {
             // Update mapping
             updateToolMapping(container);
 
-            // Restore checked state from persistent store + data-server-tools
+            // Restore checked state for any tools already associated with the server
             try {
-                const persistedToolIds = getEditSelections("edit-server-tools");
                 const dataAttr = container.getAttribute("data-server-tools");
-                const serverToolNames = new Set();
-
                 if (dataAttr) {
                     const serverTools = JSON.parse(dataAttr);
-                    if (Array.isArray(serverTools)) {
-                        serverTools.forEach((t) =>
-                            serverToolNames.add(String(t)),
+                    if (Array.isArray(serverTools) && serverTools.length > 0) {
+                        // Normalize serverTools to a set of strings for robust comparison
+                        const serverToolSet = new Set(
+                            serverTools.map((s) => String(s)),
                         );
-                    }
-                }
+                        const checkboxes = container.querySelectorAll(
+                            'input[name="associatedTools"]',
+                        );
+                        checkboxes.forEach((cb) => {
+                            const toolId = cb.value;
+                            const toolName =
+                                cb.getAttribute("data-tool-name") ||
+                                (window.toolMapping &&
+                                    window.toolMapping[cb.value]);
+                            if (
+                                serverToolSet.has(toolId) ||
+                                (toolName &&
+                                    serverToolSet.has(String(toolName)))
+                            ) {
+                                cb.checked = true;
+                            }
+                        });
 
-                if (persistedToolIds.size > 0 || serverToolNames.size > 0) {
-                    const checkboxes = container.querySelectorAll(
-                        'input[name="associatedTools"]',
-                    );
-                    checkboxes.forEach((cb) => {
-                        const toolId = String(cb.value);
-                        const toolName =
-                            cb.getAttribute("data-tool-name") ||
-                            (window.toolMapping && window.toolMapping[toolId]);
-                        const shouldCheck =
-                            persistedToolIds.has(toolId) ||
-                            (toolName && serverToolNames.has(String(toolName)));
-                        if (shouldCheck) {
-                            cb.checked = true;
-                            persistedToolIds.add(toolId);
+                        // Trigger update so pills/counts refresh
+                        const firstCb = container.querySelector(
+                            'input[type="checkbox"]',
+                        );
+                        if (firstCb) {
+                            firstCb.dispatchEvent(
+                                new Event("change", { bubbles: true }),
+                            );
                         }
-                    });
-
-                    // Trigger update so pills/counts refresh
-                    const firstCb = container.querySelector(
-                        'input[type="checkbox"]',
-                    );
-                    if (firstCb) {
-                        firstCb.dispatchEvent(
-                            new Event("change", { bubbles: true }),
-                        );
                     }
                 }
             } catch (e) {
@@ -28747,7 +27610,6 @@ async function serverSideEditToolSearch(searchTerm) {
         } else {
             // Show no results message
             container.innerHTML = "";
-            container.style.display = "none";
             if (noResultsMessage) {
                 if (searchQuerySpan) {
                     searchQuerySpan.textContent = searchTerm;
@@ -28771,21 +27633,13 @@ async function serverSideEditToolSearch(searchTerm) {
  */
 async function serverSideEditPromptsSearch(searchTerm) {
     const container = document.getElementById("edit-server-prompts");
-    const { msg: noResultsMessage, span: searchQuerySpan } =
-        ensureNoResultsElement(
-            "edit-server-prompts",
-            "noEditPromptsMessage",
-            "searchQueryEditPrompts",
-            "prompt",
-        );
+    const noResultsMessage = safeGetElement("noEditPromptsMessage", true);
+    const searchQuerySpan = safeGetElement("searchQueryEditPrompts", true);
 
     if (!container) {
         console.error("edit-server-prompts container not found");
         return;
     }
-
-    // Ensure container is visible (may have been hidden by a previous no-results search)
-    container.style.display = "";
 
     // Get selected gateway IDs to maintain filtering
     const selectedGatewayIds = getSelectedGatewayIds
@@ -28798,24 +27652,14 @@ async function serverSideEditPromptsSearch(searchTerm) {
         `[Edit Prompt Search] Searching with gateway filter: ${gatewayIdParam || "none (showing all)"}`,
     );
 
-    // Flush DOM state into persistent store BEFORE clearing the container
-    // (add-only — unchecks are handled by ensureEditStoreListeners() event delegation)
-    const promptSel = getEditSelections("edit-server-prompts");
-    container
-        .querySelectorAll('input[name="associatedPrompts"]')
-        .forEach((cb) => {
-            if (cb.checked) {
-                promptSel.add(String(cb.value));
-            }
-        });
-
-    // Also capture for backward compat
+    // Capture currently checked prompts BEFORE clearing the container
     const currentlyCheckedPrompts = new Set();
-    container
-        .querySelectorAll('input[name="associatedPrompts"]:checked')
-        .forEach((cb) => {
-            currentlyCheckedPrompts.add(String(cb.value));
-        });
+    const existingCheckboxes = container.querySelectorAll(
+        'input[name="associatedPrompts"]:checked',
+    );
+    existingCheckboxes.forEach((cb) => {
+        currentlyCheckedPrompts.add(cb.value);
+    });
 
     // Show loading state
     container.innerHTML = `
@@ -28831,20 +27675,9 @@ async function serverSideEditPromptsSearch(searchTerm) {
     if (searchTerm.trim() === "") {
         // If search term is empty, reload the default prompts selector partial with gateway filter
         try {
-            let promptsUrl = gatewayIdParam
+            const promptsUrl = gatewayIdParam
                 ? `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector`;
-
-            // Respect View Public checkbox state: include team_id only when unchecked
-            const viewPublicCb = document.getElementById(
-                "edit-server-view-public",
-            );
-            const urlTeamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            if (urlTeamId && (!viewPublicCb || !viewPublicCb.checked)) {
-                promptsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
-            }
 
             console.log(
                 `[Edit Prompt Search] Loading default prompts with URL: ${promptsUrl}`,
@@ -28863,47 +27696,45 @@ async function serverSideEditPromptsSearch(searchTerm) {
                 // Update prompt mapping
                 updatePromptMapping(container);
 
-                // Restore checked state from persistent store + data-server-prompts
+                // Restore checked state for prompts (both original server associations AND newly selected ones)
                 try {
-                    const persistedPromptIds = getEditSelections(
-                        "edit-server-prompts",
-                    );
-                    // Also merge currently checked prompts
-                    currentlyCheckedPrompts.forEach((id) =>
-                        persistedPromptIds.add(String(id)),
-                    );
+                    // Combine original server prompts with currently checked prompts
+                    const allSelectedPrompts = new Set(currentlyCheckedPrompts);
 
                     const dataAttr = container.getAttribute(
                         "data-server-prompts",
                     );
-                    const serverPromptIds = new Set();
                     if (dataAttr) {
                         const serverPrompts = JSON.parse(dataAttr);
                         if (Array.isArray(serverPrompts)) {
                             serverPrompts.forEach((p) =>
-                                serverPromptIds.add(String(p)),
+                                allSelectedPrompts.add(String(p)),
                             );
                         }
                     }
 
-                    if (
-                        persistedPromptIds.size > 0 ||
-                        serverPromptIds.size > 0
-                    ) {
+                    if (allSelectedPrompts.size > 0) {
                         const checkboxes = container.querySelectorAll(
                             'input[name="associatedPrompts"]',
                         );
                         checkboxes.forEach((cb) => {
-                            const promptId = String(cb.value);
+                            const promptId = cb.value;
+                            const promptName =
+                                cb.getAttribute("data-prompt-name") ||
+                                (window.promptMapping &&
+                                    window.promptMapping[cb.value]);
+
+                            // Check by id first (string), then by name as a fallback
                             if (
-                                persistedPromptIds.has(promptId) ||
-                                serverPromptIds.has(promptId)
+                                allSelectedPrompts.has(promptId) ||
+                                (promptName &&
+                                    allSelectedPrompts.has(String(promptName)))
                             ) {
                                 cb.checked = true;
-                                persistedPromptIds.add(promptId);
                             }
                         });
 
+                        // Trigger update so pills/counts refresh
                         const firstCb = container.querySelector(
                             'input[type="checkbox"]',
                         );
@@ -28950,14 +27781,7 @@ async function serverSideEditPromptsSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
-        // Respect View Public checkbox state: include team_id only when unchecked
-        const editViewPublicCb = document.getElementById(
-            "edit-server-view-public",
-        );
-        if (
-            selectedTeamId &&
-            (!editViewPublicCb || !editViewPublicCb.checked)
-        ) {
+        if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
         }
         const searchUrl = `${window.ROOT_PATH}/admin/prompts/search?${params.toString()}`;
@@ -29008,44 +27832,48 @@ async function serverSideEditPromptsSearch(searchTerm) {
             // Update mapping
             updatePromptMapping(container);
 
-            // Restore checked state from persistent store + data-server-prompts
+            // Restore checked state for any prompts already associated with the server
             try {
-                const persistedPromptIds = getEditSelections(
-                    "edit-server-prompts",
-                );
                 const dataAttr = container.getAttribute("data-server-prompts");
-                const serverPromptIds = new Set();
                 if (dataAttr) {
                     const serverPrompts = JSON.parse(dataAttr);
-                    if (Array.isArray(serverPrompts)) {
-                        serverPrompts.forEach((p) =>
-                            serverPromptIds.add(String(p)),
+                    if (
+                        Array.isArray(serverPrompts) &&
+                        serverPrompts.length > 0
+                    ) {
+                        // Normalize serverPrompts to a set of strings for robust comparison
+                        const serverPromptSet = new Set(
+                            serverPrompts.map((s) => String(s)),
                         );
-                    }
-                }
 
-                if (persistedPromptIds.size > 0 || serverPromptIds.size > 0) {
-                    const checkboxes = container.querySelectorAll(
-                        'input[name="associatedPrompts"]',
-                    );
-                    checkboxes.forEach((cb) => {
-                        const promptId = cb.value;
-                        if (
-                            persistedPromptIds.has(promptId) ||
-                            serverPromptIds.has(promptId)
-                        ) {
-                            cb.checked = true;
-                            persistedPromptIds.add(promptId);
+                        const checkboxes = container.querySelectorAll(
+                            'input[name="associatedPrompts"]',
+                        );
+                        checkboxes.forEach((cb) => {
+                            const promptId = cb.value;
+                            const promptName =
+                                cb.getAttribute("data-prompt-name") ||
+                                (window.promptMapping &&
+                                    window.promptMapping[cb.value]);
+
+                            if (
+                                serverPromptSet.has(promptId) ||
+                                (promptName &&
+                                    serverPromptSet.has(String(promptName)))
+                            ) {
+                                cb.checked = true;
+                            }
+                        });
+
+                        // Trigger update so pills/counts refresh
+                        const firstCb = container.querySelector(
+                            'input[type="checkbox"]',
+                        );
+                        if (firstCb) {
+                            firstCb.dispatchEvent(
+                                new Event("change", { bubbles: true }),
+                            );
                         }
-                    });
-
-                    const firstCb = container.querySelector(
-                        'input[type="checkbox"]',
-                    );
-                    if (firstCb) {
-                        firstCb.dispatchEvent(
-                            new Event("change", { bubbles: true }),
-                        );
                     }
                 }
             } catch (e) {
@@ -29072,7 +27900,6 @@ async function serverSideEditPromptsSearch(searchTerm) {
         } else {
             // Show no results message
             container.innerHTML = "";
-            container.style.display = "none";
             if (noResultsMessage) {
                 if (searchQuerySpan) {
                     searchQuerySpan.textContent = searchTerm;
@@ -29095,21 +27922,13 @@ async function serverSideEditPromptsSearch(searchTerm) {
  */
 async function serverSideEditResourcesSearch(searchTerm) {
     const container = document.getElementById("edit-server-resources");
-    const { msg: noResultsMessage, span: searchQuerySpan } =
-        ensureNoResultsElement(
-            "edit-server-resources",
-            "noEditResourcesMessage",
-            "searchQueryEditResources",
-            "resource",
-        );
+    const noResultsMessage = safeGetElement("noEditResourcesMessage", true);
+    const searchQuerySpan = safeGetElement("searchQueryEditResources", true);
 
     if (!container) {
         console.error("edit-server-resources container not found");
         return;
     }
-
-    // Ensure container is visible (may have been hidden by a previous no-results search)
-    container.style.display = "";
 
     // Get selected gateway IDs to maintain filtering
     const selectedGatewayIds = getSelectedGatewayIds
@@ -29122,24 +27941,14 @@ async function serverSideEditResourcesSearch(searchTerm) {
         `[Edit Resource Search] Searching with gateway filter: ${gatewayIdParam || "none (showing all)"}`,
     );
 
-    // Flush DOM state into persistent store BEFORE clearing the container
-    // (add-only — unchecks are handled by ensureEditStoreListeners() event delegation)
-    const resSel = getEditSelections("edit-server-resources");
-    container
-        .querySelectorAll('input[name="associatedResources"]')
-        .forEach((cb) => {
-            if (cb.checked) {
-                resSel.add(String(cb.value));
-            }
-        });
-
-    // Also capture for backward compat
+    // Capture currently checked resources BEFORE clearing the container
     const currentlyCheckedResources = new Set();
-    container
-        .querySelectorAll('input[name="associatedResources"]:checked')
-        .forEach((cb) => {
-            currentlyCheckedResources.add(String(cb.value));
-        });
+    const existingCheckboxes = container.querySelectorAll(
+        'input[name="associatedResources"]:checked',
+    );
+    existingCheckboxes.forEach((cb) => {
+        currentlyCheckedResources.add(cb.value);
+    });
 
     // Show loading state
     container.innerHTML = `
@@ -29155,20 +27964,9 @@ async function serverSideEditResourcesSearch(searchTerm) {
     if (searchTerm.trim() === "") {
         // If search term is empty, reload the default resources selector partial with gateway filter
         try {
-            let resourcesUrl = gatewayIdParam
+            const resourcesUrl = gatewayIdParam
                 ? `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector`;
-
-            // Respect View Public checkbox state: include team_id only when unchecked
-            const viewPublicCb = document.getElementById(
-                "edit-server-view-public",
-            );
-            const urlTeamId = new URL(window.location.href).searchParams.get(
-                "team_id",
-            );
-            if (urlTeamId && (!viewPublicCb || !viewPublicCb.checked)) {
-                resourcesUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
-            }
 
             console.log(
                 `[Edit Resource Search] Loading default resources with URL: ${resourcesUrl}`,
@@ -29187,44 +27985,47 @@ async function serverSideEditResourcesSearch(searchTerm) {
                 // Update resource mapping
                 updateResourceMapping(container);
 
-                // Restore checked state from persistent store + data-server-resources
+                // Restore checked state for resources (both original server associations AND newly selected ones)
                 try {
-                    const persistedResIds = getEditSelections(
-                        "edit-server-resources",
-                    );
-                    // Also merge currently checked resources
-                    currentlyCheckedResources.forEach((id) =>
-                        persistedResIds.add(String(id)),
+                    // Combine original server resources with currently checked resources
+                    const allSelectedResources = new Set(
+                        currentlyCheckedResources,
                     );
 
                     const dataAttr = container.getAttribute(
                         "data-server-resources",
                     );
-                    const serverResIds = new Set();
                     if (dataAttr) {
                         const serverResources = JSON.parse(dataAttr);
                         if (Array.isArray(serverResources)) {
                             serverResources.forEach((r) =>
-                                serverResIds.add(String(r)),
+                                allSelectedResources.add(String(r)),
                             );
                         }
                     }
 
-                    if (persistedResIds.size > 0 || serverResIds.size > 0) {
+                    if (allSelectedResources.size > 0) {
                         const checkboxes = container.querySelectorAll(
                             'input[name="associatedResources"]',
                         );
                         checkboxes.forEach((cb) => {
-                            const resourceId = String(cb.value);
+                            const resourceId = cb.value;
+                            const resourceName =
+                                cb.getAttribute("data-resource-name") ||
+                                (window.resourceMapping &&
+                                    window.resourceMapping[cb.value]);
                             if (
-                                persistedResIds.has(resourceId) ||
-                                serverResIds.has(resourceId)
+                                allSelectedResources.has(resourceId) ||
+                                (resourceName &&
+                                    allSelectedResources.has(
+                                        String(resourceName),
+                                    ))
                             ) {
                                 cb.checked = true;
-                                persistedResIds.add(resourceId);
                             }
                         });
 
+                        // Trigger update so pills/counts refresh
                         const firstCb = container.querySelector(
                             'input[type="checkbox"]',
                         );
@@ -29271,14 +28072,7 @@ async function serverSideEditResourcesSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
-        // Respect View Public checkbox state: include team_id only when unchecked
-        const editViewPublicCb = document.getElementById(
-            "edit-server-view-public",
-        );
-        if (
-            selectedTeamId &&
-            (!editViewPublicCb || !editViewPublicCb.checked)
-        ) {
+        if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
         }
         const searchUrl = `${window.ROOT_PATH}/admin/resources/search?${params.toString()}`;
@@ -29323,46 +28117,50 @@ async function serverSideEditResourcesSearch(searchTerm) {
             // Update mapping
             updateResourceMapping(container);
 
-            // Restore checked state from persistent store + data-server-resources
+            // Restore checked state for any resources already associated with the server
             try {
-                const persistedResIds = getEditSelections(
-                    "edit-server-resources",
-                );
                 const dataAttr = container.getAttribute(
                     "data-server-resources",
                 );
-                const serverResIds = new Set();
                 if (dataAttr) {
                     const serverResources = JSON.parse(dataAttr);
-                    if (Array.isArray(serverResources)) {
-                        serverResources.forEach((r) =>
-                            serverResIds.add(String(r)),
+                    if (
+                        Array.isArray(serverResources) &&
+                        serverResources.length > 0
+                    ) {
+                        // Normalize serverResources to a set of strings for robust comparison
+                        const serverResourceSet = new Set(
+                            serverResources.map((s) => String(s)),
                         );
-                    }
-                }
 
-                if (persistedResIds.size > 0 || serverResIds.size > 0) {
-                    const checkboxes = container.querySelectorAll(
-                        'input[name="associatedResources"]',
-                    );
-                    checkboxes.forEach((cb) => {
-                        const resourceId = cb.value;
-                        if (
-                            persistedResIds.has(resourceId) ||
-                            serverResIds.has(resourceId)
-                        ) {
-                            cb.checked = true;
-                            persistedResIds.add(resourceId);
+                        const checkboxes = container.querySelectorAll(
+                            'input[name="associatedResources"]',
+                        );
+                        checkboxes.forEach((cb) => {
+                            const resourceId = cb.value;
+                            const resourceName =
+                                cb.getAttribute("data-resource-name") ||
+                                (window.resourceMapping &&
+                                    window.resourceMapping[cb.value]);
+                            // Check by id first (string), then by name as a fallback
+                            if (
+                                serverResourceSet.has(resourceId) ||
+                                (resourceName &&
+                                    serverResourceSet.has(String(resourceName)))
+                            ) {
+                                cb.checked = true;
+                            }
+                        });
+
+                        // Trigger update so pills/counts refresh
+                        const firstCb = container.querySelector(
+                            'input[type="checkbox"]',
+                        );
+                        if (firstCb) {
+                            firstCb.dispatchEvent(
+                                new Event("change", { bubbles: true }),
+                            );
                         }
-                    });
-
-                    const firstCb = container.querySelector(
-                        'input[type="checkbox"]',
-                    );
-                    if (firstCb) {
-                        firstCb.dispatchEvent(
-                            new Event("change", { bubbles: true }),
-                        );
                     }
                 }
             } catch (e) {
@@ -29389,7 +28187,6 @@ async function serverSideEditResourcesSearch(searchTerm) {
         } else {
             // Show no results message
             container.innerHTML = "";
-            container.style.display = "none";
             if (noResultsMessage) {
                 if (searchQuerySpan) {
                     searchQuerySpan.textContent = searchTerm;
@@ -30207,7 +29004,7 @@ function displayLogResults(data) {
 
             return `
             <tr class="hover:bg-gray-50 dark:hover:bg-gray-700 cursor-pointer"
-                data-action="show-log" data-log-id="${log.id}" data-correlation-id="${escapeHtml(log.correlation_id || "")}">
+                onclick="showLogDetails('${log.id}', '${escapeHtml(log.correlation_id || "")}')">
                 <td class="px-4 py-3 text-sm text-gray-900 dark:text-gray-300">
                     ${formatTimestamp(log.timestamp)}
                 </td>
@@ -30233,7 +29030,7 @@ function displayLogResults(data) {
                     ${
                         correlationId !== "-"
                             ? `
-                        <button data-action="show-correlation" data-correlation-id="${escapeHtml(correlationId)}"
+                        <button onclick="event.stopPropagation(); showCorrelationTrace('${escapeHtml(correlationId)}')"
                                 class="text-blue-600 dark:text-blue-400 hover:underline">
                             ${escapeHtml(truncateText(correlationId, 12))}
                         </button>
@@ -30245,31 +29042,6 @@ function displayLogResults(data) {
         `;
         })
         .join("");
-
-    // Attach click listeners via event delegation (inline onclick stripped by innerHTML sanitizer).
-    // Abort previous controller to remove stale handler on repeated calls.
-    if (tbody._logClickAC) {
-        tbody._logClickAC.abort();
-    }
-    tbody._logClickAC = new AbortController();
-    tbody.addEventListener(
-        "click",
-        function (e) {
-            const corrBtn = e.target.closest(
-                '[data-action="show-correlation"]',
-            );
-            if (corrBtn) {
-                e.stopPropagation();
-                showCorrelationTrace(corrBtn.dataset.correlationId);
-                return;
-            }
-            const row = e.target.closest('[data-action="show-log"]');
-            if (row) {
-                showLogDetails(row.dataset.logId, row.dataset.correlationId);
-            }
-        },
-        { signal: tbody._logClickAC.signal },
-    );
 }
 
 /**
@@ -30900,7 +29672,7 @@ function displaySecurityEvents(events) {
                     ${
                         event.correlation_id
                             ? `
-                        <button data-action="show-correlation" data-correlation-id="${escapeHtml(event.correlation_id)}"
+                        <button onclick="event.stopPropagation(); showCorrelationTrace('${escapeHtml(event.correlation_id)}')"
                                 class="text-blue-600 dark:text-blue-400 hover:underline">
                             ${escapeHtml(truncateText(event.correlation_id, 12))}
                         </button>
@@ -30912,16 +29684,6 @@ function displaySecurityEvents(events) {
         `;
         })
         .join("");
-
-    // Attach click listeners (inline onclick stripped by innerHTML sanitizer)
-    tbody
-        .querySelectorAll('[data-action="show-correlation"]')
-        .forEach((btn) => {
-            btn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                showCorrelationTrace(btn.dataset.correlationId);
-            });
-        });
 }
 
 /**
@@ -31076,7 +29838,7 @@ function displayAuditTrail(trails) {
                     ${
                         trail.correlation_id
                             ? `
-                        <button data-action="show-correlation" data-correlation-id="${escapeHtml(trail.correlation_id)}"
+                        <button onclick="event.stopPropagation(); showCorrelationTrace('${escapeHtml(trail.correlation_id)}')"
                                 class="text-blue-600 dark:text-blue-400 hover:underline">
                             ${escapeHtml(truncateText(trail.correlation_id, 12))}
                         </button>
@@ -31088,16 +29850,6 @@ function displayAuditTrail(trails) {
         `;
         })
         .join("");
-
-    // Attach click listeners (inline onclick stripped by innerHTML sanitizer)
-    tbody
-        .querySelectorAll('[data-action="show-correlation"]')
-        .forEach((btn) => {
-            btn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                showCorrelationTrace(btn.dataset.correlationId);
-            });
-        });
 }
 
 /**
@@ -33075,47 +31827,13 @@ function performTeamSelectorSearch(searchTerm) {
 
     const url = `${window.ROOT_PATH || ""}/admin/teams/partial?${params.toString()}`;
 
-    // Load results via fetch for reliable error handling; htmx.ajax() does not
-    // reject on HTTP 5xx so we cannot detect backend failures with it.
-    if (container) {
-        container.innerHTML =
-            '<div class="px-4 py-2 text-sm text-gray-500 dark:text-gray-400">Loading\u2026</div>';
-    }
-    fetch(url, { credentials: "same-origin" })
-        .then(function (resp) {
-            if (!resp.ok) {
-                throw new Error("HTTP " + resp.status);
-            }
-            return resp.text();
-        })
-        .then(function (html) {
-            if (container) {
-                container.innerHTML = html;
-                container.dataset.loaded = "true";
-                if (window.htmx) {
-                    window.htmx.process(container);
-                }
-            }
-        })
-        .catch(function () {
-            if (container) {
-                delete container.dataset.loaded;
-                container.innerHTML =
-                    '<div class="px-4 py-2 text-sm text-red-600 dark:text-red-400">' +
-                    "Failed to load teams. " +
-                    '<button type="button" data-action="retry-team-search" ' +
-                    'class="underline font-medium">Retry</button></div>';
-                const retryBtn = container.querySelector(
-                    '[data-action="retry-team-search"]',
-                );
-                if (retryBtn) {
-                    retryBtn.addEventListener("click", function () {
-                        delete container.dataset.loaded;
-                        searchTeamSelector("");
-                    });
-                }
-            }
+    // Use HTMX to load results
+    if (window.htmx) {
+        window.htmx.ajax("GET", url, {
+            target: "#team-selector-items",
+            swap: "innerHTML",
         });
+    }
 }
 
 /**
@@ -33154,21 +31872,6 @@ function selectTeamFromSelector(button) {
     }
 }
 
-// Event delegation for team selector items.
-// Inline onclick attributes are stripped by the innerHTML sanitizer guard,
-// so we use a delegated click listener on the container instead.
-document.addEventListener("DOMContentLoaded", function () {
-    const container = document.getElementById("team-selector-items");
-    if (container) {
-        container.addEventListener("click", function (event) {
-            const button = event.target.closest(".team-selector-item");
-            if (button) {
-                selectTeamFromSelector(button);
-            }
-        });
-    }
-});
-
 // Make team functions globally available
 window.serverSideTeamSearch = serverSideTeamSearch;
 window.filterByRelationship = filterByRelationship;
@@ -33176,59 +31879,6 @@ window.filterTeams = filterTeams;
 window.searchTeamSelector = searchTeamSelector;
 window.selectTeamFromSelector = selectTeamFromSelector;
 window.getTeamsCurrentPaginationState = getTeamsCurrentPaginationState;
-
-/**
- * Load teams into the team selector dropdown.
- *
- * Called from the Alpine.js x-data component when the dropdown opens.
- * This logic lives here (not inline in x-data) because the innerHTML
- * strings contain double-quote characters that break HTML attribute parsing
- * when embedded inside an x-data="..." attribute.
- */
-function loadTeamSelectorDropdown() {
-    const container = document.getElementById("team-selector-items");
-    if (!container || container.dataset.loaded) {
-        return;
-    }
-    container.innerHTML =
-        '<div class="px-4 py-2 text-sm text-gray-500 dark:text-gray-400">Loading teams\u2026</div>';
-    const rootPath = window.ROOT_PATH || "";
-    fetch(
-        rootPath + "/admin/teams/partial?page=1&per_page=10&render=selector",
-        { credentials: "same-origin" },
-    )
-        .then(function (resp) {
-            if (!resp.ok) {
-                throw new Error("HTTP " + resp.status);
-            }
-            return resp.text();
-        })
-        .then(function (html) {
-            container.innerHTML = html;
-            container.dataset.loaded = "true";
-            if (window.htmx) {
-                window.htmx.process(container);
-            }
-        })
-        .catch(function () {
-            delete container.dataset.loaded;
-            container.innerHTML =
-                '<div class="px-4 py-2 text-sm text-red-600 dark:text-red-400">' +
-                "Failed to load teams. Backend may be temporarily unavailable. " +
-                '<button type="button" data-action="retry-load-teams" ' +
-                'class="underline font-medium">Retry</button></div>';
-            const retryBtn = container.querySelector(
-                '[data-action="retry-load-teams"]',
-            );
-            if (retryBtn) {
-                retryBtn.addEventListener("click", function () {
-                    delete container.dataset.loaded;
-                    searchTeamSelector("");
-                });
-            }
-        });
-}
-window.loadTeamSelectorDropdown = loadTeamSelectorDropdown;
 
 /**
  * Handle keydown event when Enter or Space key is pressed
@@ -33304,12 +31954,9 @@ document.addEventListener("htmx:afterSettle", function (_evt) {
             }
 
             if (!canModify) {
-                // Remove mutation buttons: edit, delete, activate/deactivate, enrich, validate, generate.
-                // Match both data-action (tool-ops converted buttons) and inline onclick
-                // (other entity tables that still use server-rendered handlers).
+                // Remove mutation buttons: edit, delete, activate/deactivate, enrich, validate, generate
                 const buttons = row.querySelectorAll(
-                    "[data-action='edit-tool'], [data-action='enrich-tool'], [data-action='validate-tool'], [data-action='generate-tool-tests'], " +
-                        "button[onclick*='edit'], button[onclick*='Edit'], button[onclick*='enrich'], button[onclick*='Enrich'], button[onclick*='validate'], button[onclick*='Validate'], button[onclick*='generateTool'], button[onclick*='Generate']",
+                    "button[onclick*='edit'], button[onclick*='Edit'], button[onclick*='enrich'], button[onclick*='Enrich'], button[onclick*='validate'], button[onclick*='Validate'], button[onclick*='generateTool'], button[onclick*='Generate']",
                 );
                 for (let b = 0; b < buttons.length; b++) {
                     buttons[b].remove();

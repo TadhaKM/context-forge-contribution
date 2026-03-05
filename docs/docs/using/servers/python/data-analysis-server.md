@@ -39,10 +39,10 @@ python -m data_analysis_server.server
 python -m data_analysis_server.server --config my_config.yaml
 ```
 
-### Integration with ContextForge
+### Integration with MCP Gateway
 
 ```bash
-# Register with ContextForge
+# Register with MCP Gateway
 curl -X POST http://localhost:4444/servers \
   -H "Content-Type: application/json" \
   -d '{

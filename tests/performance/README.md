@@ -1,6 +1,6 @@
-# ContextForge Performance Testing
+# MCP Gateway Performance Testing
 
-Comprehensive performance testing suite for ContextForge with load testing, server profiling, infrastructure testing, and baseline comparison.
+Comprehensive performance testing suite for MCP Gateway with load testing, server profiling, infrastructure testing, and baseline comparison.
 
 ## Quick Start
 

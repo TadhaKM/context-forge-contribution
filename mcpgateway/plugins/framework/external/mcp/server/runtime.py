@@ -72,7 +72,6 @@ import uvicorn
 # First-Party
 from mcpgateway.plugins.framework import ExternalPluginServer, MCPServerConfig
 from mcpgateway.plugins.framework.constants import GET_PLUGIN_CONFIG, GET_PLUGIN_CONFIGS, INVOKE_HOOK, MCP_SERVER_INSTRUCTIONS, MCP_SERVER_NAME
-from mcpgateway.plugins.framework.settings import get_transport_settings
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +298,7 @@ class SSLCapableFastMCP(FastMCP):
         from starlette.routing import Route  # pylint: disable=import-outside-toplevel
 
         # First-Party
-        from mcpgateway.plugins.framework.utils import ORJSONResponse  # pylint: disable=import-outside-toplevel
+        from mcpgateway.utils.orjson_response import ORJSONResponse  # pylint: disable=import-outside-toplevel
 
         async def health_check(_request: Request):
             """Health check endpoint for container orchestration.
@@ -371,7 +370,7 @@ class SSLCapableFastMCP(FastMCP):
         from starlette.routing import Route  # pylint: disable=import-outside-toplevel
 
         # First-Party
-        from mcpgateway.plugins.framework.utils import ORJSONResponse  # pylint: disable=import-outside-toplevel
+        from mcpgateway.utils.orjson_response import ORJSONResponse  # pylint: disable=import-outside-toplevel
 
         async def health_check(_request: Request):
             """Health check endpoint for container orchestration.
@@ -484,8 +483,7 @@ async def run() -> None:
 
     # Determine transport type from environment variable or auto-detect
     # Auto-detect: if stdin is not a TTY (i.e., it's being piped), use stdio mode
-    # First-Party
-    transport = get_transport_settings().transport
+    transport = os.environ.get("PLUGINS_TRANSPORT", None)
     if transport is None:
         # Auto-detect based on stdin
         if not sys.stdin.isatty():

@@ -1,4 +1,4 @@
-# Enable Request Payload Logging in ContextForge
+# Enable Request Payload Logging in MCP Gateway
 
 This guide shows how to enable request payload logging to debug and validate tool registration requests and other API calls.
 
