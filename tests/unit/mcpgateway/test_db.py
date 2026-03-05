@@ -2998,7 +2998,6 @@ class TestDynamicRuleFKConstraint:
     def test_rule_requires_existing_server(self, dyn_session):
         """Inserting a DynamicRule with a non-existent dynamic_server_id raises IntegrityError."""
         rule = db.DynamicRule(
-            id=_uuid_mod.uuid4().hex,
             dynamic_server_id="does-not-exist",
             rule_type="tag",
             entity_type="tool",
