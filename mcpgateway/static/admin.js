@@ -256,6 +256,71 @@ function updateDefaultVisibility() {
             });
         }
     });
+
+    // Apply restrictions after defaults are set so initially checked public
+    // radios in create forms become disabled once switched to team/private.
+    applyVisibilityRestrictions(visibilityPrefixes);
+}
+
+/**
+ * Toggle "View Public" for server selectors.
+ * When checked, removes team_id from HTMX URLs so public items are included.
+ * When unchecked, re-adds team_id to filter to team-only items.
+ *
+ * @param {string} checkboxId - ID of the View Public checkbox
+ * @param {string[]} containerIds - IDs of the HTMX selector containers to update
+ * @param {string} teamId - The current team_id value
+ */
+function toggleViewPublic(checkboxId, containerIds, teamId) {
+    const checkbox = document.getElementById(checkboxId);
+    if (!checkbox || !teamId) return;
+
+    checkbox.onchange = function () {
+        const includePublic = this.checked;
+
+        // Capture current gateway selection so we can preserve it in reloaded URLs
+        const selectedGatewayIds =
+            typeof getSelectedGatewayIds === "function"
+                ? getSelectedGatewayIds()
+                : [];
+        const gatewayIdParam =
+            selectedGatewayIds.length > 0 ? selectedGatewayIds.join(",") : "";
+
+        containerIds.forEach((containerId) => {
+            const container = document.getElementById(containerId);
+            if (!container) return;
+
+            let url = container.getAttribute("hx-get");
+            if (!url) return;
+
+            if (includePublic) {
+                // Keep team_id to maintain team scope, add include_public to also show public items
+                if (!url.includes("team_id=")) {
+                    url += `&team_id=${encodeURIComponent(teamId)}`;
+                }
+                url = url.replace(/&include_public=[^&]*/, "");
+                url += "&include_public=true";
+            } else {
+                // Remove include_public param and ensure team_id is set
+                url = url.replace(/&include_public=[^&]*/, "");
+                if (!url.includes("team_id=")) {
+                    url += `&team_id=${encodeURIComponent(teamId)}`;
+                }
+            }
+
+            // Preserve active gateway filter so toggling View Public
+            // does not drop the user's gateway selection
+            url = url.replace(/&gateway_id=[^&]*/, "");
+            if (gatewayIdParam) {
+                url += `&gateway_id=${encodeURIComponent(gatewayIdParam)}`;
+            }
+
+            container.setAttribute("hx-get", url);
+            // Re-process HTMX attributes and trigger re-fetch
+            htmx.process(container);
+            htmx.trigger(container, "load");
+        });
+    };
 }
 
 // Attach event listener after DOM is loaded or when modal opens
@@ -6545,29 +6610,29 @@ async function editServer(serverId) {
         );
 
         if (oauthEnabledCheckbox) {
-            oauthEnabledCheckbox.checked = server.oauth_enabled || false;
+            oauthEnabledCheckbox.checked = server.oauthEnabled || false;
         }
 
-        // Show/hide OAuth config section based on oauth_enabled state
+        // Show/hide OAuth config section based on oauthEnabled state
         if (oauthConfigSection) {
-            if (server.oauth_enabled) {
+            if (server.oauthEnabled) {
                 oauthConfigSection.classList.remove("hidden");
             } else {
                 oauthConfigSection.classList.add("hidden");
             }
         }
 
-        // Populate OAuth config fields if oauth_config exists
-        if (server.oauth_config) {
+        // Populate OAuth config fields if oauthConfig exists
+        if (server.oauthConfig) {
             // Extract authorization server (may be in authorization_servers array or authorization_server string)
             let authServer = "";
             if (
-                server.oauth_config.authorization_servers &&
-                server.oauth_config.authorization_servers.length > 0
+                server.oauthConfig.authorization_servers &&
+                server.oauthConfig.authorization_servers.length > 0
             ) {
-                authServer = server.oauth_config.authorization_servers[0];
-            } else if (server.oauth_config.authorization_server) {
-                authServer = server.oauth_config.authorization_server;
+                authServer = server.oauthConfig.authorization_servers[0];
+            } else if (server.oauthConfig.authorization_server) {
+                authServer = server.oauthConfig.authorization_server;
             }
             if (oauthAuthServerField) {
                 oauthAuthServerField.value = authServer;
@@ -6575,8 +6640,8 @@ async function editServer(serverId) {
 
             // Extract scopes (may be scopes_supported array or scopes array)
             const scopes =
-                server.oauth_config.scopes_supported ||
-                server.oauth_config.scopes ||
+                server.oauthConfig.scopes_supported ||
+                server.oauthConfig.scopes ||
                 [];
             if (oauthScopesField) {
                 oauthScopesField.value = Array.isArray(scopes)
@@ -6587,7 +6652,7 @@ async function editServer(serverId) {
             // Extract token endpoint
             if (oauthTokenEndpointField) {
                 oauthTokenEndpointField.value =
-                    server.oauth_config.token_endpoint || "";
+                    server.oauthConfig.token_endpoint || "";
             }
         } else {
             // Clear OAuth config fields when no config exists
@@ -10131,11 +10196,16 @@ function initGatewaySelect(
             newSelectBtn.textContent = "Selecting all gateways...";
 
             try {
-                // Fetch all gateway IDs from the server
+                // Fetch all gateway IDs from the server.
+                // Respect View Public checkbox: keep team_id, add include_public when checked.
+                // Use the correct checkbox for the active modal context.
                 const selectedTeamId = getCurrentTeamId();
                 const params = new URLSearchParams();
                 if (selectedTeamId) {
                     params.set("team_id", selectedTeamId);
+                }
+                if (vpCb && vpCb.checked) {
+                    params.set("include_public", "true");
                 }
                 const queryString = params.toString();
                 const response = await fetch(
@@ -10439,6 +10509,19 @@ function reloadAssociatedItems() {
     const promptsContainerId = useEditContainers
         ? "edit-server-prompts"
         : "associatedPrompts";
+
+    // Respect View Public checkbox: always include team_id, add include_public when checked
+    const vpCheckboxId = useEditContainers
+        ? "edit-server-view-public"
+        : "add-server-view-public";
+    const vpCheckbox = document.getElementById(vpCheckboxId);
+    const urlTeamId = getCurrentTeamId();
+    let teamIdSuffix = urlTeamId
+        ? `&team_id=${encodeURIComponent(urlTeamId)}`
+        : "";
+    if (vpCheckbox && vpCheckbox.checked) {
+        teamIdSuffix += "&include_public=true";
+    }
 
     // Reload tools
     const toolsContainer = document.getElementById(toolsContainerId);
@@ -16023,6 +16106,59 @@ function refreshEditors() {
         }
     }, 100);
 }
+
+/**
+ * Load teams into the team selector dropdown.
+ *
+ * Called from the Alpine.js x-data component when the dropdown opens.
+ * This logic lives here (not inline in x-data) because the innerHTML
+ * strings contain double-quote characters that break HTML attribute parsing
+ * when embedded inside an x-data="..." attribute.
+ */
+function loadTeamSelectorDropdown() {
+    const container = document.getElementById("team-selector-items");
+    if (!container || container.dataset.loaded) {
+        return;
+    }
+    container.innerHTML =
+        '<div class="px-4 py-2 text-sm text-gray-500 dark:text-gray-400">Loading teams\u2026</div>';
+    const rootPath = window.ROOT_PATH || "";
+    fetch(
+        rootPath + "/admin/teams/partial?page=1&per_page=10&render=selector",
+        { credentials: "same-origin" },
+    )
+        .then(function (resp) {
+            if (!resp.ok) {
+                throw new Error("HTTP " + resp.status);
+            }
+            return resp.text();
+        })
+        .then(function (html) {
+            container.innerHTML = html;
+            container.dataset.loaded = "true";
+            if (window.htmx) {
+                window.htmx.process(container);
+            }
+        })
+        .catch(function () {
+            delete container.dataset.loaded;
+            container.innerHTML =
+                '<div class="px-4 py-2 text-sm text-red-600 dark:text-red-400">' +
+                "Failed to load teams. Backend may be temporarily unavailable. " +
+                '<button type="button" data-action="retry-load-teams" ' +
+                'class="underline font-medium">Retry</button></div>';
+            const retryBtn = container.querySelector(
+                '[data-action="retry-load-teams"]',
+            );
+            if (retryBtn) {
+                retryBtn.addEventListener("click", function () {
+                    delete container.dataset.loaded;
+                    searchTeamSelector("");
+                });
+            }
+        });
+}
+window.loadTeamSelectorDropdown = loadTeamSelectorDropdown;
 
 // ===================================================================
 // GLOBAL ERROR HANDLERS
@@ -26289,6 +26425,18 @@ async function serverSideToolSearch(searchTerm) {
                 ? `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector`;
 
+            // Respect View Public checkbox state: always include team_id, add include_public when checked
+            const viewPublicCb = document.getElementById(
+                "add-server-view-public",
+            );
+            const urlTeamId = getCurrentTeamId();
+            if (urlTeamId) {
+                toolsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
+            }
+            if (viewPublicCb && viewPublicCb.checked) {
+                toolsUrl += "&include_public=true";
+            }
+
             console.log(
                 `[Tool Search] Loading default tools with URL: ${toolsUrl}`,
             );
@@ -26439,8 +26587,15 @@ async function serverSideToolSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
+        // Respect View Public checkbox state: always include team_id, add include_public when checked
+        const addViewPublicCb = document.getElementById(
+            "add-server-view-public",
+        );
         if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
+        }
+        if (addViewPublicCb && addViewPublicCb.checked) {
+            params.set("include_public", "true");
         }
         const searchUrl = `${window.ROOT_PATH}/admin/tools/search?${params.toString()}`;
 
@@ -26771,6 +26926,18 @@ async function serverSidePromptSearch(searchTerm) {
                 ? `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector`;
 
+            // Respect View Public checkbox state: always include team_id, add include_public when checked
+            const viewPublicCb = document.getElementById(
+                "add-server-view-public",
+            );
+            const urlTeamId = getCurrentTeamId();
+            if (urlTeamId) {
+                promptsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
+            }
+            if (viewPublicCb && viewPublicCb.checked) {
+                promptsUrl += "&include_public=true";
+            }
+
             console.log(
                 `[Prompt Search] Loading default prompts with URL: ${promptsUrl}`,
             );
@@ -26867,8 +27034,15 @@ async function serverSidePromptSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
+        // Respect View Public checkbox state: always include team_id, add include_public when checked
+        const addViewPublicCb = document.getElementById(
+            "add-server-view-public",
+        );
         if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
+        }
+        if (addViewPublicCb && addViewPublicCb.checked) {
+            params.set("include_public", "true");
         }
         const searchUrl = `${window.ROOT_PATH}/admin/prompts/search?${params.toString()}`;
 
@@ -27059,6 +27233,18 @@ async function serverSideResourceSearch(searchTerm) {
                 ? `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector`;
 
+            // Respect View Public checkbox state: always include team_id, add include_public when checked
+            const viewPublicCb = document.getElementById(
+                "add-server-view-public",
+            );
+            const urlTeamId = getCurrentTeamId();
+            if (urlTeamId) {
+                resourcesUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
+            }
+            if (viewPublicCb && viewPublicCb.checked) {
+                resourcesUrl += "&include_public=true";
+            }
+
             console.log(
                 `[Resource Search] Loading default resources with URL: ${resourcesUrl}`,
             );
@@ -27182,8 +27368,15 @@ async function serverSideResourceSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
+        // Respect View Public checkbox state: always include team_id, add include_public when checked
+        const addViewPublicCb = document.getElementById(
+            "add-server-view-public",
+        );
         if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
+        }
+        if (addViewPublicCb && addViewPublicCb.checked) {
+            params.set("include_public", "true");
         }
         const searchUrl = `${window.ROOT_PATH}/admin/resources/search?${params.toString()}`;
 
@@ -27374,9 +27567,17 @@ async function serverSideEditToolSearch(searchTerm) {
                 ? `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/tools/partial?page=1&per_page=50&render=selector`;
 
-            console.log(
-                `[Edit Tool Search] Loading default tools with URL: ${toolsUrl}`,
+            // Respect View Public checkbox state: always include team_id, add include_public when checked
+            const viewPublicCb = document.getElementById(
+                "edit-server-view-public",
             );
+            const urlTeamId = getCurrentTeamId();
+            if (urlTeamId) {
+                toolsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
+            }
+            if (viewPublicCb && viewPublicCb.checked) {
+                toolsUrl += "&include_public=true";
+            }
 
             const response = await fetch(toolsUrl);
             if (response.ok) {
@@ -27498,8 +27699,15 @@ async function serverSideEditToolSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
+        // Respect View Public checkbox state: always include team_id, add include_public when checked
+        const editViewPublicCb = document.getElementById(
+            "edit-server-view-public",
+        );
         if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
+        }
+        if (editViewPublicCb && editViewPublicCb.checked) {
+            params.set("include_public", "true");
         }
         const searchUrl = `${window.ROOT_PATH}/admin/tools/search?${params.toString()}`;
 
@@ -27679,6 +27887,18 @@ async function serverSideEditPromptsSearch(searchTerm) {
                 ? `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/prompts/partial?page=1&per_page=50&render=selector`;
 
+            // Respect View Public checkbox state: always include team_id, add include_public when checked
+            const viewPublicCb = document.getElementById(
+                "edit-server-view-public",
+            );
+            const urlTeamId = getCurrentTeamId();
+            if (urlTeamId) {
+                promptsUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
+            }
+            if (viewPublicCb && viewPublicCb.checked) {
+                promptsUrl += "&include_public=true";
+            }
+
             console.log(
                 `[Edit Prompt Search] Loading default prompts with URL: ${promptsUrl}`,
             );
@@ -27781,8 +28001,15 @@ async function serverSideEditPromptsSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
+        // Respect View Public checkbox state: always include team_id, add include_public when checked
+        const editViewPublicCb = document.getElementById(
+            "edit-server-view-public",
+        );
         if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
+        }
+        if (editViewPublicCb && editViewPublicCb.checked) {
+            params.set("include_public", "true");
         }
         const searchUrl = `${window.ROOT_PATH}/admin/prompts/search?${params.toString()}`;
 
@@ -27968,6 +28195,18 @@ async function serverSideEditResourcesSearch(searchTerm) {
                 ? `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector&gateway_id=${encodeURIComponent(gatewayIdParam)}`
                 : `${window.ROOT_PATH}/admin/resources/partial?page=1&per_page=50&render=selector`;
 
+            // Respect View Public checkbox state: always include team_id, add include_public when checked
+            const viewPublicCb = document.getElementById(
+                "edit-server-view-public",
+            );
+            const urlTeamId = getCurrentTeamId();
+            if (urlTeamId) {
+                resourcesUrl += `&team_id=${encodeURIComponent(urlTeamId)}`;
+            }
+            if (viewPublicCb && viewPublicCb.checked) {
+                resourcesUrl += "&include_public=true";
+            }
+
             console.log(
                 `[Edit Resource Search] Loading default resources with URL: ${resourcesUrl}`,
             );
@@ -28072,8 +28311,15 @@ async function serverSideEditResourcesSearch(searchTerm) {
         if (gatewayIdParam) {
             params.set("gateway_id", gatewayIdParam);
         }
+        // Respect View Public checkbox state: always include team_id, add include_public when checked
+        const editViewPublicCb = document.getElementById(
+            "edit-server-view-public",
+        );
         if (selectedTeamId) {
             params.set("team_id", selectedTeamId);
+        }
+        if (editViewPublicCb && editViewPublicCb.checked) {
+            params.set("include_public", "true");
         }
         const searchUrl = `${window.ROOT_PATH}/admin/resources/search?${params.toString()}`;
 

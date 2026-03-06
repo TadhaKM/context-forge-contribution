@@ -441,6 +441,235 @@ def _get_rpc_filter_context(request: Request, user) -> tuple:
     return user_email, token_teams, is_admin
 
 
+def _has_verified_jwt_payload(request: Request) -> bool:
+    """Return whether request has a verified JWT payload cached in request state.
+
+    Args:
+        request: Incoming request context.
+
+    Returns:
+        ``True`` when a verified payload tuple is present, otherwise ``False``.
+    """
+    cached = getattr(request.state, "_jwt_verified_payload", None)
+    return bool(cached and isinstance(cached, tuple) and len(cached) == 2 and cached[1])
+
+
+def _get_request_identity(request: Request, user) -> tuple[str, bool]:
+    """Return requester email and admin state honoring scoped-token semantics.
+
+    Args:
+        request: Incoming request context.
+        user: Authenticated user context from dependency resolution.
+
+    Returns:
+        Tuple of ``(requester_email, requester_is_admin)``.
+    """
+    user_email, _token_teams, token_is_admin = _get_rpc_filter_context(request, user)
+    resolved_email = user_email or get_user_email(user)
+
+    # If a JWT payload exists, respect token-derived admin semantics (including
+    # public-only admin tokens where bypass is intentionally disabled).
+    if _has_verified_jwt_payload(request):
+        return resolved_email, token_is_admin
+
+    fallback_is_admin = False
+    if hasattr(user, "is_admin"):
+        fallback_is_admin = bool(getattr(user, "is_admin", False))
+    elif isinstance(user, dict):
+        fallback_is_admin = bool(user.get("is_admin", False) or user.get("user", {}).get("is_admin", False))
+
+    return resolved_email, token_is_admin or fallback_is_admin
+
+
+def _get_scoped_resource_access_context(request: Request, user) -> tuple[Optional[str], Optional[List[str]]]:
+    """Resolve scoped resource access context for the current requester.
+
+    Args:
+        request: Incoming request context.
+        user: Authenticated user context from dependency resolution.
+
+    Returns:
+        Tuple of ``(user_email, token_teams)`` where ``(None, None)`` represents
+        unrestricted admin access and ``[]`` represents public-only scope.
+    """
+    user_email, token_teams, is_admin = _get_rpc_filter_context(request, user)
+
+    # Non-JWT admin contexts (for example basic-auth development mode) should
+    # keep unrestricted access semantics.
+    if not _has_verified_jwt_payload(request):
+        _requester_email, fallback_admin = _get_request_identity(request, user)
+        if fallback_admin:
+            return None, None
+
+    if is_admin and token_teams is None:
+        return None, None
+    if token_teams is None:
+        return user_email, []
+    return user_email, token_teams
+
+
+def _build_rpc_permission_user(user, db: Session) -> dict[str, Any]:
+    """Build PermissionChecker user payload for method-level RPC checks.
+
+    Args:
+        user: Authenticated user context.
+        db: Active database session.
+
+    Returns:
+        Permission checker payload with email and ``db`` keys.
+    """
+    permission_user = dict(user) if isinstance(user, dict) else {"email": get_user_email(user)}
+    if not permission_user.get("email"):
+        permission_user["email"] = get_user_email(user)
+    permission_user["db"] = db
+    return permission_user
+
+
+def _extract_scoped_permissions(request: Request) -> set[str] | None:
+    """Extract token scopes.permissions from cached JWT payload.
+
+    Args:
+        request: Incoming request context.
+
+    Returns:
+        None: no explicit scope cap (empty permissions or no JWT — defer to RBAC)
+        set: explicit permission set (may contain '*' for wildcard)
+    """
+    cached = getattr(request.state, "_jwt_verified_payload", None)
+    if not cached or not isinstance(cached, tuple) or len(cached) != 2:
+        return None
+    _, payload = cached
+    if not payload or not isinstance(payload, dict):
+        return None
+    scopes = payload.get("scopes")
+    if not scopes or not isinstance(scopes, dict):
+        return None
+    permissions = scopes.get("permissions")
+    if not permissions:  # Empty list or None = defer to RBAC
+        return None
+    return set(permissions)
+
+
+async def _ensure_rpc_permission(user, db: Session, permission: str, method: str, request: Request | None = None) -> None:
+    """Require a specific RPC permission for a method branch.
+
+    Enforces both layers:
+    1. Token scopes.permissions cap (if explicit permissions present)
+    2. RBAC role-based permission check
+
+    Args:
+        user: Authenticated user context.
+        db: Active database session.
+        permission: Permission required for the method.
+        method: JSON-RPC method name being authorized.
+        request: Optional FastAPI request for extracting token scopes.
+
+    Raises:
+        JSONRPCError: If the requester lacks the required permission.
+    """
+    # Layer 1: Token scope cap
+    if request is not None:
+        scoped = _extract_scoped_permissions(request)
+        if scoped is not None and "*" not in scoped and permission not in scoped:
+            raise JSONRPCError(-32003, f"Insufficient permissions. Required: {permission}", {"method": method})
+
+    # Layer 2: RBAC check
+    checker = PermissionChecker(_build_rpc_permission_user(user, db))
+    if not await checker.has_permission(permission):
+        raise JSONRPCError(-32003, f"Insufficient permissions. Required: {permission}", {"method": method})
+
+
+def _enforce_scoped_resource_access(request: Request, db: Session, user, resource_path: str) -> None:
+    """Apply token-scope ownership checks for a concrete resource path.
+
+    This provides defense-in-depth for ID-based handlers so they continue to
+    enforce visibility even if middleware coverage regresses.
+
+    Args:
+        request: Incoming request context.
+        db: Active database session.
+        user: Authenticated user context.
+        resource_path: Canonical resource path (e.g. ``/tools/{id}``).
+
+    Raises:
+        HTTPException: If access to the target resource is not allowed.
+    """
+    scoped_user_email, scoped_token_teams = _get_scoped_resource_access_context(request, user)
+
+    # Admin bypass / unrestricted scope
+    if scoped_token_teams is None:
+        return
+
+    if not token_scoping_middleware._check_resource_team_ownership(  # pylint: disable=protected-access
+        resource_path,
+        scoped_token_teams,
+        db=db,
+        _user_email=scoped_user_email,
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for requested resource")
+
+
+async def _assert_session_owner_or_admin(request: Request, user, session_id: str) -> None:
+    """Ensure session operations are limited to the owner unless requester is admin.
+
+    Args:
+        request: Incoming request context.
+        user: Authenticated user context.
+        session_id: Target session identifier.
+
+    Raises:
+        HTTPException: If session is missing or requester is not authorized.
+    """
+    session_owner = await session_registry.get_session_owner(session_id)
+    if not session_owner:
+        session_exists = await session_registry.session_exists(session_id)
+        if session_exists is False:
+            raise HTTPException(status_code=404, detail="Session not found")
+        raise HTTPException(status_code=403, detail="Session owner metadata unavailable")
+
+    requester_email, requester_is_admin = _get_request_identity(request, user)
+    if requester_is_admin:
+        return
+    if requester_email and requester_email == session_owner:
+        return
+    raise HTTPException(status_code=403, detail="Session access denied")
+
+
+async def _authorize_run_cancellation(request: Request, user, request_id: str, *, as_jsonrpc_error: bool) -> None:
+    """Authorize a notifications/cancelled request for a specific run id.
+
+    Args:
+        request: Incoming request context.
+        user: Authenticated user context.
+        request_id: Run/request identifier to cancel.
+        as_jsonrpc_error: Raise ``JSONRPCError`` when True, otherwise ``HTTPException``.
+
+    Raises:
+        JSONRPCError: When ``as_jsonrpc_error`` is True and cancellation is not authorized.
+        HTTPException: When ``as_jsonrpc_error`` is False and cancellation is not authorized.
+    """
+    requester_email, requester_token_teams, requester_is_admin = _get_rpc_filter_context(request, user)
+    requester_teams = [] if requester_token_teams is None else list(requester_token_teams)
+    run_status = await cancellation_service.get_status(request_id)
+
+    unauthorized = False
+    if run_status is None:
+        # Default deny for non-admin users when run is not known on this worker.
+        # Session-affinity clients should route cancellation to the worker that owns the run.
+        unauthorized = not requester_is_admin
+    else:
+        run_owner_email = run_status.get("owner_email")
+        run_owner_team_ids = run_status.get("owner_team_ids") or []
+        requester_is_owner = bool(run_owner_email and requester_email and run_owner_email == requester_email)
+        requester_shares_team = bool(run_owner_team_ids and requester_teams and any(team in run_owner_team_ids for team in requester_teams))
+        unauthorized = not requester_is_admin and not requester_is_owner and not requester_shares_team
+
+    if unauthorized:
+        if as_jsonrpc_error:
+            raise JSONRPCError(-32003, "Not authorized to cancel this run", {"requestId": request_id})
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to cancel this run")
+
+
 # Initialize cache
 resource_cache = ResourceCache(max_size=settings.resource_cache_size, ttl=settings.resource_cache_ttl)
 
@@ -5881,6 +6110,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
                 except Exception as e:
                     logger.warning(f"[AFFINITY_INIT] Failed to register session ownership: {e}")
         elif method == "tools/list":
+            await _ensure_rpc_permission(user, db, "tools.read", method, request=request)
             user_email, token_teams, is_admin = _get_rpc_filter_context(request, user)
             _req_email, _req_is_admin = user_email, is_admin
             _req_team_roles = get_user_team_roles(db, _req_email) if _req_email and not _req_is_admin else None
@@ -5923,6 +6153,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
                 if next_cursor:
                     result["nextCursor"] = next_cursor
         elif method == "list_tools":  # Legacy endpoint
+            await _ensure_rpc_permission(user, db, "tools.read", method, request=request)
             user_email, token_teams, is_admin = _get_rpc_filter_context(request, user)
             _req_email, _req_is_admin = user_email, is_admin
             _req_team_roles = get_user_team_roles(db, _req_email) if _req_email and not _req_is_admin else None
@@ -5964,6 +6195,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
                 if next_cursor:
                     result["nextCursor"] = next_cursor
         elif method == "list_gateways":
+            await _ensure_rpc_permission(user, db, "gateways.read", method, request=request)
             user_email, token_teams, is_admin = _get_rpc_filter_context(request, user)
             # Admin bypass - only when token has NO team restrictions
             if is_admin and token_teams is None:
@@ -5978,9 +6210,11 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             if next_cursor:
                 result["nextCursor"] = next_cursor
         elif method == "list_roots":
+            await _ensure_rpc_permission(user, db, "admin.system_config", method, request=request)
             roots = await root_service.list_roots()
             result = {"roots": [r.model_dump(by_alias=True, exclude_none=True) for r in roots]}
         elif method == "resources/list":
+            await _ensure_rpc_permission(user, db, "resources.read", method, request=request)
             user_email, token_teams, is_admin = _get_rpc_filter_context(request, user)
             # Admin bypass - only when token has NO team restrictions
             if is_admin and token_teams is None:
@@ -6001,6 +6235,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
                 if next_cursor:
                     result["nextCursor"] = next_cursor
         elif method == "resources/read":
+            await _ensure_rpc_permission(user, db, "resources.read", method, request=request)
             uri = params.get("uri")
             request_id = params.get("requestId", None)
             meta_data = params.get("_meta", None)
@@ -6044,6 +6279,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             db.commit()
             db.close()
         elif method == "resources/subscribe":
+            await _ensure_rpc_permission(user, db, "resources.read", method, request=request)
             # MCP spec-compliant resource subscription endpoint
             uri = params.get("uri")
             if not uri:
@@ -6056,6 +6292,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             db.close()
             result = {}
         elif method == "resources/unsubscribe":
+            await _ensure_rpc_permission(user, db, "resources.read", method, request=request)
             # MCP spec-compliant resource unsubscription endpoint
             uri = params.get("uri")
             if not uri:
@@ -6068,6 +6305,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             db.close()
             result = {}
         elif method == "prompts/list":
+            await _ensure_rpc_permission(user, db, "prompts.read", method, request=request)
             user_email, token_teams, is_admin = _get_rpc_filter_context(request, user)
             # Admin bypass - only when token has NO team restrictions
             if is_admin and token_teams is None:
@@ -6088,6 +6326,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
                 if next_cursor:
                     result["nextCursor"] = next_cursor
         elif method == "prompts/get":
+            await _ensure_rpc_permission(user, db, "prompts.read", method, request=request)
             name = params.get("name")
             arguments = params.get("arguments", {})
             meta_data = params.get("_meta", None)
@@ -6125,6 +6364,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             # Per the MCP spec, a ping returns an empty result.
             result = {}
         elif method == "tools/call":  # pylint: disable=too-many-nested-blocks
+            await _ensure_rpc_permission(user, db, "tools.execute", method, request=request)
             # Note: Multi-worker session affinity forwarding is handled earlier
             # (before method routing) to apply to ALL methods, not just tools/call
             name = params.get("name")
@@ -6227,6 +6467,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
                 db.close()
         # TODO: Implement methods  # pylint: disable=fixme
         elif method == "resources/templates/list":
+            await _ensure_rpc_permission(user, db, "resources.read", method, request=request)
             # MCP spec-compliant resource templates list endpoint
             # Use _get_rpc_filter_context - same pattern as tools/list
             user_email_rpc, token_teams_rpc, is_admin_rpc = _get_rpc_filter_context(request, user)
@@ -6247,6 +6488,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             result = {"resourceTemplates": [rt.model_dump(by_alias=True, exclude_none=True) for rt in resource_templates]}
         elif method == "roots/list":
             # MCP spec-compliant method name
+            await _ensure_rpc_permission(user, db, "admin.system_config", method, request=request)
             roots = await root_service.list_roots()
             result = {"roots": [r.model_dump(by_alias=True, exclude_none=True) for r in roots]}
         elif method.startswith("roots/"):
@@ -6371,6 +6613,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             # Catch-all for other elicitation/* methods
             result = {}
         elif method == "completion/complete":
+            await _ensure_rpc_permission(user, db, "tools.read", method, request=request)
             # MCP spec-compliant completion endpoint
             result = await completion_service.handle_completion(db, params)
         elif method.startswith("completion/"):
@@ -6378,6 +6621,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             result = {}
         elif method == "logging/setLevel":
             # MCP spec-compliant logging endpoint
+            await _ensure_rpc_permission(user, db, "admin.system_config", method, request=request)
             level = LogLevel(params.get("level"))
             await logging_service.set_level(level)
             result = {}
@@ -6387,6 +6631,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
         else:
             # Backward compatibility: Try to invoke as a tool directly
             # This allows both old format (method=tool_name) and new format (method=tools/call)
+            await _ensure_rpc_permission(user, db, "tools.execute", method, request=request)
             # Standard
             headers = {k.lower(): v for k, v in request.headers.items()}
 

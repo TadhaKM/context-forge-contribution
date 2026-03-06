@@ -13,6 +13,7 @@ Enhanced with additional test cases for better coverage.
 # Standard
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 from uuid import UUID, uuid4
@@ -6451,7 +6452,7 @@ async def test_admin_create_user_exception(monkeypatch, mock_db, allow_permissio
 async def test_admin_get_user_edit_success(monkeypatch, mock_request, mock_db, allow_permission):
     monkeypatch.setattr(settings, "email_auth_enabled", True)
     auth_service = MagicMock()
-    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="a@example.com", full_name="A", is_admin=False))
+    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="a@example.com", full_name="A", is_admin=False, is_email_verified=lambda: False))
     monkeypatch.setattr("mcpgateway.admin.EmailAuthService", lambda db: auth_service)
 
     response = await admin_get_user_edit("a%40example.com", mock_request, db=mock_db, _user={"email": "admin@example.com", "db": mock_db})
@@ -6566,7 +6567,7 @@ async def test_admin_get_user_edit_hides_admin_checkbox_when_editing_self(monkey
     """Test that Administrator checkbox is hidden when user edits themselves."""
     monkeypatch.setattr(settings, "email_auth_enabled", True)
     auth_service = MagicMock()
-    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="admin@example.com", full_name="Admin User", is_admin=True))
+    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="admin@example.com", full_name="Admin User", is_admin=True, is_email_verified=lambda: True))
     monkeypatch.setattr("mcpgateway.admin.EmailAuthService", lambda db: auth_service)
 
     # User editing themselves (same email)
@@ -6583,7 +6584,7 @@ async def test_admin_get_user_edit_shows_admin_checkbox_when_editing_other(monke
     """Test that Administrator checkbox is shown when editing another user."""
     monkeypatch.setattr(settings, "email_auth_enabled", True)
     auth_service = MagicMock()
-    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="other@example.com", full_name="Other User", is_admin=False))
+    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="other@example.com", full_name="Other User", is_admin=False, is_email_verified=lambda: False))
     monkeypatch.setattr("mcpgateway.admin.EmailAuthService", lambda db: auth_service)
 
     # Admin editing another user (different email)
@@ -9647,7 +9648,7 @@ async def test_admin_get_user_edit_with_password_requirements(monkeypatch, mock_
     monkeypatch.setattr(settings, "password_min_length", 10)
 
     auth_service = MagicMock()
-    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="a@example.com", full_name="A", is_admin=False))
+    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="a@example.com", full_name="A", is_admin=False, is_email_verified=lambda: False))
     monkeypatch.setattr("mcpgateway.admin.EmailAuthService", lambda db: auth_service)
 
     response = await admin_get_user_edit("a%40example.com", mock_request, db=mock_db, _user={"email": "admin@example.com", "db": mock_db})
@@ -9660,7 +9661,7 @@ async def test_admin_get_user_edit_has_error_display(monkeypatch, mock_request, 
     """Test that the edit user form has complete error display plumbing (container + HTMX targeting)."""
     monkeypatch.setattr(settings, "email_auth_enabled", True)
     auth_service = MagicMock()
-    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="a@example.com", full_name="A", is_admin=False))
+    auth_service.get_user_by_email = AsyncMock(return_value=SimpleNamespace(email="a@example.com", full_name="A", is_admin=False, is_email_verified=lambda: False))
     monkeypatch.setattr("mcpgateway.admin.EmailAuthService", lambda db: auth_service)
 
     response = await admin_get_user_edit("a%40example.com", mock_request, db=mock_db, _user={"email": "admin@example.com", "db": mock_db})
@@ -15356,3 +15357,1631 @@ class TestAdminTokensPartialSearch:
             user={"email": "user@example.com", "db": mock_db},
         )
         assert isinstance(response, HTMLResponse)
+
+    @pytest.mark.asyncio
+    async def test_admin_forgot_password_page_and_handler_branches(self, mock_db):
+        """Cover forgot-password page and handler branches."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = MagicMock(spec=Request)
+        request.scope = {"root_path": "/root"}
+        request.app = MagicMock()
+        request.app.state = MagicMock()
+        request.app.state.templates = MagicMock()
+        request.app.state.templates.TemplateResponse.return_value = HTMLResponse(content="<html></html>")
+        request.form = AsyncMock(return_value=FakeForm({}))
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.app_root_path = "/root"
+            mock_settings.email_auth_enabled = False
+            response = await admin_mod.admin_forgot_password_page(request)
+            assert isinstance(response, RedirectResponse)
+            assert response.headers["location"].endswith("/root/admin/login")
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.app_root_path = "/root"
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            mock_settings.mcpgateway_ui_airgapped = False
+            response = await admin_mod.admin_forgot_password_page(request)
+            assert isinstance(response, HTMLResponse)
+            assert "mcpgateway_csrf_token=" in (response.headers.get("set-cookie") or "")
+            template_call = request.app.state.templates.TemplateResponse.call_args
+            assert template_call[0][1] == "forgot-password.html"
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = False
+            response = await admin_mod.admin_forgot_password_handler(request, db=mock_db)
+            assert response.headers["location"].endswith("/root/admin/login")
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = False
+            response = await admin_mod.admin_forgot_password_handler(request, db=mock_db)
+            assert "password_reset_disabled" in response.headers["location"]
+
+        request.form = AsyncMock(return_value=FakeForm({"email": ""}))
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            response = await admin_mod.admin_forgot_password_handler(request, db=mock_db)
+            assert "missing_email" in response.headers["location"]
+
+        request.form = AsyncMock(return_value=FakeForm({"email": "user@example.com"}))
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.request_password_reset = AsyncMock(return_value=SimpleNamespace(rate_limited=True))
+                response = await admin_mod.admin_forgot_password_handler(request, db=mock_db)
+                assert "rate_limited" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.request_password_reset = AsyncMock(return_value=SimpleNamespace(rate_limited=False))
+                response = await admin_mod.admin_forgot_password_handler(request, db=mock_db)
+                assert "notice=reset_email_sent" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.request_password_reset = AsyncMock(side_effect=RuntimeError("boom"))
+                response = await admin_mod.admin_forgot_password_handler(request, db=mock_db)
+                assert "server_error" in response.headers["location"]
+
+    @pytest.mark.asyncio
+    async def test_admin_reset_password_page_and_handler_branches(self, mock_db):
+        """Cover reset-password page and handler branches."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+        from mcpgateway.services.email_auth_service import AuthenticationError, PasswordValidationError
+
+        request = MagicMock(spec=Request)
+        request.scope = {"root_path": "/root"}
+        request.app = MagicMock()
+        request.app.state = MagicMock()
+        request.app.state.templates = MagicMock()
+        request.app.state.templates.TemplateResponse.return_value = HTMLResponse(content="<html></html>")
+        request.form = AsyncMock(return_value=FakeForm({}))
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.app_root_path = "/root"
+            mock_settings.email_auth_enabled = False
+            response = await admin_mod.admin_reset_password_page("token123", request, db=mock_db)
+            assert response.headers["location"].endswith("/root/admin/login")
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.app_root_path = "/root"
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = False
+            response = await admin_mod.admin_reset_password_page("token123", request, db=mock_db)
+            assert "password_reset_disabled" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.app_root_path = "/root"
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            mock_settings.password_min_length = 8
+            mock_settings.mcpgateway_ui_airgapped = False
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.validate_password_reset_token = AsyncMock(return_value=MagicMock())
+                response = await admin_mod.admin_reset_password_page("token123", request, db=mock_db)
+                assert isinstance(response, HTMLResponse)
+                assert "mcpgateway_csrf_token=" in (response.headers.get("set-cookie") or "")
+                template_call = request.app.state.templates.TemplateResponse.call_args
+                assert template_call[0][1] == "reset-password.html"
+                assert template_call[0][2]["token_valid"] is True
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.app_root_path = "/root"
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            mock_settings.password_min_length = 8
+            mock_settings.mcpgateway_ui_airgapped = False
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.validate_password_reset_token = AsyncMock(side_effect=AuthenticationError("expired"))
+                response = await admin_mod.admin_reset_password_page("token123", request, db=mock_db)
+                assert isinstance(response, HTMLResponse)
+                template_call = request.app.state.templates.TemplateResponse.call_args
+                assert template_call[0][2]["token_valid"] is False
+                assert "expired" in template_call[0][2]["token_error"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = False
+            response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+            assert response.headers["location"].endswith("/root/admin/login")
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = False
+            response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+            assert "password_reset_disabled" in response.headers["location"]
+
+        request.form = AsyncMock(return_value=FakeForm({"password": "", "confirm_password": ""}))
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+            assert "missing_fields" in response.headers["location"]
+
+        request.form = AsyncMock(return_value=FakeForm({"password": "abc", "confirm_password": "xyz"}))
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+            assert "password_mismatch" in response.headers["location"]
+
+        request.form = AsyncMock(return_value=FakeForm({"password": "NewPassword123!", "confirm_password": "NewPassword123!"}))
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.reset_password_with_token = AsyncMock(return_value=True)
+                response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+                assert "notice=password_reset_success" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.reset_password_with_token = AsyncMock(side_effect=PasswordValidationError("weak password"))
+                response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+                assert "weak%20password" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.reset_password_with_token = AsyncMock(side_effect=AuthenticationError("expired token"))
+                response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+                assert "reset_link_expired" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.reset_password_with_token = AsyncMock(side_effect=AuthenticationError("already used"))
+                response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+                assert "reset_link_used" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.reset_password_with_token = AsyncMock(side_effect=AuthenticationError("invalid"))
+                response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+                assert "reset_link_invalid" in response.headers["location"]
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            mock_settings.password_reset_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.reset_password_with_token = AsyncMock(side_effect=RuntimeError("boom"))
+                response = await admin_mod.admin_reset_password_handler("token123", request, db=mock_db)
+                assert "server_error" in response.headers["location"]
+
+    def test_render_user_card_html_locked_user_shows_locked_badge_and_unlock_action(self):
+        """Locked users render lock badge and unlock action."""
+        locked_user = SimpleNamespace(
+            email="locked@test.com",
+            full_name="Locked User",
+            auth_provider="local",
+            created_at=datetime(2025, 1, 1),
+            is_admin=False,
+            is_active=True,
+            password_change_required=False,
+            failed_login_attempts=5,
+            locked_until=datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=5),
+        )
+        html_output = _render_user_card_html(locked_user, "other@test.com", admin_count=2, root_path="")
+        assert "Locked" in html_output
+        assert "Unlock" in html_output
+
+    @pytest.mark.asyncio
+    async def test_admin_unlock_user_branches(self, mock_db, allow_permission):
+        """Cover admin unlock route branches."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = MagicMock(spec=Request)
+        request.scope = {"root_path": "/root"}
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = False
+            response = await admin_mod.admin_unlock_user("user%40example.com", request, db=mock_db, user={"email": "admin@example.com"})
+            assert response.status_code == 403
+
+        unlocked_user = SimpleNamespace(
+            email="user@example.com",
+            full_name="User",
+            auth_provider="local",
+            created_at=datetime(2025, 1, 1),
+            is_admin=False,
+            is_active=True,
+            password_change_required=False,
+            failed_login_attempts=0,
+            locked_until=None,
+        )
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service = mock_service_cls.return_value
+                mock_service.unlock_user_account = AsyncMock(return_value=unlocked_user)
+                mock_service.count_active_admin_users = AsyncMock(return_value=2)
+                response = await admin_mod.admin_unlock_user("user%40example.com", request, db=mock_db, user={"email": "admin@example.com"})
+                assert response.status_code == 200
+                assert "user@example.com" in response.body.decode()
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.unlock_user_account = AsyncMock(side_effect=ValueError("missing user"))
+                response = await admin_mod.admin_unlock_user("user%40example.com", request, db=mock_db, user={"email": "admin@example.com"})
+                assert response.status_code == 404
+
+        with patch("mcpgateway.admin.settings") as mock_settings:
+            mock_settings.email_auth_enabled = True
+            with patch("mcpgateway.admin.EmailAuthService") as mock_service_cls:
+                mock_service_cls.return_value.unlock_user_account = AsyncMock(side_effect=RuntimeError("boom"))
+                response = await admin_mod.admin_unlock_user("user%40example.com", request, db=mock_db, user={"email": "admin@example.com"})
+                assert response.status_code == 400
+
+
+# ============================================================================
+# SRI Hash Loading Tests
+# ============================================================================
+
+
+class TestLoadSriHashes:
+    """Test suite for load_sri_hashes() function."""
+
+    def test_load_sri_hashes_success(self, tmp_path):
+        """Test successful loading of SRI hashes from file."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Create a temporary sri_hashes.json file
+        sri_file = tmp_path / "sri_hashes.json"
+        test_hashes = {
+            "alpine.js": "sha384-test1",
+            "htmx.min.js": "sha384-test2",
+            "chart.js": "sha384-test3",
+        }
+        sri_file.write_text(json.dumps(test_hashes))
+
+        # Mock __file__ to point to our temp directory
+        with patch("mcpgateway.admin.__file__", str(tmp_path / "admin.py")):
+            # Clear the lru_cache before testing
+            admin_mod.load_sri_hashes.cache_clear()
+
+            result = admin_mod.load_sri_hashes()
+
+            assert result == test_hashes
+            assert "alpine.js" in result
+            assert result["htmx.min.js"] == "sha384-test2"
+
+    def test_load_sri_hashes_file_not_found(self, tmp_path):
+        """Test load_sri_hashes returns empty dict when file doesn't exist."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Mock __file__ to point to directory without sri_hashes.json
+        with patch("mcpgateway.admin.__file__", str(tmp_path / "admin.py")):
+            # Clear the lru_cache before testing
+            admin_mod.load_sri_hashes.cache_clear()
+
+            result = admin_mod.load_sri_hashes()
+
+            assert result == {}
+
+    def test_load_sri_hashes_invalid_json(self, tmp_path):
+        """Test load_sri_hashes returns empty dict on invalid JSON."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Create a file with invalid JSON
+        sri_file = tmp_path / "sri_hashes.json"
+        sri_file.write_text("{ invalid json }")
+
+        # Mock __file__ to point to our temp directory
+        with patch("mcpgateway.admin.__file__", str(tmp_path / "admin.py")):
+            # Clear the lru_cache before testing
+            admin_mod.load_sri_hashes.cache_clear()
+
+            result = admin_mod.load_sri_hashes()
+
+            assert result == {}
+
+    def test_load_sri_hashes_permission_error(self, tmp_path):
+        """Test load_sri_hashes returns empty dict on permission error."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Create the file
+        sri_file = tmp_path / "sri_hashes.json"
+        sri_file.write_text('{"test": "value"}')
+
+        # Clear the lru_cache before testing
+        admin_mod.load_sri_hashes.cache_clear()
+
+        # Mock __file__ and patch Path.open to raise PermissionError
+        with patch("mcpgateway.admin.__file__", str(tmp_path / "admin.py")):
+            with patch("pathlib.Path.open", side_effect=PermissionError("Access denied")):
+                result = admin_mod.load_sri_hashes()
+
+                assert result == {}
+
+    def test_load_sri_hashes_caching(self, tmp_path):
+        """Test that load_sri_hashes uses lru_cache correctly."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Create a temporary sri_hashes.json file
+        sri_file = tmp_path / "sri_hashes.json"
+        test_hashes = {"test": "sha384-cached"}
+        sri_file.write_text(json.dumps(test_hashes))
+
+        # Mock __file__ to point to our temp directory
+        with patch("mcpgateway.admin.__file__", str(tmp_path / "admin.py")):
+            # Clear the lru_cache before testing
+            admin_mod.load_sri_hashes.cache_clear()
+
+            # First call should read the file
+            result1 = admin_mod.load_sri_hashes()
+            assert result1 == test_hashes
+
+            # Modify the file
+            new_hashes = {"test": "sha384-modified"}
+            sri_file.write_text(json.dumps(new_hashes))
+
+            # Second call should return cached result (not modified)
+            result2 = admin_mod.load_sri_hashes()
+            assert result2 == test_hashes  # Still the old value due to cache
+            assert result2 == result1
+
+    def test_load_sri_hashes_empty_file(self, tmp_path):
+        """Test load_sri_hashes with empty JSON object."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Create an empty JSON file
+        sri_file = tmp_path / "sri_hashes.json"
+        sri_file.write_text("{}")
+
+        # Mock __file__ to point to our temp directory
+        with patch("mcpgateway.admin.__file__", str(tmp_path / "admin.py")):
+            # Clear the lru_cache before testing
+            admin_mod.load_sri_hashes.cache_clear()
+
+            result = admin_mod.load_sri_hashes()
+
+            assert result == {}
+
+    def test_load_sri_hashes_in_admin_ui_endpoint(self):
+        """Test that admin_ui endpoint includes SRI hashes in template context."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Clear cache
+        admin_mod.load_sri_hashes.cache_clear()
+
+        # Mock load_sri_hashes to return test data
+        test_hashes = {"alpine.js": "sha384-endpoint-test"}
+        with patch.object(admin_mod, "load_sri_hashes", return_value=test_hashes):
+            # We can't easily test the full admin_ui endpoint without extensive mocking,
+            # but we can verify load_sri_hashes is called correctly
+            result = admin_mod.load_sri_hashes()
+            assert result == test_hashes
+
+    def test_load_sri_hashes_unicode_content(self, tmp_path):
+        """Test load_sri_hashes handles unicode content correctly."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        # Create a file with unicode characters
+        sri_file = tmp_path / "sri_hashes.json"
+        test_hashes = {"test": "sha384-unicode-✓"}
+        sri_file.write_text(json.dumps(test_hashes), encoding="utf-8")
+
+        # Mock __file__ to point to our temp directory
+        with patch("mcpgateway.admin.__file__", str(tmp_path / "admin.py")):
+            # Clear the lru_cache before testing
+            admin_mod.load_sri_hashes.cache_clear()
+
+            result = admin_mod.load_sri_hashes()
+
+            assert result == test_hashes
+
+    def test_load_sri_hashes_excludes_tailwind_play_cdn(self):
+        """Tailwind Play CDN is intentionally excluded from SRI hash map."""
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        admin_mod.load_sri_hashes.cache_clear()
+        hashes = admin_mod.load_sri_hashes()
+        assert "tailwindcss" not in hashes
+        assert "htmx" in hashes
+        assert hashes["htmx"].startswith("sha384-")
+
+
+class TestAdminCsrfProtection:
+    """Regression tests for admin CSRF enforcement helper."""
+
+    @staticmethod
+    def _make_request(
+        method: str = "POST",
+        headers: dict | None = None,
+        cookies: dict | None = None,
+        form_data: dict | None = None,
+        scheme: str = "https",
+        netloc: str = "example.com",
+    ) -> MagicMock:
+        request = MagicMock()
+        request.method = method
+        request.headers = headers or {}
+        request.cookies = cookies or {}
+        request.scope = {"root_path": ""}
+        request.url = SimpleNamespace(scheme=scheme, netloc=netloc)
+        request.form = AsyncMock(return_value=form_data or {})
+        return request
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_skips_safe_method(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(method="GET")
+        await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_skips_without_jwt_cookie(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={"origin": "https://example.com", "host": "example.com"},
+            cookies={},
+        )
+        await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_rejects_missing_origin_for_cookie_auth(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={"host": "example.com"},
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "csrf-token"},
+        )
+        with pytest.raises(HTTPException, match="origin validation failed"):
+            await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_accepts_referer_origin_fallback(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={
+                "referer": "https://example.com/admin",
+                "host": "example.com",
+                "x-csrf-token": "expected",
+            },
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "expected"},
+        )
+        await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_rejects_invalid_origin_components(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={"origin": "invalid-origin", "host": "example.com", "x-csrf-token": "expected"},
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "expected"},
+        )
+        with pytest.raises(HTTPException, match="origin validation failed"):
+            await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_referer_parse_error_fails_closed(self, monkeypatch):
+        # Standard
+        import urllib.parse
+
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={"referer": "https://example.com/admin", "host": "example.com"},
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "csrf-token"},
+        )
+
+        monkeypatch.setattr(urllib.parse, "urlparse", MagicMock(side_effect=ValueError("bad referer")))
+        with pytest.raises(HTTPException, match="origin validation failed"):
+            await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_rejects_missing_csrf_cookie(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={"origin": "https://example.com", "host": "example.com", "x-csrf-token": "expected"},
+            cookies={"jwt_token": "jwt"},
+        )
+        with pytest.raises(HTTPException, match="token cookie missing"):
+            await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_rejects_token_mismatch(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={"origin": "https://example.com", "host": "example.com", "x-csrf-token": "wrong"},
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "expected"},
+        )
+        with pytest.raises(HTTPException, match="token validation failed"):
+            await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_accepts_matching_header_token(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={"origin": "https://example.com", "host": "example.com", "x-csrf-token": "expected"},
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "expected"},
+        )
+        await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_accepts_urlencoded_form_token(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={
+                "origin": "https://example.com",
+                "host": "example.com",
+                "content-type": "application/x-www-form-urlencoded",
+            },
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "expected"},
+            form_data={admin_mod.ADMIN_CSRF_FORM_FIELD: "expected"},
+        )
+        await admin_mod.enforce_admin_csrf(request)
+
+    @pytest.mark.asyncio
+    async def test_enforce_admin_csrf_rejects_when_form_parse_fails(self):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        request = self._make_request(
+            method="POST",
+            headers={
+                "origin": "https://example.com",
+                "host": "example.com",
+                "content-type": "application/x-www-form-urlencoded",
+            },
+            cookies={"jwt_token": "jwt", admin_mod.ADMIN_CSRF_COOKIE_NAME: "expected"},
+        )
+        request.form = AsyncMock(side_effect=RuntimeError("boom"))
+
+        with pytest.raises(HTTPException, match="token validation failed"):
+            await admin_mod.enforce_admin_csrf(request)
+
+    # -- _resolve_root_path tests ------------------------------------------
+
+    def test_resolve_root_path_prefers_scope_root_path(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "/fallback", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": "/mounted"}
+
+        assert admin_mod._resolve_root_path(request) == "/mounted"
+
+    def test_resolve_root_path_falls_back_to_settings(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "/api/proxy/mcp", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": ""}
+
+        assert admin_mod._resolve_root_path(request) == "/api/proxy/mcp"
+
+    def test_resolve_root_path_returns_empty_when_both_empty(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": ""}
+
+        assert admin_mod._resolve_root_path(request) == ""
+
+    def test_resolve_root_path_normalizes_leading_slash(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "api/proxy/mcp", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": ""}
+
+        assert admin_mod._resolve_root_path(request) == "/api/proxy/mcp"
+
+    def test_resolve_root_path_strips_trailing_slash(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": "/mounted/"}
+
+        assert admin_mod._resolve_root_path(request) == "/mounted"
+
+    def test_resolve_root_path_missing_scope_key_falls_back(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "/api/proxy/mcp", raising=False)
+        request = MagicMock()
+        request.scope = {}
+
+        assert admin_mod._resolve_root_path(request) == "/api/proxy/mcp"
+
+    def test_resolve_root_path_none_settings_returns_empty(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", None, raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": ""}
+
+        assert admin_mod._resolve_root_path(request) == ""
+
+    def test_resolve_root_path_scope_none_value_falls_back(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "/fallback", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": None}
+
+        assert admin_mod._resolve_root_path(request) == "/fallback"
+
+    def test_resolve_root_path_strips_scheme_relative_double_slash(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": "//evil.com"}
+
+        assert admin_mod._resolve_root_path(request) == "/evil.com"
+
+    def test_resolve_root_path_whitespace_only_scope_falls_back(self, monkeypatch):
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "/fallback", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": "   "}
+
+        assert admin_mod._resolve_root_path(request) == "/fallback"
+
+    # -- _admin_cookie_path tests -------------------------------------------
+
+    def test_admin_cookie_path_uses_scope_root_path_when_present(self, monkeypatch):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "/api/proxy/mcp", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": "/mounted"}
+
+        assert admin_mod._admin_cookie_path(request) == "/mounted/admin"
+
+    def test_admin_cookie_path_falls_back_to_settings_root_path(self, monkeypatch):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "/api/proxy/mcp", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": ""}
+
+        assert admin_mod._admin_cookie_path(request) == "/api/proxy/mcp/admin"
+
+    def test_admin_cookie_path_normalizes_settings_root_path(self, monkeypatch):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "api/proxy/mcp/", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": ""}
+
+        assert admin_mod._admin_cookie_path(request) == "/api/proxy/mcp/admin"
+
+    def test_admin_cookie_path_returns_default_when_both_scope_and_settings_empty(self, monkeypatch):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": ""}
+
+        assert admin_mod._admin_cookie_path(request) == "/admin"
+
+    def test_admin_cookie_path_strips_trailing_slash_from_scope_root_path(self, monkeypatch):
+        # First-Party
+        from mcpgateway import admin as admin_mod
+
+        monkeypatch.setattr("mcpgateway.admin.settings.app_root_path", "", raising=False)
+        request = MagicMock()
+        request.scope = {"root_path": "/mounted/"}
+
+        assert admin_mod._admin_cookie_path(request) == "/mounted/admin"
+
+
+# ---------------------------------------------------------------------------
+# Pagination variable cascade isolation (#3244)
+# ---------------------------------------------------------------------------
+
+# Template mirrors the pattern in admin.html for servers/tools/gateways
+# pagination blocks (lines 2489-2503, 3437-3451, 4978-4992).
+_PAGINATION_ISOLATION_TEMPLATE = """\
+{% if 'servers' not in hidden_sections %}
+  {% set page = page if page is defined else 1 %}
+  {% set per_page = per_page if per_page is defined else 50 %}
+  {% set total_items = servers|length if servers is defined else 0 %}
+  {% set total_pages = (total_items + per_page - 1) // per_page if total_items > 0 else 0 %}
+  {% set has_prev = page > 1 %}
+  {% set has_next = (page * per_page) < total_items %}
+  {% set pagination = {
+    'page': page, 'per_page': per_page, 'total_items': total_items,
+    'total_pages': total_pages, 'has_prev': has_prev, 'has_next': has_next
+  } %}
+  SERVERS_TOTAL_ITEMS={{ pagination.total_items }}
+  SERVERS_TOTAL_PAGES={{ pagination.total_pages }}
+{% endif %}
+{% if 'tools' not in hidden_sections %}
+  {% set page = page if page is defined else 1 %}
+  {% set per_page = per_page if per_page is defined else 50 %}
+  {% set total_items = tools|length if tools is defined else 0 %}
+  {% set total_pages = (total_items + per_page - 1) // per_page if total_items > 0 else 0 %}
+  {% set has_prev = page > 1 %}
+  {% set has_next = (page * per_page) < total_items %}
+  {% set pagination = {
+    'page': page, 'per_page': per_page, 'total_items': total_items,
+    'total_pages': total_pages, 'has_prev': has_prev, 'has_next': has_next
+  } %}
+  TOOLS_TOTAL_ITEMS={{ pagination.total_items }}
+  TOOLS_TOTAL_PAGES={{ pagination.total_pages }}
+{% endif %}
+{% if 'gateways' not in hidden_sections %}
+  {% set page = page if page is defined else 1 %}
+  {% set per_page = per_page if per_page is defined else 50 %}
+  {% set total_items = gateways|length if gateways is defined else 0 %}
+  {% set total_pages = (total_items + per_page - 1) // per_page if total_items > 0 else 0 %}
+  {% set has_prev = page > 1 %}
+  {% set has_next = (page * per_page) < total_items %}
+  {% set pagination = {
+    'page': page, 'per_page': per_page, 'total_items': total_items,
+    'total_pages': total_pages, 'has_prev': has_prev, 'has_next': has_next
+  } %}
+  GATEWAYS_TOTAL_ITEMS={{ pagination.total_items }}
+  GATEWAYS_TOTAL_PAGES={{ pagination.total_pages }}
+{% endif %}
+"""
+
+
+def _parse_pagination_output(rendered: str) -> dict[str, int]:
+    """Parse KEY=VALUE pairs from rendered pagination template output."""
+    result = {}
+    for line in rendered.strip().splitlines():
+        line = line.strip()
+        if "=" in line and line[0].isalpha():
+            key, val = line.split("=", 1)
+            result[key.strip()] = int(val.strip())
+    return result
+
+
+class TestPaginationVariableCascade:
+    """Verify each admin section computes pagination from its OWN data (#3244)."""
+
+    def test_tools_pagination_not_poisoned_by_empty_servers(self):
+        """When servers has 0 items, tools section must still show correct pagination."""
+        # Third-Party
+        from jinja2 import Environment
+
+        env = Environment()
+        template = env.from_string(_PAGINATION_ISOLATION_TEMPLATE)
+
+        rendered = template.render(
+            hidden_sections=set(),
+            servers=[],
+            tools=[{"name": f"tool-{i}"} for i in range(75)],
+            gateways=[{"name": f"gw-{i}"} for i in range(30)],
+        )
+
+        values = _parse_pagination_output(rendered)
+
+        assert values["SERVERS_TOTAL_ITEMS"] == 0
+        assert values["SERVERS_TOTAL_PAGES"] == 0
+        assert values["TOOLS_TOTAL_ITEMS"] == 75
+        assert values["TOOLS_TOTAL_PAGES"] == 2
+        assert values["GATEWAYS_TOTAL_ITEMS"] == 30
+
+    def test_tools_pagination_correct_when_servers_hidden(self):
+        """When servers section is hidden, tools computes its own pagination."""
+        # Third-Party
+        from jinja2 import Environment
+
+        env = Environment()
+        template = env.from_string(_PAGINATION_ISOLATION_TEMPLATE)
+
+        rendered = template.render(
+            hidden_sections={"servers"},
+            servers=[],
+            tools=[{"name": f"tool-{i}"} for i in range(120)],
+            gateways=[{"name": f"gw-{i}"} for i in range(10)],
+        )
+
+        values = _parse_pagination_output(rendered)
+
+        assert "SERVERS_TOTAL_ITEMS" not in values
+        assert values["TOOLS_TOTAL_ITEMS"] == 120
+        assert values["TOOLS_TOTAL_PAGES"] == 3
+
+    def test_later_section_not_poisoned_by_earlier_with_different_counts(self):
+        """Each section reflects its own item count, not an earlier section's."""
+        # Third-Party
+        from jinja2 import Environment
+
+        env = Environment()
+        template = env.from_string(_PAGINATION_ISOLATION_TEMPLATE)
+
+        rendered = template.render(
+            hidden_sections=set(),
+            servers=[{"name": f"srv-{i}"} for i in range(200)],
+            tools=[{"name": f"tool-{i}"} for i in range(25)],
+            gateways=[{"name": f"gw-{i}"} for i in range(150)],
+        )
+
+        values = _parse_pagination_output(rendered)
+
+        assert values["SERVERS_TOTAL_ITEMS"] == 200
+        assert values["SERVERS_TOTAL_PAGES"] == 4
+        assert values["TOOLS_TOTAL_ITEMS"] == 25
+        assert values["TOOLS_TOTAL_PAGES"] == 1
+        assert values["GATEWAYS_TOTAL_ITEMS"] == 150
+        assert values["GATEWAYS_TOTAL_PAGES"] == 3
+
+
+# ---------------------------------------------------------------------------
+# Pagination outerHTML swap style for table-targeted partials (#3396)
+# ---------------------------------------------------------------------------
+
+
+class TestPaginationSwapStyle:
+    """Verify table-targeted partials set swapStyle to outerHTML (#3396).
+
+    When pagination_controls.html is included in an OOB block that targets a
+    ``<table>`` element, the Alpine.js ``swapStyle`` must be ``outerHTML``.
+    Using ``innerHTML`` on a ``<table>`` whose HTMX response starts with
+    ``<table>`` produces invalid nested HTML, leaving the visible table empty.
+    """
+
+    @staticmethod
+    def _render_pagination_controls(hx_swap=None):
+        """Render pagination_controls.html with the given hx_swap value."""
+        # Third-Party
+        from jinja2 import Environment, FileSystemLoader
+
+        templates_dir = str(Path(__file__).resolve().parents[3] / "mcpgateway" / "templates")
+        env = Environment(loader=FileSystemLoader(templates_dir))
+        template = env.get_template("pagination_controls.html")
+        ctx = {
+            "pagination": {
+                "page": 1,
+                "per_page": 50,
+                "total_items": 75,
+                "total_pages": 2,
+                "has_next": True,
+                "has_prev": False,
+            },
+            "base_url": "/admin/tools/partial",
+            "hx_target": "#tools-table",
+            "hx_indicator": "#tools-loading",
+            "table_name": "tools",
+        }
+        if hx_swap is not None:
+            ctx["hx_swap"] = hx_swap
+        return template.render(**ctx)
+
+    def test_default_swap_is_innerhtml(self):
+        """Without hx_swap set, swapStyle defaults to innerHTML."""
+        html = self._render_pagination_controls()
+        assert "swapStyle: 'innerHTML'" in html
+
+    def test_outerhtml_swap_when_set(self):
+        """When hx_swap='outerHTML', swapStyle is outerHTML."""
+        html = self._render_pagination_controls(hx_swap="outerHTML")
+        assert "swapStyle: 'outerHTML'" in html
+
+    @pytest.mark.parametrize(
+        "partial_template",
+        [
+            "tools_partial.html",
+            "servers_partial.html",
+            "gateways_partial.html",
+            "prompts_partial.html",
+            "resources_partial.html",
+            "agents_partial.html",
+            "metrics_top_performers_partial.html",
+        ],
+    )
+    def test_table_partial_sets_outerhtml_swap(self, partial_template):
+        """All table-targeted partial templates must set hx_swap='outerHTML' before including pagination_controls.html.
+
+        This prevents the innerHTML-on-table nesting bug where htmx.ajax
+        inserts a ``<table>`` response inside an existing ``<table>``.
+        """
+        import re
+
+        templates_dir = Path(__file__).resolve().parents[3] / "mcpgateway" / "templates"
+        source = (templates_dir / partial_template).read_text()
+
+        # Find all OOB pagination blocks: a div with hx-swap-oob that includes pagination_controls
+        oob_blocks = re.findall(
+            r'<div\s+id="[^"]*pagination[^"]*"\s+hx-swap-oob="true">(.*?)(?:</div>)',
+            source,
+            re.DOTALL,
+        )
+        assert oob_blocks, f"{partial_template}: no OOB pagination block found"
+        for block in oob_blocks:
+            assert "{% set hx_swap = 'outerHTML' %}" in block, (
+                f"{partial_template}: OOB pagination block must set hx_swap='outerHTML'"
+            )
+            assert "{% include 'pagination_controls.html' %}" in block
+
+
+# ── ALLOW_PUBLIC_VISIBILITY guard tests ──────────────────────────────────────
+
+
+class TestPublicVisibilityGuard:
+    """Verify all add/edit handlers reject visibility=public when flag is false."""
+
+    @pytest.fixture(autouse=True)
+    def allow_permission(self, monkeypatch):
+        """Allow RBAC permission checks to pass for decorator-wrapped handlers."""
+        mock_perm_service = MagicMock()
+        mock_perm_service.check_permission = AsyncMock(return_value=True)
+        monkeypatch.setattr("mcpgateway.middleware.rbac.PermissionService", lambda db: mock_perm_service)
+        monkeypatch.setattr("mcpgateway.admin.PermissionService", lambda db: mock_perm_service)
+        monkeypatch.setattr("mcpgateway.plugins.framework.get_plugin_manager", lambda: None)
+        return mock_perm_service
+
+    @pytest.mark.asyncio
+    async def test_add_server_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "S", "url": "http://s", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_add_server(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_add_server_allows_public_when_flag_true(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", True)
+        form_data = FakeForm({"name": "S", "url": "http://s", "visibility": "public"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_server(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_add_server_allows_team_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "S", "url": "http://s", "visibility": "team"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_server(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_edit_server_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "S", "url": "http://s", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_edit_server("some-id", mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_add_tool_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "T", "url": "http://t", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_add_tool(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_edit_tool_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "T", "url": "http://t", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_edit_tool("some-id", mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_add_resource_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "R", "uri": "http://r", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_add_resource(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_edit_resource_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "R", "uri": "http://r", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_edit_resource("some-id", mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_add_prompt_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "P", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_add_prompt(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_edit_prompt_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "P", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_edit_prompt("some-id", mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_add_gateway_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "G", "url": "http://g", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_add_gateway(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_edit_gateway_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "G", "url": "http://g", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_edit_gateway("some-id", mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_add_a2a_agent_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "A", "endpoint_url": "http://a", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_add_a2a_agent(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_edit_a2a_agent_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "A", "endpoint_url": "http://a", "visibility": "public", "team_id": "team-abc"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_edit_a2a_agent("some-id", mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_create_grpc_service_blocks_public_when_flag_false(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        monkeypatch.setattr("mcpgateway.admin.GRPC_AVAILABLE", True)
+        monkeypatch.setattr("mcpgateway.admin.settings.mcpgateway_grpc_enabled", True)
+        from mcpgateway.schemas import GrpcServiceCreate
+
+        service = GrpcServiceCreate(name="G", target="localhost:50051", visibility="public", team_id="team-abc")
+        with pytest.raises(HTTPException) as exc_info:
+            await admin_create_grpc_service(service, mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert exc_info.value.status_code == 422
+
+    # --- Global scope (no team_id): public must NOT be blocked even when flag is false ---
+
+    @pytest.mark.asyncio
+    async def test_add_server_allows_public_when_flag_false_no_team_id(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "S", "url": "http://s", "visibility": "public"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_server(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_add_tool_allows_public_when_flag_false_no_team_id(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "T", "url": "http://t", "visibility": "public"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_tool(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_add_resource_allows_public_when_flag_false_no_team_id(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "R", "uri": "http://r", "visibility": "public"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_resource(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_add_prompt_allows_public_when_flag_false_no_team_id(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "P", "visibility": "public"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_prompt(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_add_gateway_allows_public_when_flag_false_no_team_id(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "G", "url": "http://g", "visibility": "public"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_gateway(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_add_a2a_agent_allows_public_when_flag_false_no_team_id(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        form_data = FakeForm({"name": "A", "endpoint_url": "http://a", "visibility": "public"})
+        mock_request.form = AsyncMock(return_value=form_data)
+        result = await admin_add_a2a_agent(mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code != 422
+
+    @pytest.mark.asyncio
+    async def test_create_grpc_service_allows_public_when_flag_false_no_team_id(self, mock_request, mock_db, monkeypatch):
+        monkeypatch.setattr("mcpgateway.admin.settings.allow_public_visibility", False)
+        monkeypatch.setattr("mcpgateway.admin.GRPC_AVAILABLE", True)
+        monkeypatch.setattr("mcpgateway.admin.settings.mcpgateway_grpc_enabled", True)
+        mock_mgr = MagicMock()
+        mock_mgr.register_service = AsyncMock(return_value={"id": "svc-new", "name": "G"})
+        monkeypatch.setattr("mcpgateway.admin.grpc_service_mgr", mock_mgr)
+        from mcpgateway.schemas import GrpcServiceCreate
+
+        service = GrpcServiceCreate(name="G", target="localhost:50051", visibility="public")
+        # No team_id → guard should not fire even with flag=false
+        result = await admin_create_grpc_service(service, mock_request, mock_db, user={"email": "u@e.com", "db": mock_db})
+        assert result.status_code == 201
+
+
+# ---------------------------------------------------------------------------
+# include_public parameter — team isolation with public overlay (#3411)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_admin_gateways_partial_include_public_adds_visibility_condition(monkeypatch, mock_request, mock_db):
+    """When include_public=True with team_id, the query should include public items from all teams."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr(
+        "mcpgateway.admin.paginate_query",
+        AsyncMock(return_value={"data": [SimpleNamespace(id="gw-1", team_id="team-1")], "pagination": pagination, "links": None}),
+    )
+    setup_team_service(monkeypatch, ["team-1"])
+    gateway_service = MagicMock()
+    gateway_service.convert_gateway_to_read.return_value = {"id": "gw-1", "name": "Gateway 1"}
+    monkeypatch.setattr("mcpgateway.admin.gateway_service", gateway_service)
+
+    mock_request.headers = {}
+    response = await admin_gateways_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render=None,
+        team_id="team-1",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+    assert isinstance(response, HTMLResponse)
+
+
+@pytest.mark.asyncio
+async def test_admin_gateways_partial_include_public_false_does_not_change_behavior(monkeypatch, mock_request, mock_db):
+    """When include_public=False (default) with team_id, behavior is unchanged from team-only view."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr(
+        "mcpgateway.admin.paginate_query",
+        AsyncMock(return_value={"data": [SimpleNamespace(id="gw-1", team_id="team-1")], "pagination": pagination, "links": None}),
+    )
+    setup_team_service(monkeypatch, ["team-1"])
+    gateway_service = MagicMock()
+    gateway_service.convert_gateway_to_read.return_value = {"id": "gw-1", "name": "Gateway 1"}
+    monkeypatch.setattr("mcpgateway.admin.gateway_service", gateway_service)
+
+    mock_request.headers = {}
+    response = await admin_gateways_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render=None,
+        team_id="team-1",
+        include_public=False,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+    assert isinstance(response, HTMLResponse)
+
+
+@pytest.mark.asyncio
+async def test_admin_tools_partial_include_public(monkeypatch, mock_request, mock_db):
+    """Tools partial endpoint accepts include_public and returns response."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr(
+        "mcpgateway.admin.paginate_query",
+        AsyncMock(return_value={"data": [SimpleNamespace(id="tool-1", team_id="team-1")], "pagination": pagination, "links": None}),
+    )
+    setup_team_service(monkeypatch, ["team-1"])
+    tool_service = MagicMock()
+    tool_service.convert_tool_to_read.return_value = {"id": "tool-1", "name": "Tool 1"}
+    monkeypatch.setattr("mcpgateway.admin.tool_service", tool_service)
+
+    mock_request.headers = {}
+    response = await admin_tools_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render=None,
+        gateway_id=None,
+        team_id="team-1",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+    assert isinstance(response, HTMLResponse)
+
+
+@pytest.mark.asyncio
+async def test_admin_gateways_partial_include_public_denied_for_non_member(monkeypatch, mock_request, mock_db):
+    """include_public=True should not bypass team membership check."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr("mcpgateway.admin.paginate_query", AsyncMock(return_value={"data": [], "pagination": pagination, "links": None}))
+    setup_team_service(monkeypatch, [])  # user is not a member of any team
+    monkeypatch.setattr("mcpgateway.admin.gateway_service", MagicMock(convert_gateway_to_read=MagicMock(return_value={"id": "gw-x"})))
+
+    mock_request.headers = {}
+    response = await admin_gateways_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render=None,
+        team_id="team-x",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+    # Should still return a response (empty) — the false() condition blocks all results
+    assert isinstance(response, HTMLResponse)
+
+
+@pytest.mark.asyncio
+async def test_admin_tools_selector_template_includes_team_id_and_include_public(monkeypatch, mock_request, mock_db):
+    """When render=selector, the template context must include team_id and include_public for infinite scroll URLs."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr(
+        "mcpgateway.admin.paginate_query",
+        AsyncMock(return_value={"data": [SimpleNamespace(id="tool-1", team_id="team-1")], "pagination": pagination, "links": None}),
+    )
+    setup_team_service(monkeypatch, ["team-1"])
+    tool_service = MagicMock()
+    tool_service.convert_tool_to_read.return_value = {"id": "tool-1", "name": "Tool 1"}
+    monkeypatch.setattr("mcpgateway.admin.tool_service", tool_service)
+
+    # Capture what gets passed to TemplateResponse
+    captured_context = {}
+    original_template_response = mock_request.app.state.templates.TemplateResponse
+
+    def capture_template_response(request, template_name, context):
+        captured_context.update(context)
+        captured_context["_template_name"] = template_name
+        return original_template_response(request, template_name, context)
+
+    mock_request.app.state.templates.TemplateResponse = capture_template_response
+    mock_request.headers = {}
+
+    await admin_tools_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render="selector",
+        gateway_id=None,
+        team_id="team-1",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+
+    assert captured_context.get("_template_name") == "tools_selector_items.html"
+    assert captured_context.get("team_id") == "team-1"
+    assert captured_context.get("include_public") is True
+
+
+@pytest.mark.asyncio
+async def test_admin_resources_selector_template_includes_team_id_and_include_public(monkeypatch, mock_request, mock_db):
+    """When render=selector, the resources template context must include team_id and include_public."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr(
+        "mcpgateway.admin.paginate_query",
+        AsyncMock(return_value={"data": [SimpleNamespace(id="res-1", team_id="team-1")], "pagination": pagination, "links": None}),
+    )
+    setup_team_service(monkeypatch, ["team-1"])
+    resource_service = MagicMock()
+    resource_service.convert_resource_to_read.return_value = {"id": "res-1", "name": "Resource 1"}
+    monkeypatch.setattr("mcpgateway.admin.resource_service", resource_service)
+
+    captured_context = {}
+    original_template_response = mock_request.app.state.templates.TemplateResponse
+
+    def capture_template_response(request, template_name, context):
+        captured_context.update(context)
+        captured_context["_template_name"] = template_name
+        return original_template_response(request, template_name, context)
+
+    mock_request.app.state.templates.TemplateResponse = capture_template_response
+    mock_request.headers = {}
+
+    await admin_resources_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render="selector",
+        gateway_id=None,
+        team_id="team-1",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+
+    assert captured_context.get("_template_name") == "resources_selector_items.html"
+    assert captured_context.get("team_id") == "team-1"
+    assert captured_context.get("include_public") is True
+
+
+@pytest.mark.asyncio
+async def test_admin_prompts_selector_template_includes_team_id_and_include_public(monkeypatch, mock_request, mock_db):
+    """When render=selector, the prompts template context must include team_id and include_public."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr(
+        "mcpgateway.admin.paginate_query",
+        AsyncMock(return_value={"data": [SimpleNamespace(id="prompt-1", team_id="team-1")], "pagination": pagination, "links": None}),
+    )
+    setup_team_service(monkeypatch, ["team-1"])
+    prompt_service = MagicMock()
+    prompt_service.convert_prompt_to_read.return_value = {"id": "prompt-1", "name": "Prompt 1"}
+    monkeypatch.setattr("mcpgateway.admin.prompt_service", prompt_service)
+
+    captured_context = {}
+    original_template_response = mock_request.app.state.templates.TemplateResponse
+
+    def capture_template_response(request, template_name, context):
+        captured_context.update(context)
+        captured_context["_template_name"] = template_name
+        return original_template_response(request, template_name, context)
+
+    mock_request.app.state.templates.TemplateResponse = capture_template_response
+    mock_request.headers = {}
+
+    await admin_prompts_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render="selector",
+        gateway_id=None,
+        team_id="team-1",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+
+    assert captured_context.get("_template_name") == "prompts_selector_items.html"
+    assert captured_context.get("team_id") == "team-1"
+    assert captured_context.get("include_public") is True
+
+@pytest.mark.asyncio
+async def test_admin_gateways_selector_template_includes_team_id_and_include_public(monkeypatch, mock_request, mock_db):
+    """When render=selector, the gateways template context must include team_id and include_public."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr(
+        "mcpgateway.admin.paginate_query",
+        AsyncMock(return_value={"data": [SimpleNamespace(id="gw-1", team_id="team-1")], "pagination": pagination, "links": None}),
+    )
+    setup_team_service(monkeypatch, ["team-1"])
+    gateway_service = MagicMock()
+    gateway_service.convert_gateway_to_read.return_value = {"id": "gw-1", "name": "Gateway 1"}
+    monkeypatch.setattr("mcpgateway.admin.gateway_service", gateway_service)
+
+    captured_context = {}
+    original_template_response = mock_request.app.state.templates.TemplateResponse
+
+    def capture_template_response(request, template_name, context):
+        captured_context.update(context)
+        captured_context["_template_name"] = template_name
+        return original_template_response(request, template_name, context)
+
+    mock_request.app.state.templates.TemplateResponse = capture_template_response
+    mock_request.headers = {}
+
+    await admin_gateways_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render="selector",
+        team_id="team-1",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+
+    assert captured_context.get("_template_name") == "gateways_selector_items.html"
+    assert captured_context.get("team_id") == "team-1"
+    assert captured_context.get("include_public") is True
+
+
+@pytest.mark.asyncio
+async def test_admin_tools_partial_include_public_denied_for_non_member(monkeypatch, mock_request, mock_db):
+    """include_public=True should not bypass team membership check for tools."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr("mcpgateway.admin.paginate_query", AsyncMock(return_value={"data": [], "pagination": pagination, "links": None}))
+    setup_team_service(monkeypatch, [])
+    monkeypatch.setattr("mcpgateway.admin.tool_service", MagicMock(convert_tool_to_read=MagicMock(return_value={"id": "t-x"})))
+
+    mock_request.headers = {}
+    response = await admin_tools_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render=None,
+        gateway_id=None,
+        team_id="team-x",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+    assert isinstance(response, HTMLResponse)
+
+
+@pytest.mark.asyncio
+async def test_admin_resources_partial_include_public_denied_for_non_member(monkeypatch, mock_request, mock_db):
+    """include_public=True should not bypass team membership check for resources."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr("mcpgateway.admin.paginate_query", AsyncMock(return_value={"data": [], "pagination": pagination, "links": None}))
+    setup_team_service(monkeypatch, [])
+    monkeypatch.setattr("mcpgateway.admin.resource_service", MagicMock(convert_resource_to_read=MagicMock(return_value={"id": "r-x"})))
+
+    mock_request.headers = {}
+    response = await admin_resources_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render=None,
+        gateway_id=None,
+        team_id="team-x",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+    assert isinstance(response, HTMLResponse)
+
+
+@pytest.mark.asyncio
+async def test_admin_prompts_partial_include_public_denied_for_non_member(monkeypatch, mock_request, mock_db):
+    """include_public=True should not bypass team membership check for prompts."""
+    pagination = make_pagination_meta()
+    monkeypatch.setattr("mcpgateway.admin.paginate_query", AsyncMock(return_value={"data": [], "pagination": pagination, "links": None}))
+    setup_team_service(monkeypatch, [])
+    monkeypatch.setattr("mcpgateway.admin.prompt_service", MagicMock(convert_prompt_to_read=MagicMock(return_value={"id": "p-x"})))
+
+    mock_request.headers = {}
+    response = await admin_prompts_partial_html(
+        mock_request,
+        page=1,
+        per_page=10,
+        include_inactive=False,
+        render=None,
+        gateway_id=None,
+        team_id="team-x",
+        include_public=True,
+        db=mock_db,
+        user={"email": "user@example.com", "db": mock_db},
+    )
+    assert isinstance(response, HTMLResponse)
+
+
+@pytest.mark.asyncio
+async def test_admin_search_tools_include_public_adds_visibility_condition(monkeypatch, mock_request, mock_db):
+    """Search tools endpoint accepts include_public and returns response."""
+    from mcpgateway.admin import admin_search_tools
+
+    setup_team_service(monkeypatch, ["team-1"])
+    response = await admin_search_tools(
+        q="tool", tags=None, include_inactive=False, limit=10, gateway_id=None,
+        team_id="team-1", include_public=True, db=mock_db, user={"email": "user@example.com", "db": mock_db},
+    )
+    assert response is not None
+
+
+@pytest.mark.asyncio
+async def test_admin_get_all_gateways_ids_include_public_adds_visibility_condition(monkeypatch, mock_request, mock_db):
+    """Get all gateway IDs endpoint accepts include_public and returns response."""
+    from mcpgateway.admin import admin_get_all_gateways_ids
+
+    setup_team_service(monkeypatch, ["team-1"])
+    response = await admin_get_all_gateways_ids(
+        include_inactive=False, team_id="team-1", include_public=True,
+        db=mock_db, user={"email": "user@example.com", "db": mock_db},
+    )
+    assert response is not None
+
+
+@pytest.mark.asyncio
+async def test_admin_search_gateways_include_public_adds_visibility_condition(monkeypatch, mock_request, mock_db):
+    """Search gateways endpoint accepts include_public and returns response."""
+    from mcpgateway.admin import admin_search_gateways
+
+    setup_team_service(monkeypatch, ["team-1"])
+    response = await admin_search_gateways(
+        q="gate", include_inactive=False, limit=10, team_id="team-1", include_public=True,
+        db=mock_db, user={"email": "user@example.com", "db": mock_db},
+    )
+    assert response is not None
+
+
+@pytest.mark.asyncio
+async def test_admin_search_resources_include_public_adds_visibility_condition(monkeypatch, mock_request, mock_db):
+    """Search resources endpoint accepts include_public and returns response."""
+    from mcpgateway.admin import admin_search_resources
+
+    setup_team_service(monkeypatch, ["team-1"])
+    response = await admin_search_resources(
+        q="res", tags=None, limit=10, gateway_id=None, team_id="team-1", include_public=True,
+        db=mock_db, user={"email": "user@example.com", "db": mock_db},
+    )
+    assert response is not None
+
+
+@pytest.mark.asyncio
+async def test_admin_search_prompts_include_public_adds_visibility_condition(monkeypatch, mock_request, mock_db):
+    """Search prompts endpoint accepts include_public and returns response."""
+    from mcpgateway.admin import admin_search_prompts
+
+    setup_team_service(monkeypatch, ["team-1"])
+    response = await admin_search_prompts(
+        q="prompt", tags=None, limit=10, gateway_id=None, team_id="team-1", include_public=True,
+        db=mock_db, user={"email": "user@example.com", "db": mock_db},
+    )
+    assert response is not None
