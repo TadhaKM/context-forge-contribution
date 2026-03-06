@@ -78,6 +78,9 @@ logger = logging_service.get_logger(__name__)
 # Precompiled regex for server ID extraction from path
 _SERVER_ID_RE: Pattern[str] = re.compile(r"/servers/(?P<server_id>[a-fA-F0-9\-]+)/mcp")
 
+# ASGI scope key for propagating gateway context from middleware to MCP handlers
+_MCPGATEWAY_CONTEXT_KEY = "_mcpgateway_context"
+
 # Initialize ToolService, PromptService, ResourceService, CompletionService and MCP Server
 tool_service: ToolService = ToolService()
 prompt_service: PromptService = PromptService()
@@ -464,6 +467,288 @@ def get_user_email_from_context() -> str:
     return str(user) if user else "unknown"
 
 
+def _should_enforce_streamable_rbac(user_context: Optional[dict[str, Any]]) -> bool:
+    """Return True when request originated from authenticated Streamable HTTP middleware.
+
+    Direct unit tests may call MCP handlers without middleware context; those
+    invocations should preserve historical behavior and avoid forced RBAC checks.
+
+    Args:
+        user_context: Request user context propagated by Streamable HTTP auth middleware.
+
+    Returns:
+        bool: ``True`` when permission checks should be enforced for this request.
+    """
+    return isinstance(user_context, dict) and user_context.get("is_authenticated", False) is True
+
+
+def _build_resource_metadata_url(scope: Scope, server_id: str) -> str:
+    """Construct the RFC 9728 OAuth Protected Resource Metadata URL from ASGI scope.
+
+    Inspects ``x-forwarded-proto`` and ``host`` headers first (reverse-proxy
+    scenario), then falls back to ``scope["scheme"]`` and ``scope["server"]``.
+    Includes ``scope["root_path"]`` so that deployments behind a reverse proxy
+    with a path prefix emit the correct public URL.
+
+    Args:
+        scope: ASGI connection scope.
+        server_id: Virtual-server identifier.
+
+    Returns:
+        Fully-qualified URL string, or ``""`` if construction fails.
+    """
+    try:
+        headers = Headers(scope=scope)
+        forwarded_proto = headers.get("x-forwarded-proto")
+        if forwarded_proto:
+            proto = forwarded_proto.split(",")[0].strip().lower()
+        else:
+            proto = scope.get("scheme", "https")
+        if proto not in ("http", "https"):
+            proto = "https"
+
+        host = headers.get("host")
+        if not host:
+            server_tuple = scope.get("server")
+            if server_tuple:
+                host_addr, port = server_tuple
+                # Wrap IPv6 addresses in brackets per RFC 2732
+                if ":" in str(host_addr):
+                    host_addr = f"[{host_addr}]"
+                default_port = 443 if proto == "https" else 80
+                host = f"{host_addr}:{port}" if port != default_port else host_addr
+            else:
+                return ""
+
+        root_path = scope.get("root_path", "").rstrip("/")
+        return f"{proto}://{host}{root_path}/.well-known/oauth-protected-resource/servers/{server_id}/mcp"
+    except Exception:
+        return ""
+
+
+async def _check_server_oauth_enforcement(server_id: str, user_context: Optional[dict[str, Any]]) -> None:
+    """Reject unauthenticated callers when a server requires OAuth.
+
+    Looks up the server's ``oauth_enabled`` flag and raises
+    ``OAuthRequiredError`` when the flag is set but the caller is not
+    authenticated.  This closes the gap where OAuth capability is
+    *advertised* (via RFC 9728 ``experimental.oauth``) but never
+    *enforced* on subsequent MCP requests.
+
+    The result is cached in ``_oauth_checked_var`` for the lifetime of
+    the request so that handler-level defense-in-depth calls do not
+    repeat the DB query already performed by the middleware.
+
+    .. note::
+        SSE transport is not covered here because it already requires
+        authentication unconditionally.
+
+    Args:
+        server_id: Virtual-server identifier extracted from the URL path.
+        user_context: User context set by ``streamable_http_auth`` middleware.
+
+    Raises:
+        OAuthRequiredError: When the server requires OAuth and the caller has
+            not provided valid authentication credentials.
+        OAuthEnforcementUnavailableError: When the database or session is
+            unavailable and the server's ``oauth_enabled`` flag cannot be
+            verified (fail-closed).
+    """
+    if _oauth_checked_var.get(False):
+        return  # Already checked during this request
+
+    if not server_id or server_id == "default_server_id":
+        return  # No server context — nothing to enforce
+
+    is_authenticated = (user_context or {}).get("is_authenticated", False)
+    if is_authenticated:
+        _oauth_checked_var.set(True)
+        return  # Already authenticated — no need to check
+
+    # Lazy DB lookup to avoid import-time side-effects
+    # Third-Party
+    from sqlalchemy import select  # pylint: disable=import-outside-toplevel
+
+    # First-Party
+    from mcpgateway.db import Server as DbServer  # pylint: disable=import-outside-toplevel
+
+    try:
+        async with get_db() as db:
+            server = db.execute(select(DbServer).where(DbServer.id == server_id)).scalar_one_or_none()
+            if server and server.oauth_enabled:
+                logger.warning("OAuth required for server %s but caller is unauthenticated", server_id)
+                raise OAuthRequiredError(
+                    "This server requires OAuth authentication. Please provide a valid access token.",
+                    server_id=server_id,
+                )
+            _oauth_checked_var.set(True)
+    except SQLAlchemyError as exc:
+        # DB lookup failure — fail-closed for security.
+        logger.error("OAuth enforcement DB lookup failed for server %s: %s", server_id, exc)
+        raise OAuthEnforcementUnavailableError(
+            f"Unable to verify OAuth requirements for server {server_id}",
+            server_id=server_id,
+        ) from exc
+
+
+async def _check_streamable_permission(
+    *,
+    user_context: dict[str, Any],
+    permission: str,
+    allow_admin_bypass: bool = True,
+    check_any_team: bool = False,
+) -> bool:
+    """Evaluate RBAC permission for a Streamable HTTP request context.
+
+    Args:
+        user_context: Authenticated user context from Streamable HTTP middleware.
+        permission: Permission name to evaluate (for example ``tools.execute``).
+        allow_admin_bypass: Whether unrestricted admin tokens can bypass team checks.
+        check_any_team: Whether any matching team grants permission.
+
+    Returns:
+        bool: ``True`` when the caller is authorized for ``permission``.
+    """
+    user_email = user_context.get("email")
+    if not user_email:
+        return False
+
+    try:
+        async with get_db() as db:
+            permission_service = PermissionService(db)
+            return await permission_service.check_permission(
+                user_email=user_email,
+                permission=permission,
+                token_teams=user_context.get("teams"),
+                allow_admin_bypass=allow_admin_bypass,
+                check_any_team=check_any_team,
+            )
+    except Exception as exc:
+        logger.warning("Streamable HTTP RBAC check failed for %s / %s: %s", user_email, permission, exc)
+        return False
+
+
+def _check_scoped_permission(user_context: dict[str, Any], permission: str) -> bool:
+    """Check if token scoped permissions allow this operation.
+
+    Args:
+        user_context: User context dict (may contain 'scoped_permissions' key).
+        permission: Permission to check.
+
+    Returns:
+        True if allowed (no scope cap, wildcard, or permission present).
+    """
+    scoped = user_context.get("scoped_permissions")
+    if not scoped:  # None or empty list = defer to RBAC
+        return True
+    if "*" in scoped:
+        return True
+    return permission in scoped
+
+
+def set_shared_session_registry(session_registry: Any) -> None:
+    """Set the process-wide session registry used by Streamable HTTP helpers.
+
+    Args:
+        session_registry: Registry instance created by application bootstrap.
+    """
+    global _shared_session_registry  # pylint: disable=global-statement
+    _shared_session_registry = session_registry
+
+
+def _get_shared_session_registry() -> Optional[Any]:
+    """Return the process-wide session registry reference.
+
+    Returns:
+        Optional[Any]: Session registry instance, or ``None`` when unavailable.
+    """
+    return _shared_session_registry
+
+
+async def _claim_streamable_session_owner(session_id: str, owner_email: str) -> Optional[str]:
+    """Claim or resolve the logical owner for a Streamable HTTP session.
+
+    Args:
+        session_id: Logical MCP session identifier to claim.
+        owner_email: Caller email that should own the session.
+
+    Returns:
+        Optional[str]: Effective owner email after claim, or ``None`` if unavailable.
+    """
+    if not session_id or not owner_email:
+        return None
+
+    session_registry = _get_shared_session_registry()
+    if session_registry is None:
+        return None
+
+    try:
+        return await session_registry.claim_session_owner(session_id, owner_email)
+    except Exception as exc:
+        logger.warning("Failed to claim session owner for %s: %s", session_id, exc)
+        return None
+
+
+async def _validate_streamable_session_access(
+    *,
+    mcp_session_id: Optional[str],
+    user_context: Optional[dict[str, Any]],
+    rpc_method: Optional[str] = None,
+) -> tuple[bool, int, str]:
+    """Authorize access to a stateful Streamable HTTP session identifier.
+
+    Args:
+        mcp_session_id: Session identifier from request headers.
+        user_context: Authenticated user context for the current request.
+        rpc_method: JSON-RPC method name when available.
+
+    Returns:
+        Tuple ``(allowed, deny_status_code, deny_message)``.
+    """
+    if not settings.use_stateful_sessions:
+        return True, 200, ""
+
+    if not mcp_session_id or mcp_session_id == "not-provided":
+        return True, 200, ""
+
+    if not _should_enforce_streamable_rbac(user_context):
+        return True, 200, ""
+
+    # Initialize establishes a new session and is authorized separately.
+    if (rpc_method or "").strip() == "initialize":
+        return True, 200, ""
+
+    requester_email = user_context.get("email") if isinstance(user_context, dict) else None
+    requester_is_admin = bool(user_context.get("is_admin", False)) if isinstance(user_context, dict) else False
+
+    session_registry = _get_shared_session_registry()
+    if session_registry is None:
+        return False, HTTP_403_FORBIDDEN, "Session ownership unavailable"
+
+    try:
+        session_owner = await session_registry.get_session_owner(mcp_session_id)
+    except Exception as exc:
+        logger.warning("Failed to get session owner for %s: %s", mcp_session_id, exc)
+        return False, HTTP_403_FORBIDDEN, "Session ownership unavailable"
+
+    if session_owner:
+        if requester_is_admin:
+            return True, 200, ""
+        if requester_email and requester_email == session_owner:
+            return True, 200, ""
+        return False, HTTP_403_FORBIDDEN, "Session access denied"
+
+    try:
+        session_exists = await session_registry.session_exists(mcp_session_id)
+    except Exception as exc:
+        logger.warning("Failed to check session existence for %s: %s", mcp_session_id, exc)
+        return False, HTTP_403_FORBIDDEN, "Session ownership unavailable"
+
+    if session_exists is False:
+        return False, HTTP_404_NOT_FOUND, "Session not found"
+    return False, HTTP_403_FORBIDDEN, "Session owner metadata unavailable"
+
+
 async def _proxy_list_tools_to_gateway(gateway: Any, request_headers: dict, user_context: dict, meta: Optional[Any] = None) -> List[types.Tool]:  # pylint: disable=unused-argument
     """Proxy tools/list request directly to remote MCP gateway using MCP SDK.
 
@@ -703,6 +988,27 @@ async def call_tool(name: str, arguments: dict) -> Union[
         # token_teams stays None (unrestricted)
     elif token_teams is None:
         token_teams = []  # Non-admin without teams = public-only (secure default)
+
+    # Enforce per-server OAuth requirement in permissive mode (defense-in-depth).
+    # When mcp_require_auth=True, the middleware already guarantees authentication.
+    # Note: OAuthEnforcementUnavailableError is intentionally uncaught here —
+    # the middleware (streamable_http_auth) catches it and returns 503.  If the
+    # middleware is somehow bypassed, an uncaught 500 is acceptable and will be
+    # logged by the ASGI server.
+    if not settings.mcp_require_auth:
+        await _check_server_oauth_enforcement(server_id, user_context)
+
+    if _should_enforce_streamable_rbac(user_context):
+        # Layer 1: Token scope cap
+        if not _check_scoped_permission(user_context, "tools.execute"):
+            raise PermissionError("Insufficient permissions. Required: tools.execute")
+        # Layer 2: RBAC check
+        has_execute_permission = await _check_streamable_permission(
+            user_context=user_context,
+            permission="tools.execute",
+        )
+        if not has_execute_permission:
+            raise PermissionError("Insufficient permissions. Required: tools.execute")
 
     # Check if we're in direct_proxy mode by looking for X-Context-Forge-Gateway-Id header
     gateway_id_from_header = extract_gateway_id_from_headers(request_headers)
@@ -964,6 +1270,161 @@ async def call_tool(name: str, arguments: dict) -> Union[
         raise
 
 
+async def _get_request_context_or_default() -> Tuple[str, dict[str, Any], dict[str, Any]]:
+    """Retrieves request context information for the current execution.
+
+    This function resolves request context using the following precedence:
+
+    1. Context variables (fast path). Used when the handler executes in the
+       same async context as the middleware (for example, direct ASGI dispatch).
+    2. ASGI scope. The middleware stores resolved context on
+       ``scope[_MCPGATEWAY_CONTEXT_KEY]`` before handing off to the MCP SDK.
+       Because the SDK passes the same ``scope`` dictionary through to
+       ``mcp_app.request_context.request``, this survives task-group
+       boundaries where ContextVars may be lost.
+    3. Re-authentication fallback. Re-extracts identity from the request's
+       Authorization header or cookies. This is the most expensive path and
+       may produce a different context shape for anonymous callers (an empty
+       dictionary instead of the middleware's canonical
+       ``{"is_authenticated": False, ...}`` structure).
+
+    Returns:
+        Tuple[str, dict[str, Any], dict[str, Any]]: A tuple containing:
+
+            - server_id: The resolved server identifier.
+            - request_headers: The request headers as a dictionary.
+            - user_context: The resolved user context dictionary.
+    """
+    # 1. Try context vars first (fast path)
+    s_id = server_id_var.get()
+
+    # Check if context vars are populated with real data (not defaults)
+    if s_id != "default_server_id":
+        return s_id, request_headers_var.get(), user_context_var.get()
+
+    # 2. Try ASGI scope context injected by handle_streamable_http()
+    ctx = None
+    try:
+        ctx = mcp_app.request_context
+        request = ctx.request
+        if request:
+            gw_ctx = getattr(request, "scope", {}).get(_MCPGATEWAY_CONTEXT_KEY)
+            if isinstance(gw_ctx, dict):
+                return (
+                    gw_ctx.get("server_id") or s_id,
+                    gw_ctx.get("request_headers", {}),
+                    gw_ctx.get("user_context", {}),
+                )
+    except LookupError:
+        # Not in a request context — fall through to ContextVar defaults
+        return s_id, request_headers_var.get(), user_context_var.get()
+    except Exception as e:
+        logger.debug("Failed to read %s from scope: %s", _MCPGATEWAY_CONTEXT_KEY, e)
+
+    # 3. Re-authentication fallback (stateful session path)
+    try:
+        # Reuse ctx from the scope-reading block above (step 2) to avoid
+        # a redundant mcp_app.request_context lookup.
+        if ctx is None:
+            ctx = mcp_app.request_context
+        request = ctx.request
+        if not request:
+            logger.warning("No request object found in MCP context")
+            return s_id, request_headers_var.get(), user_context_var.get()
+
+        # Extract server_id from URL
+        path = request.url.path
+        match = _SERVER_ID_RE.search(path)
+        if match:
+            s_id = match.group("server_id")
+
+        # Extract headers
+        req_headers = dict(request.headers)
+
+        # Extract and verify user context
+        # Use require_auth_header_first to match streamable_http_auth token precedence:
+        # Authorization header > request cookies > jwt_token parameter
+        auth_header = req_headers.get("authorization")
+        cookie_token = request.cookies.get("jwt_token")
+
+        try:
+            raw_payload = await require_auth_header_first(auth_header=auth_header, jwt_token=cookie_token, request=request)
+            if isinstance(raw_payload, str):  # "anonymous"
+                user_ctx = {}
+            elif isinstance(raw_payload, dict):
+                # Normalize raw JWT payload to canonical user context shape
+                # (matches streamable_http_auth normalization at lines 2155-2259)
+                user_ctx = _normalize_jwt_payload(raw_payload)
+            else:
+                user_ctx = {}
+        except Exception as e:
+            logger.warning("Failed to recover user context in stateful session: %s", e)
+            user_ctx = {}
+
+        return s_id, req_headers, user_ctx
+
+    except LookupError:
+        # Not in a request context
+        return s_id, request_headers_var.get(), user_context_var.get()
+    except Exception as e:
+        logger.exception("Error recovering context in stateful session: %s", e)
+        return s_id, request_headers_var.get(), user_context_var.get()
+
+
+def _normalize_jwt_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a raw JWT payload to the canonical user context shape.
+
+    Converts raw JWT fields (sub, token_use, nested user.is_admin) into the
+    canonical ``{email, teams, is_admin, is_authenticated}`` dict that MCP
+    handlers expect.  This mirrors the normalization performed by
+    ``streamable_http_auth`` so that the stateful-session fallback path in
+    ``_get_request_context_or_default`` returns an identical shape.
+
+    Args:
+        payload: Raw JWT payload dict from ``require_auth_header_first``.
+
+    Returns:
+        Canonical user context dict with keys email, teams, is_admin, is_authenticated.
+    """
+    email = payload.get("sub") or payload.get("email")
+    is_admin = payload.get("is_admin", False)
+    if not is_admin:
+        user_info = payload.get("user", {})
+        is_admin = user_info.get("is_admin", False) if isinstance(user_info, dict) else False
+
+    token_use = payload.get("token_use")
+    if token_use == "session":  # nosec B105 - Not a password; token_use is a JWT claim type
+        # Session token: resolve teams from DB/cache
+        if is_admin:
+            final_teams = None  # Admin bypass
+        elif email:
+            # First-Party
+            from mcpgateway.auth import _resolve_teams_from_db_sync  # pylint: disable=import-outside-toplevel
+
+            final_teams = _resolve_teams_from_db_sync(email, is_admin=False)
+        else:
+            final_teams = []  # No email — public-only
+    else:
+        # API token or legacy: use embedded teams from JWT
+        # First-Party
+        from mcpgateway.auth import normalize_token_teams  # pylint: disable=import-outside-toplevel
+
+        final_teams = normalize_token_teams(payload)
+
+    user_ctx: dict[str, Any] = {
+        "email": email,
+        "teams": final_teams,
+        "is_admin": is_admin,
+        "is_authenticated": True,
+    }
+    # Extract scoped permissions from JWT for per-method enforcement
+    scopes = payload.get("scopes") or {}
+    scoped_perms = scopes.get("permissions") or [] if isinstance(scopes, dict) else []
+    if scoped_perms:
+        user_ctx["scoped_permissions"] = scoped_perms
+    return user_ctx
+
+
 @mcp_app.list_tools()
 async def list_tools() -> List[types.Tool]:
     """
@@ -975,6 +1436,9 @@ async def list_tools() -> List[types.Tool]:
     Returns:
         A list of Tool objects containing metadata such as name, description, and input schema.
         Logs and returns an empty list on failure.
+
+    Raises:
+        PermissionError: If the caller lacks ``tools.read`` permission.
 
     Examples:
         >>> # Test list_tools function signature
@@ -998,6 +1462,11 @@ async def list_tools() -> List[types.Tool]:
         # Return meta-tools instead of underlying real tools
         meta_tool_defs = meta_service.get_meta_tool_definitions()
         return [types.Tool(name=td["name"], description=td["description"], inputSchema=td["inputSchema"]) for td in meta_tool_defs]
+
+    # Token scope cap: deny early if scoped permissions exclude tools.read
+    if _should_enforce_streamable_rbac(user_context):
+        if not _check_scoped_permission(user_context, "tools.read"):
+            raise PermissionError("Insufficient permissions. Required: tools.read")
 
     # Extract filtering parameters from user context
     user_email = user_context.get("email") if user_context else None
@@ -1087,6 +1556,9 @@ async def list_prompts() -> List[types.Prompt]:
         A list of Prompt objects containing metadata such as name, description, and arguments.
         Logs and returns an empty list on failure.
 
+    Raises:
+        PermissionError: If the user context indicates insufficient permissions (e.g., missing "prompts.read" scope).
+
     Examples:
         >>> import inspect
         >>> sig = inspect.signature(list_prompts)
@@ -1097,6 +1569,11 @@ async def list_prompts() -> List[types.Prompt]:
     """
     server_id = server_id_var.get()
     user_context = user_context_var.get()
+
+    # Token scope cap: deny early if scoped permissions exclude prompts.read
+    if _should_enforce_streamable_rbac(user_context):
+        if not _check_scoped_permission(user_context, "prompts.read"):
+            raise PermissionError("Insufficient permissions. Required: prompts.read")
 
     # Extract filtering parameters from user context
     user_email = user_context.get("email") if user_context else None
@@ -1143,6 +1620,9 @@ async def get_prompt(prompt_id: str, arguments: dict[str, str] | None = None) ->
         GetPromptResult: Object containing the prompt messages and description.
         Returns an empty list on failure or if no prompt content is found.
 
+    Raises:
+        PermissionError: If the user context indicates insufficient permissions (e.g., missing "prompts.read" scope).
+
     Logs exceptions if any errors occur during retrieval.
 
     Examples:
@@ -1155,6 +1635,11 @@ async def get_prompt(prompt_id: str, arguments: dict[str, str] | None = None) ->
     """
     server_id = server_id_var.get()
     user_context = user_context_var.get()
+
+    # Token scope cap: deny early if scoped permissions exclude prompts.read
+    if _should_enforce_streamable_rbac(user_context):
+        if not _check_scoped_permission(user_context, "prompts.read"):
+            raise PermissionError("Insufficient permissions. Required: prompts.read")
 
     # Extract authorization parameters from user context (same pattern as list_prompts)
     user_email = user_context.get("email") if user_context else None
@@ -1212,6 +1697,9 @@ async def list_resources() -> List[types.Resource]:
         A list of Resource objects containing metadata such as uri, name, description, and mimeType.
         Logs and returns an empty list on failure.
 
+    Raises:
+        PermissionError: If the user context indicates insufficient permissions (e.g., missing "resources.read" scope).
+
     Examples:
         >>> import inspect
         >>> sig = inspect.signature(list_resources)
@@ -1222,6 +1710,11 @@ async def list_resources() -> List[types.Resource]:
     """
     server_id = server_id_var.get()
     user_context = user_context_var.get()
+
+    # Token scope cap: deny early if scoped permissions exclude resources.read
+    if _should_enforce_streamable_rbac(user_context):
+        if not _check_scoped_permission(user_context, "resources.read"):
+            raise PermissionError("Insufficient permissions. Required: resources.read")
 
     # Extract filtering parameters from user context
     user_email = user_context.get("email") if user_context else None
@@ -1304,6 +1797,9 @@ async def read_resource(resource_uri: str) -> Union[str, bytes]:
         Union[str, bytes]: The content of the resource as text or binary data.
         Returns empty string on failure or if no content is found.
 
+    Raises:
+        PermissionError: If the user does not have the required permissions to read resources.
+
     Logs exceptions if any errors occur during reading.
 
     Examples:
@@ -1316,6 +1812,11 @@ async def read_resource(resource_uri: str) -> Union[str, bytes]:
     """
     server_id = server_id_var.get()
     user_context = user_context_var.get()
+
+    # Token scope cap: deny early if scoped permissions exclude resources.read
+    if _should_enforce_streamable_rbac(user_context):
+        if not _check_scoped_permission(user_context, "resources.read"):
+            raise PermissionError("Insufficient permissions. Required: resources.read")
 
     # Extract authorization parameters from user context (same pattern as list_resources)
     user_email = user_context.get("email") if user_context else None
@@ -1423,6 +1924,9 @@ async def list_resource_templates() -> List[Dict[str, Any]]:
     Returns:
         List[types.ResourceTemplate]: A list of resource templates with their URIs and metadata.
 
+    Raises:
+        PermissionError: If the caller lacks ``resources.read`` permission.
+
     Examples:
         >>> import inspect
         >>> sig = inspect.signature(list_resource_templates)
@@ -1433,6 +1937,12 @@ async def list_resource_templates() -> List[Dict[str, Any]]:
     """
     # Extract filtering parameters from user context (same pattern as list_resources)
     user_context = user_context_var.get()
+
+    # Token scope cap: deny early if scoped permissions exclude resources.read
+    if _should_enforce_streamable_rbac(user_context):
+        if not _check_scoped_permission(user_context, "resources.read"):
+            raise PermissionError("Insufficient permissions. Required: resources.read")
+
     user_email = user_context.get("email") if user_context else None
     token_teams = user_context.get("teams") if user_context else None
     is_admin = user_context.get("is_admin", False) if user_context else False
@@ -1478,7 +1988,33 @@ async def set_logging_level(level: types.LoggingLevel) -> types.EmptyResult:
         >>> sig = inspect.signature(set_logging_level)
         >>> list(sig.parameters.keys())
         ['level']
+
+    Raises:
+        PermissionError: If the user does not have permission to set the logging level.
     """
+    server_id, _, user_context = await _get_request_context_or_default()
+
+    # Enforce per-server OAuth requirement in permissive mode (defense-in-depth).
+    # When mcp_require_auth=True, the middleware already guarantees authentication.
+    # Note: OAuthEnforcementUnavailableError is intentionally uncaught here —
+    # the middleware (streamable_http_auth) catches it and returns 503.  If the
+    # middleware is somehow bypassed, an uncaught 500 is acceptable and will be
+    # logged by the ASGI server.
+    if not settings.mcp_require_auth:
+        await _check_server_oauth_enforcement(server_id, user_context)
+
+    if _should_enforce_streamable_rbac(user_context):
+        # Layer 1: Token scope cap
+        if not _check_scoped_permission(user_context, "admin.system_config"):
+            raise PermissionError("Insufficient permissions. Required: admin.system_config")
+        # Layer 2: RBAC check
+        has_admin_permission = await _check_streamable_permission(
+            user_context=user_context,
+            permission="admin.system_config",
+        )
+        if not has_admin_permission:
+            raise PermissionError("Insufficient permissions. Required: admin.system_config")
+
     try:
         # Convert MCP logging level to our LogLevel enum
         level_map = {
@@ -1522,9 +2058,37 @@ async def complete(
         MCP-compliant completion fields.
 
     Raises:
+        PermissionError: If the caller lacks ``tools.read`` permission.
         Exception: If completion handling fails internally. The method
             logs the exception and returns an empty completion structure.
     """
+    # Derive caller visibility scope from the current request context.
+    server_id, _, user_context = await _get_request_context_or_default()
+
+    # Token scope cap: deny early if scoped permissions exclude tools.read
+    if _should_enforce_streamable_rbac(user_context):
+        if not _check_scoped_permission(user_context, "tools.read"):
+            raise PermissionError("Insufficient permissions. Required: tools.read")
+
+    # Enforce per-server OAuth requirement in permissive mode (defense-in-depth).
+    # When mcp_require_auth=True, the middleware already guarantees authentication.
+    # Note: OAuthEnforcementUnavailableError is intentionally uncaught here —
+    # the middleware (streamable_http_auth) catches it and returns 503.  If the
+    # middleware is somehow bypassed, an uncaught 500 is acceptable and will be
+    # logged by the ASGI server.
+    if not settings.mcp_require_auth:
+        await _check_server_oauth_enforcement(server_id, user_context)
+
+    user_email = user_context.get("email") if user_context else None
+    token_teams = user_context.get("teams") if user_context else None
+    is_admin = user_context.get("is_admin", False) if user_context else False
+
+    # Admin bypass only for explicit unrestricted context; otherwise secure default.
+    if is_admin and token_teams is None:
+        user_email = None
+    elif token_teams is None:
+        token_teams = []  # Non-admin without explicit teams -> public-only
+
     try:
         async with get_db() as db:
             params = {
@@ -1963,11 +2527,51 @@ class SessionManagerWrapper:
         # Store headers in context for tool invocations
         request_headers_var.set(headers)
 
+        # Retrieve user context from context variable (set by auth middleware)
+        user_context = user_context_var.get()
+
         if match:
             server_id = match.group("server_id")
             server_id_var.set(server_id)
+        else:
+            server_id_var.set(None)
 
-            # Set meta-server context variables by looking up server_type from DB
+        # For session affinity: wrap send to capture session ID from response headers
+        # This allows us to register ownership for new sessions created by the SDK
+        captured_session_id: Optional[str] = None
+
+        async def send_with_capture(message: Dict[str, Any]) -> None:
+            """Wrap ASGI send to capture session ID from response headers.
+
+            Args:
+                message: ASGI message dict.
+            """
+            nonlocal captured_session_id
+            if message["type"] == "http.response.start" and settings.mcpgateway_session_affinity_enabled:
+                # Look for mcp-session-id in response headers
+                response_headers = message.get("headers", [])
+                for header_name, header_value in response_headers:
+                    if isinstance(header_name, bytes):
+                        header_name = header_name.decode("latin-1")
+                    if isinstance(header_value, bytes):
+                        header_value = header_value.decode("latin-1")
+                    if header_name.lower() == "mcp-session-id":
+                        captured_session_id = header_value
+                        break
+            await send(message)
+
+        # Propagate middleware-resolved context via ASGI scope so that MCP
+        # handlers can retrieve it even when ContextVars are lost (the SDK's
+        # task group was created at startup, so spawned handler tasks inherit
+        # the startup context rather than the per-request context).
+        scope[_MCPGATEWAY_CONTEXT_KEY] = {
+            "server_id": server_id_var.get(),
+            "request_headers": headers,
+            "user_context": user_context,
+        }
+
+        # Set server_type and hide_underlying_tools from DB for the current request
+        if server_id:
             try:
                 async with get_db() as db:
                     # First-Party
@@ -1985,12 +2589,58 @@ class SessionManagerWrapper:
                 server_type_var.set("standard")
                 hide_underlying_tools_var.set(True)
         else:
-            server_id_var.set(None)
             server_type_var.set("standard")
             hide_underlying_tools_var.set(True)
 
         try:
-            await self.session_manager.handle_request(scope, receive, send)
+            await self.session_manager.handle_request(scope, receive, send_with_capture)
+            logger.debug("[STATEFUL] Streamable HTTP request completed successfully | Session: %s", mcp_session_id)
+
+            # Register ownership for the session we just handled
+            # This captures both existing sessions (mcp_session_id from request)
+            # and new sessions (captured_session_id from response)
+            logger.debug(
+                "[HTTP_AFFINITY_DEBUG] affinity_enabled=%s stateful=%s captured=%s mcp_session_id=%s",
+                settings.mcpgateway_session_affinity_enabled,
+                settings.use_stateful_sessions,
+                captured_session_id,
+                mcp_session_id,
+            )
+            if settings.mcpgateway_session_affinity_enabled and settings.use_stateful_sessions:
+                session_to_register: Optional[str] = None
+
+                # Only server-emitted session IDs (from successful initialize) can
+                # establish new ownership state for affinity.
+                if captured_session_id:
+                    session_to_register = captured_session_id
+
+                    requester_email = user_context.get("email") if isinstance(user_context, dict) else None
+                    if requester_email:
+                        effective_owner = await _claim_streamable_session_owner(captured_session_id, requester_email)
+                        if effective_owner and effective_owner != requester_email and not bool( user_context.get("is_admin", False)):
+                            logger.warning("Session owner mismatch for %s... (requester=%s, owner=%s)", captured_session_id[:8], requester_email, effective_owner)
+                elif mcp_session_id != "not-provided":
+                    # Existing client-provided IDs may only refresh affinity when they
+                    # are already bound to the caller's principal.
+                    session_allowed, _deny_status, _deny_detail = await _validate_streamable_session_access(
+                        mcp_session_id=mcp_session_id,
+                        user_context=user_context,
+                        rpc_method=None,
+                    )
+                    if session_allowed:
+                        session_to_register = mcp_session_id
+
+                logger.debug("[HTTP_AFFINITY_DEBUG] session_to_register=%s", session_to_register)
+                if session_to_register:
+                    try:
+                        # First-Party - lazy import to avoid circular dependencies
+                        from mcpgateway.services.mcp_session_pool import get_mcp_session_pool, WORKER_ID  # pylint: disable=import-outside-toplevel
+
+                        pool = get_mcp_session_pool()
+                        await pool.register_session_worker(session_to_register, WORKER_ID)
+                        logger.info(f"[HTTP_AFFINITY] Worker {WORKER_ID} registered for session {session_to_register[:8]}...")
+                    except Exception as pool_err:
+                        logger.warning(f"[HTTP_AFFINITY] Could not register session {session_to_register[:8]}... | Error: {pool_err}")
         except anyio.ClosedResourceError:
             # Expected when client closes one side of the stream (normal lifecycle)
             logger.debug("Streamable HTTP connection closed by client (ClosedResourceError)")
@@ -2179,14 +2829,18 @@ async def streamable_http_auth(scope: Any, receive: Any, send: Any) -> bool:
                             pass  # nosec B110 - Best effort rollback
                         db.close()
 
-            user_context_var.set(
-                {
-                    "email": user_email,
-                    "teams": final_teams,
-                    "is_authenticated": True,
-                    "is_admin": is_admin,
-                }
-            )
+            auth_user_ctx: dict[str, Any] = {
+                "email": user_email,
+                "teams": final_teams,
+                "is_authenticated": True,
+                "is_admin": is_admin,
+            }
+            # Extract scoped permissions from JWT for per-method enforcement
+            jwt_scopes = user_payload.get("scopes") or {}
+            jwt_scoped_perms = jwt_scopes.get("permissions") or [] if isinstance(jwt_scopes, dict) else []
+            if jwt_scoped_perms:
+                auth_user_ctx["scoped_permissions"] = jwt_scoped_perms
+            user_context_var.set(auth_user_ctx)
         elif proxy_user:
             # If using proxy auth, store the proxy user
             user_context_var.set(
