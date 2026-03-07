@@ -13,14 +13,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-try:
-    # Third-Party
-    from pgvector.sqlalchemy import Vector  # type: ignore
-
-    HAS_PGVECTOR = True
-except ImportError:
-    Vector = None
-    HAS_PGVECTOR = False
+# First-Party
+from mcpgateway.utils.pgvector import HAS_PGVECTOR
 
 
 # revision identifiers, used by Alembic.
