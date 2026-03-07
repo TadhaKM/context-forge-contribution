@@ -28,6 +28,7 @@ Structure:
 
 # Standard
 import asyncio
+from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -35,6 +36,7 @@ import hashlib
 import html
 import os as _os  # local alias to avoid collisions
 import sys
+import time
 from typing import Any, AsyncIterator, Dict, List, Optional, Union
 from urllib.parse import urlparse, urlunparse
 import uuid
@@ -222,6 +224,9 @@ session_registry = SessionRegistry(
     session_ttl=settings.session_ttl,
     message_ttl=settings.message_ttl,
 )
+
+# Rate limiting storage for semantic search (expensive operation)
+semantic_search_rate_limit_storage = defaultdict(list)
 
 
 # Helper function for authentication compatibility
@@ -1199,6 +1204,50 @@ async def setup_passthrough_headers():
     finally:
         db.commit()  # End transaction cleanly
         db.close()
+
+
+def semantic_search_rate_limit(requests_per_minute: Optional[int] = None):
+    """Apply rate limiting to semantic search endpoint (expensive operation).
+
+    Args:
+        requests_per_minute: Maximum requests per minute (uses config default if None)
+
+    Returns:
+        Decorator function that enforces rate limiting on semantic search
+    """
+
+    def decorator(func_to_wrap):
+        """Decorator that wraps the function with rate limiting logic."""
+
+        @wraps(func_to_wrap)
+        async def wrapper(*args, request: Optional[Request] = None, **kwargs):
+            """Execute the wrapped function with rate limiting enforcement."""
+            # Use configured limit if none provided
+            limit = requests_per_minute or settings.semantic_search_rate_limit
+
+            # Extract client IP for rate limiting key
+            client_ip = request.client.host if request and request.client else "unknown"
+            current_time = time.time()
+            minute_ago = current_time - 60
+
+            # Prune old timestamps
+            semantic_search_rate_limit_storage[client_ip] = [ts for ts in semantic_search_rate_limit_storage[client_ip] if ts > minute_ago]
+
+            # Enforce rate limit
+            if len(semantic_search_rate_limit_storage[client_ip]) >= limit:
+                logger.warning(f"Semantic search rate limit exceeded for IP {client_ip}")
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Rate limit exceeded for semantic search. Maximum {limit} requests per minute.",
+                )
+            semantic_search_rate_limit_storage[client_ip].append(current_time)
+
+            # Forward request to the real endpoint
+            return await func_to_wrap(*args, request=request, **kwargs)
+
+        return wrapper
+
+    return decorator
 
 
 # Initialize FastAPI app with orjson for 2-3x faster JSON serialization
@@ -3954,11 +4003,14 @@ async def get_tool_categories(
 
 @tool_router.get("/semantic", response_model=schemas.SemanticSearchResponse)
 @require_permission("tools.read")
+@semantic_search_rate_limit()
 async def semantic_tool_search(
+    request: Request,
     query: str = Query(..., min_length=1, description="Natural language search query"),
     limit: int = Query(10, ge=1, le=50, description="Maximum number of results to return"),
     threshold: Optional[float] = Query(None, ge=0.0, le=1.0, description="Optional similarity threshold (0-1)"),
     user=Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
 ) -> schemas.SemanticSearchResponse:
     """Semantic search for tools using natural language queries.
 
@@ -3989,9 +4041,10 @@ async def semantic_tool_search(
         # Get semantic search service
         search_service = get_semantic_search_service()
 
-        # Perform semantic search
+        # Perform semantic search with proper DB session management
         results = await search_service.search_tools(
             query=query,
+            db=db,
             limit=limit,
             threshold=threshold,
         )
