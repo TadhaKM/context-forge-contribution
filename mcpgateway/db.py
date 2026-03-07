@@ -42,27 +42,8 @@ from sqlalchemy.orm import DeclarativeBase, joinedload, Mapped, mapped_column, r
 from sqlalchemy.orm.attributes import get_history
 from sqlalchemy.pool import NullPool, QueuePool
 
-if TYPE_CHECKING:
-    # Third-Party
-    from pgvector.sqlalchemy import Vector  # type: ignore
-else:
-    try:
-        # Third-Party
-        from pgvector.sqlalchemy import Vector  # type: ignore
-
-        HAS_PGVECTOR = True
-    except ImportError:
-        HAS_PGVECTOR = False
-
-        class Vector:  # type: ignore[no-redef]  ← Change from 'def' to 'class'
-            """Dummy Vector class when pgvector not installed."""
-
-            def __init__(self, *args, **kwargs):
-                raise ImportError("pgvector is not installed. " "Install with: pip install mcp-contextforge-gateway[postgres-vector]")
-
-
 # First-Party
-from mcpgateway.alembic.versions.bab4694b3e90_add_tool_embedding_table import HAS_PGVECTOR
+from mcpgateway.utils.pgvector import HAS_PGVECTOR, Vector
 from mcpgateway.common.validators import SecurityValidator
 from mcpgateway.config import settings
 from mcpgateway.utils.create_slug import slugify

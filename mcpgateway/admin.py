@@ -2977,7 +2977,14 @@ async def admin_login_page(request: Request) -> Response:
     return request.app.state.templates.TemplateResponse(
         request,
         "login.html",
-        {"request": request, "root_path": root_path, "secure_cookie_warning": secure_cookie_warning, "ui_airgapped": settings.mcpgateway_ui_airgapped, "prefill_email": prefill_email},
+        {
+            "request": request,
+            "root_path": root_path,
+            "secure_cookie_warning": secure_cookie_warning,
+            "ui_airgapped": settings.mcpgateway_ui_airgapped,
+            "prefill_email": prefill_email,
+            "password_reset_enabled": getattr(settings, "password_reset_enabled", True),
+        },
     )
 
 
@@ -3143,6 +3150,149 @@ async def admin_login_handler(request: Request, db: Session = Depends(get_db)) -
         LOGGER.error(f"Login handler error: {e}")
         root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/admin/login?error=server_error", status_code=303)
+
+
+@admin_router.get("/forgot-password")
+async def admin_forgot_password_page(request: Request) -> Response:
+    """Render forgot-password page.
+
+    Args:
+        request: Incoming HTTP request.
+
+    Returns:
+        Response: Forgot-password page response.
+    """
+    root_path = settings.app_root_path
+    if not getattr(settings, "email_auth_enabled", False):
+        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "forgot-password.html",
+        {
+            "request": request,
+            "root_path": root_path,
+            "password_reset_enabled": getattr(settings, "password_reset_enabled", True),
+            "ui_airgapped": settings.mcpgateway_ui_airgapped,
+        },
+    )
+
+
+@admin_router.post("/forgot-password")
+async def admin_forgot_password_handler(request: Request, db: Session = Depends(get_db)) -> RedirectResponse:
+    """Handle forgot-password form submission.
+
+    Args:
+        request: Incoming HTTP request with form data.
+        db: Database session dependency.
+
+    Returns:
+        RedirectResponse: Redirect to login or forgot-password page with status.
+    """
+    root_path = request.scope.get("root_path", "")
+    if not getattr(settings, "email_auth_enabled", False):
+        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
+    if not getattr(settings, "password_reset_enabled", True):
+        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=password_reset_disabled", status_code=303)
+
+    try:
+        form = await request.form()
+        email_val = form.get("email")
+        email = str(email_val).strip() if email_val else ""
+        if not email:
+            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=missing_email", status_code=303)
+
+        auth_service = EmailAuthService(db)
+        result = await auth_service.request_password_reset(email=email, ip_address=get_client_ip(request), user_agent=get_user_agent(request))
+        if result.rate_limited:
+            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=rate_limited", status_code=303)
+        return RedirectResponse(url=f"{root_path}/admin/login?notice=reset_email_sent", status_code=303)
+    except Exception as exc:
+        LOGGER.warning("Forgot-password request failed: %s", exc)
+        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=server_error", status_code=303)
+
+
+@admin_router.get("/reset-password/{token}")
+async def admin_reset_password_page(token: str, request: Request, db: Session = Depends(get_db)) -> Response:
+    """Render password reset form for a token.
+
+    Args:
+        token: One-time reset token.
+        request: Incoming HTTP request.
+        db: Database session dependency.
+
+    Returns:
+        Response: Reset-password page response.
+    """
+    root_path = settings.app_root_path
+    if not getattr(settings, "email_auth_enabled", False):
+        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
+    if not getattr(settings, "password_reset_enabled", True):
+        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=password_reset_disabled", status_code=303)
+
+    auth_service = EmailAuthService(db)
+    token_valid = False
+    token_error = None
+    try:
+        await auth_service.validate_password_reset_token(token=token, ip_address=get_client_ip(request), user_agent=get_user_agent(request))
+        token_valid = True
+    except AuthenticationError as exc:
+        token_error = str(exc)
+
+    return request.app.state.templates.TemplateResponse(
+        request,
+        "reset-password.html",
+        {
+            "request": request,
+            "root_path": root_path,
+            "token": token,
+            "token_valid": token_valid,
+            "ui_airgapped": settings.mcpgateway_ui_airgapped,
+        },
+    )
+
+
+@admin_router.post("/reset-password/{token}")
+async def admin_reset_password_handler(token: str, request: Request, db: Session = Depends(get_db)) -> RedirectResponse:
+    """Handle password reset form submission.
+
+    Args:
+        token: One-time reset token.
+        request: Incoming HTTP request with reset form data.
+        db: Database session dependency.
+
+    Returns:
+        RedirectResponse: Redirect to login or reset page with status.
+    """
+    root_path = request.scope.get("root_path", "")
+    if not getattr(settings, "email_auth_enabled", False):
+        return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
+    if not getattr(settings, "password_reset_enabled", True):
+        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=password_reset_disabled", status_code=303)
+
+    try:
+        form = await request.form()
+        password = str(form.get("password", ""))
+        confirm_password = str(form.get("confirm_password", ""))
+        if not password or not confirm_password:
+            return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error=missing_fields", status_code=303)
+        if password != confirm_password:
+            return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error=password_mismatch", status_code=303)
+
+        auth_service = EmailAuthService(db)
+        await auth_service.reset_password_with_token(token=token, new_password=password, ip_address=get_client_ip(request), user_agent=get_user_agent(request))
+        return RedirectResponse(url=f"{root_path}/admin/login?notice=password_reset_success", status_code=303)
+    except PasswordValidationError as exc:
+        return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error={urllib.parse.quote(str(exc))}", status_code=303)
+    except AuthenticationError as exc:
+        msg = str(exc).lower()
+        if "expired" in msg:
+            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=reset_link_expired", status_code=303)
+        if "used" in msg:
+            return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=reset_link_used", status_code=303)
+        return RedirectResponse(url=f"{root_path}/admin/forgot-password?error=reset_link_invalid", status_code=303)
+    except Exception as exc:
+        LOGGER.warning("Password reset failed: %s", exc)
+        return RedirectResponse(url=f"{root_path}/admin/reset-password/{urllib.parse.quote(token)}?error=server_error", status_code=303)
 
 
 async def _admin_logout(request: Request) -> Response:
