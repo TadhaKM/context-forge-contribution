@@ -274,7 +274,7 @@ mcpContextForge:
     METRICS_CACHE_TTL_SECONDS: "60"          # Cache TTL in seconds (1-300)
 
     # ─ Protocol & feature toggles ─
-    PROTOCOL_VERSION: 2025-06-18
+    PROTOCOL_VERSION: 2025-11-25
     MCPGATEWAY_UI_ENABLED: "true"    # toggle Admin UI
     MCPGATEWAY_UI_AIRGAPPED: "false"  # serve vendored CSS/JS files locally (air-gapped mode)
     MCPGATEWAY_ADMIN_API_ENABLED: "true" # toggle Admin API endpoints

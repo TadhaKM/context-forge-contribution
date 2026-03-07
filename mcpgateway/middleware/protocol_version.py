@@ -15,7 +15,7 @@ from mcpgateway.utils.orjson_response import ORJSONResponse
 logger = logging.getLogger(__name__)
 
 # MCP Protocol Versions (per MCP specification)
-SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18"]
+SUPPORTED_PROTOCOL_VERSIONS = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"  # Per spec, default for backwards compatibility
 
 
