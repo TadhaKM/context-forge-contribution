@@ -51,11 +51,12 @@ class DynamicServerService:
             DynamicServerRead: The Pydantic response model.
 
         Examples:
-            >>> from unittest.mock import MagicMock
+            >>> from types import SimpleNamespace
             >>> from datetime import datetime, timezone
             >>> svc = DynamicServerService()
-            >>> rule = MagicMock(id="r1", rule_type="tag", entity_type="tool", value="finance", created_at=datetime(2024, 1, 1, tzinfo=timezone.utc))
-            >>> server = MagicMock(id="s1", name="finance", description=None, refresh_interval=None, visibility="public", created_at=datetime(2024, 1, 1, tzinfo=timezone.utc), created_by="admin@example.com", rules=[rule])
+            >>> now = datetime(2024, 1, 1, tzinfo=timezone.utc)
+            >>> rule = SimpleNamespace(id="r1", rule_type="tag", entity_type="tool", value="finance", created_at=now)
+            >>> server = SimpleNamespace(id="s1", name="finance", description=None, refresh_interval=None, visibility="public", created_at=now, created_by="admin@example.com", rules=[rule])
             >>> result = svc._convert_to_read(server)
             >>> result.id
             's1'
