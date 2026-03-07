@@ -137,6 +137,7 @@ class SemanticSearchService:
     async def search_tools(
         self,
         query: str,
+        db,
         limit: int = 10,
         threshold: Optional[float] = None,
     ) -> List[ToolSearchResult]:
@@ -144,6 +145,7 @@ class SemanticSearchService:
 
         Args:
             query: Natural language search query
+            db: Database session for vector search operations
             limit: Maximum number of results (1-50)
             threshold: Optional similarity threshold (0-1)
 
@@ -184,21 +186,13 @@ class SemanticSearchService:
         # Generate embedding for query
         embedding = await self.embedding_service.embed_query(normalized_query)
 
-        # Acquire a database session for vector search
-        # First-Party
-        from mcpgateway.db import get_db
-
-        db_gen = get_db()
-        db = next(db_gen)
-        try:
-            results = await self.vector_search_service.search_similar_tools(
-                embedding=embedding,
-                limit=limit,
-                threshold=threshold,
-                db=db,
-            )
-        finally:
-            db_gen.close()
+        # Perform vector search using provided database session
+        results = await self.vector_search_service.search_similar_tools(
+            embedding=embedding,
+            limit=limit,
+            threshold=threshold,
+            db=db,
+        )
 
         # 4. Store cache
         await self._set_redis_cache(cache_key, results)

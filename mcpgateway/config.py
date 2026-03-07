@@ -1407,6 +1407,9 @@ class Settings(BaseSettings):
     tool_rate_limit: int = 100  # requests per minute
     tool_concurrent_limit: int = 10
 
+    # Semantic Search Rate Limiting (expensive operations: embedding generation + vector search)
+    semantic_search_rate_limit: int = Field(default=10, description="Rate limit for semantic search endpoint (requests per minute per IP)")
+
     # MCP Session Pool - reduces per-request latency from ~20ms to ~1-2ms
     # Disabled by default for safety. Enable explicitly in production after testing.
     mcp_session_pool_enabled: bool = False
