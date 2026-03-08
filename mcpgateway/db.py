@@ -1141,7 +1141,16 @@ class EmailUser(Base):
         """
         if self.locked_until is None:
             return False
-        return utc_now() < self.locked_until
+        locked_until = self.locked_until
+        if locked_until.tzinfo is None:
+            # Treat naive datetimes as UTC (SQLite strips timezone info)
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        if utc_now() >= locked_until:
+            # Lockout expired: reset counters so users get a fresh attempt window.
+            self.failed_login_attempts = 0
+            self.locked_until = None
+            return False
+        return True
 
     def get_display_name(self) -> str:
         """Get the user's display name.

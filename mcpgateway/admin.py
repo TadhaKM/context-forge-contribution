@@ -19,6 +19,7 @@ underlying data.
 
 # Standard
 import asyncio
+import base64
 import binascii
 from collections import defaultdict
 import csv
@@ -75,7 +76,7 @@ from mcpgateway.db import Resource as DbResource
 from mcpgateway.db import Server as DbServer
 from mcpgateway.db import Tool as DbTool
 from mcpgateway.db import utc_now
-from mcpgateway.middleware.rbac import get_current_user_with_permissions, require_any_permission, require_permission
+from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG, get_current_user_with_permissions, require_any_permission, require_permission
 from mcpgateway.routers.email_auth import create_access_token
 from mcpgateway.schemas import (
     A2AAgentCreate,
@@ -150,7 +151,7 @@ from mcpgateway.utils.pagination import paginate_query
 from mcpgateway.utils.passthrough_headers import PassthroughHeadersError
 from mcpgateway.utils.retry_manager import ResilientHttpClient
 from mcpgateway.utils.security_cookies import clear_auth_cookie, CookieTooLargeError, set_auth_cookie
-from mcpgateway.utils.services_auth import decode_auth
+from mcpgateway.utils.services_auth import decode_auth, encode_auth
 from mcpgateway.utils.validate_signature import sign_data
 from mcpgateway.utils.verify_credentials import verify_jwt_token_cached
 
@@ -854,7 +855,228 @@ def validate_password_strength(password: str) -> tuple[bool, str]:
     return True, ""
 
 
-admin_router = APIRouter(prefix="/admin", tags=["Admin UI"])
+ADMIN_CSRF_COOKIE_NAME = "mcpgateway_csrf_token"
+ADMIN_CSRF_HEADER_NAME = "x-csrf-token"
+ADMIN_CSRF_FORM_FIELD = "csrf_token"
+
+
+def _resolve_root_path(request: Request) -> str:
+    """Resolve the application root path from the request scope with fallback.
+
+    Some embedded/proxy deployments do not populate ``scope["root_path"]``
+    consistently.  This helper checks the ASGI scope first and falls back
+    to ``settings.app_root_path`` when the scope value is empty.
+
+    Args:
+        request: Incoming request used to read ASGI ``root_path``.
+
+    Returns:
+        Normalized root path (leading ``/``, no trailing ``/``), or empty
+        string when no root path is configured.
+    """
+    root_path = request.scope.get("root_path", "") or ""
+    if not root_path or not str(root_path).strip():
+        root_path = settings.app_root_path or ""
+    root_path = str(root_path).strip()
+    if root_path:
+        root_path = "/" + root_path.lstrip("/")
+    return root_path.rstrip("/")
+
+
+def _admin_cookie_path(request: Request) -> str:
+    """Build admin cookie path honoring ASGI root_path.
+
+    Args:
+        request: Incoming request used to read ASGI ``root_path``.
+
+    Returns:
+        Admin cookie path scoped under the deployed app root.
+    """
+    root_path = _resolve_root_path(request)
+    return f"{root_path}/admin" if root_path else "/admin"
+
+
+def _normalize_origin_parts(scheme: str, netloc: str) -> tuple[str, str, int]:
+    """Normalize origin components for exact same-origin comparisons.
+
+    Args:
+        scheme: URL scheme (for example ``http`` or ``https``).
+        netloc: URL authority component (host and optional port).
+
+    Returns:
+        Tuple of normalized scheme, hostname, and resolved port.
+    """
+    parsed = urllib.parse.urlparse(f"{scheme}://{netloc}")
+    normalized_scheme = (parsed.scheme or scheme or "http").lower()
+    normalized_host = (parsed.hostname or "").lower()
+    normalized_port = parsed.port
+    if normalized_port is None:
+        normalized_port = 443 if normalized_scheme == "https" else 80
+    return normalized_scheme, normalized_host, normalized_port
+
+
+def _request_origin_matches(request: Request) -> bool:
+    """Return ``True`` when Origin/Referer matches this request origin.
+
+    The function first performs an exact same-origin comparison using the
+    request's forwarded headers (``X-Forwarded-Proto`` / ``X-Forwarded-Host``).
+    When that fails — common behind layered reverse proxies where forwarded
+    headers reflect internal hops rather than the external scheme — it falls
+    back to checking whether the candidate origin is explicitly listed in
+    ``settings.allowed_origins``.  Wildcard entries (``*``, ``null``, ``""``)
+    are excluded from the fallback to preserve fail-closed behavior.
+
+    Args:
+        request: Incoming request carrying Origin/Referer and host headers.
+
+    Returns:
+        ``True`` when candidate origin matches either the request origin or an
+        entry in ``settings.allowed_origins``; otherwise ``False``.
+    """
+    origin = request.headers.get("origin")
+    referer = request.headers.get("referer")
+
+    candidate_origin = origin
+    if not candidate_origin and referer:
+        try:
+            parsed_referer = urllib.parse.urlparse(referer)
+            if parsed_referer.scheme and parsed_referer.netloc:
+                candidate_origin = f"{parsed_referer.scheme}://{parsed_referer.netloc}"
+        except Exception:  # nosec B110 - invalid Referer should fail closed below
+            candidate_origin = None
+
+    if not candidate_origin:
+        return False
+
+    parsed_candidate = urllib.parse.urlparse(candidate_origin)
+    if not parsed_candidate.scheme or not parsed_candidate.netloc:
+        return False
+
+    forwarded_proto = request.headers.get("x-forwarded-proto")
+    forwarded_host = request.headers.get("x-forwarded-host")
+    request_scheme = (forwarded_proto.split(",")[0].strip() if forwarded_proto else request.url.scheme) or "http"
+    request_netloc = (forwarded_host.split(",")[0].strip() if forwarded_host else request.headers.get("host")) or request.url.netloc
+
+    candidate_parts = _normalize_origin_parts(parsed_candidate.scheme, parsed_candidate.netloc)
+    request_parts = _normalize_origin_parts(request_scheme, request_netloc)
+    if candidate_parts == request_parts:
+        return True
+
+    # Fallback: accept origins explicitly listed in settings.allowed_origins.
+    # Handles reverse-proxy deployments where forwarded headers may not
+    # accurately reflect the external scheme/host.
+    for allowed in settings.allowed_origins:
+        # Normalize each allowed origin to avoid config surprises such as
+        # ["https://a.com "] or [" null "], which could otherwise be
+        # mis-parsed or skipped.
+        allowed_normalized = str(allowed).strip()
+        if not allowed_normalized or allowed_normalized == "*" or allowed_normalized.casefold() == "null":
+            continue
+        try:
+            allowed_parsed = urllib.parse.urlparse(allowed_normalized if "://" in allowed_normalized else f"https://{allowed_normalized}")
+            if not allowed_parsed.scheme or not allowed_parsed.netloc:
+                continue
+            if candidate_parts == _normalize_origin_parts(allowed_parsed.scheme, allowed_parsed.netloc):
+                return True
+        except Exception:  # nosec B112 - malformed allowed_origins entry should not crash
+            continue
+
+    return False
+
+
+def _set_admin_csrf_cookie(request: Request, response: Response) -> str:
+    """Set or refresh admin CSRF cookie and return token value.
+
+    Args:
+        request: Incoming request used for existing token and path scoping.
+        response: Outgoing response where the cookie will be written.
+
+    Returns:
+        CSRF token value stored in the response cookie.
+    """
+    existing_token = request.cookies.get(ADMIN_CSRF_COOKIE_NAME)
+    csrf_token = existing_token if isinstance(existing_token, str) and len(existing_token) >= 32 else secrets.token_urlsafe(32)
+
+    use_secure = (settings.environment == "production") or settings.secure_cookies
+    max_age = max(300, int(getattr(settings, "token_expiry", 60)) * 60)
+    response.set_cookie(
+        key=ADMIN_CSRF_COOKIE_NAME,
+        value=csrf_token,
+        max_age=max_age,
+        path=_admin_cookie_path(request),
+        httponly=False,
+        secure=use_secure,
+        samesite="strict",
+    )
+    return csrf_token
+
+
+def _clear_admin_csrf_cookie(request: Request, response: Response) -> None:
+    """Clear admin CSRF cookie.
+
+    Args:
+        request: Incoming request used to compute cookie path.
+        response: Outgoing response where cookie deletion is applied.
+    """
+    use_secure = (settings.environment == "production") or settings.secure_cookies
+    response.delete_cookie(
+        key=ADMIN_CSRF_COOKIE_NAME,
+        path=_admin_cookie_path(request),
+        secure=use_secure,
+        httponly=False,
+        samesite="strict",
+    )
+
+
+async def enforce_admin_csrf(request: Request) -> None:
+    """Enforce CSRF protections for cookie-authenticated admin mutations.
+
+    Args:
+        request: Incoming admin request to validate.
+
+    Returns:
+        ``None`` when validation passes.
+
+    Raises:
+        HTTPException: If origin validation fails or CSRF token validation fails.
+    """
+    if request.method.upper() in {"GET", "HEAD", "OPTIONS", "TRACE"}:
+        return
+
+    jwt_cookie = request.cookies.get("jwt_token")
+    if not jwt_cookie:
+        # CSRF is relevant only for browser cookie auth. Token-auth API calls
+        # without session cookies are not subject to browser CSRF.
+        return
+
+    if not _request_origin_matches(request):
+        raise HTTPException(status_code=403, detail="CSRF origin validation failed")
+
+    csrf_cookie = request.cookies.get(ADMIN_CSRF_COOKIE_NAME)
+    if not isinstance(csrf_cookie, str) or not csrf_cookie:
+        raise HTTPException(status_code=403, detail="CSRF token cookie missing")
+
+    submitted_token = request.headers.get(ADMIN_CSRF_HEADER_NAME)
+    if not submitted_token:
+        content_type = (request.headers.get("content-type") or "").lower()
+        if "application/x-www-form-urlencoded" in content_type:
+            try:
+                form = await request.form()
+                form_token = form.get(ADMIN_CSRF_FORM_FIELD)
+                if isinstance(form_token, str):
+                    submitted_token = form_token
+            except Exception:
+                submitted_token = None
+
+    if not isinstance(submitted_token, str) or not submitted_token or not secrets.compare_digest(submitted_token, csrf_cookie):
+        raise HTTPException(status_code=403, detail="CSRF token validation failed")
+
+
+admin_router = APIRouter(
+    prefix="/admin",
+    tags=["Admin UI"],
+    dependencies=[Depends(enforce_admin_csrf)],
+)
 
 ####################
 # Admin UI Routes  #
@@ -2439,6 +2661,9 @@ async def admin_ui(
     Returns:
         Any: Rendered HTML template for the admin dashboard.
 
+    Raises:
+        HTTPException: 403 if a non-admin user supplies a team_id they do not belong to.
+
     Examples:
         >>> callable(admin_ui)
         True
@@ -2485,22 +2710,34 @@ async def admin_ui(
             user_teams = []
 
     # --------------------------------------------------------------------------------
-    # Validate team_id if provided (only when email-based teams are enabled)
-    # If invalid, we currently *ignore* it and fall back to default behavior.
-    # Optionally you can raise HTTPException(403) if you prefer strict rejection.
+    # Validate team_id if provided (only when email-based teams are enabled).
+    # Platform admins with unrestricted tokens (is_admin AND token_teams is None)
+    # bypass the membership check. Team-scoped admin tokens can still view any
+    # team for governance. Non-admins get their team filter reset when they
+    # supply a team_id they do not belong to.
     # --------------------------------------------------------------------------------
     selected_team_id = team_id
     user_email = get_user_email(user)
+    is_admin_user = bool(user.get("is_admin", False) if isinstance(user, dict) else getattr(user, "is_admin", False))
+    admin_viewing_non_member_team = False
+
     if team_id and getattr(settings, "email_auth_enabled", False):
-        # If team list failed to load for some reason, be conservative and drop selection
-        if not user_teams:
-            LOGGER.warning("team_id requested but user_teams not available; ignoring team filter")
-            selected_team_id = None
-        else:
+        _token_teams = user.get("token_teams") if isinstance(user, dict) else getattr(user, "token_teams", None)
+        if not (is_admin_user and _token_teams is None):
+            if not user_teams:
+                LOGGER.warning("team_id requested but user_teams not available; rejecting (team_id=%s)", team_id)
+                raise HTTPException(status_code=403, detail="Unable to verify team membership")
+
             valid_team_ids = {t["id"] for t in user_teams if t.get("id")}
             if str(team_id) not in valid_team_ids:
-                LOGGER.warning("Requested team_id is not in user's teams; ignoring team filter (team_id=%s)", team_id)
-                selected_team_id = None
+                if not is_admin_user:
+                    LOGGER.warning("Non-admin requested team_id not in their teams; ignoring team filter (team_id=%s)", team_id)
+                    selected_team_id = None
+                else:
+                    # Admin selected a team they don't belong to; show banner and default content to All Teams
+                    LOGGER.info("Admin viewing non-member team for governance (team_id=%s)", team_id)
+                    admin_viewing_non_member_team = True
+                    selected_team_id = None
 
     # --------------------------------------------------------------------------------
     # Helper: attempt to call a listing function with team_id if it supports it.
@@ -2843,6 +3080,7 @@ async def admin_ui(
             "user_teams": user_teams,
             "mcpgateway_ui_tool_test_timeout": settings.mcpgateway_ui_tool_test_timeout,
             "selected_team_id": selected_team_id,
+            "admin_viewing_non_member_team": admin_viewing_non_member_team,
             "ui_airgapped": settings.mcpgateway_ui_airgapped,
             # Password policy flags for frontend templates
             "password_min_length": getattr(settings, "password_min_length", 8),
@@ -3928,7 +4166,8 @@ async def admin_get_all_team_ids(
 
     # Check admin
     if current_user.is_admin:
-        team_ids = await team_service.get_all_team_ids(include_inactive=include_inactive, visibility_filter=visibility, include_personal=True, search_query=q)
+        # Admin sees all non-personal teams plus their own personal team (single query)
+        team_ids = await team_service.get_all_team_ids(include_inactive=include_inactive, visibility_filter=visibility, include_personal=False, search_query=q, personal_owner_email=user_email)
     else:
         # For non-admins, get user's teams + public teams logic?
         # get_user_teams gets all teams user is in.
@@ -3998,7 +4237,10 @@ async def admin_search_teams(
     # The CALLER (admin.py) distinguishes.
 
     if current_user.is_admin:
-        result = await team_service.list_teams(page=1, per_page=limit, include_inactive=include_inactive, visibility_filter=visibility, include_personal=True, search_query=q)
+        # Admin sees all non-personal teams plus their own personal team (single query)
+        result = await team_service.list_teams(
+            page=1, per_page=limit, include_inactive=include_inactive, visibility_filter=visibility, include_personal=False, search_query=search_query, personal_owner_email=user_email
+        )
         # Result is dict {data, pagination...} (since page provided)
         teams = result["data"]
     else:
@@ -4098,9 +4340,9 @@ async def admin_teams_partial_html(
     pending_requests = team_service.get_pending_join_requests_batch(user_email, list(public_team_ids))
 
     if current_user.is_admin and not relationship:
-        # Admin sees all teams when no relationship filter
+        # Admin sees all non-personal teams plus their own personal team (single query, correct pagination)
         paginated_result = await team_service.list_teams(
-            page=page, per_page=per_page, include_inactive=include_inactive, visibility_filter=visibility, base_url=base_url, include_personal=True, search_query=q
+            page=page, per_page=per_page, include_inactive=include_inactive, visibility_filter=visibility, base_url=base_url, include_personal=False, search_query=q, personal_owner_email=user_email
         )
         data = paginated_result["data"]
         pagination = paginated_result["pagination"]
@@ -4303,7 +4545,8 @@ async def admin_list_teams(
             if q:
                 base_url += f"?q={urllib.parse.quote(q, safe='')}"
 
-            paginated_result = await team_service.list_teams(page=page, per_page=per_page, base_url=base_url, include_personal=True, search_query=q)
+            # Admin sees all non-personal teams plus their own personal team (single query, correct pagination)
+            paginated_result = await team_service.list_teams(page=page, per_page=per_page, base_url=base_url, include_personal=False, search_query=q, personal_owner_email=user_email)
             data = paginated_result["data"]
             pagination = paginated_result["pagination"]
             links = paginated_result["links"]
@@ -4762,6 +5005,10 @@ async def admin_get_team_edit(
         if not team:
             return HTMLResponse(content='<div class="text-red-500">Team not found</div>', status_code=404)
 
+        # Personal teams cannot be updated (service rejects all personal team updates)
+        if team.is_personal:
+            return HTMLResponse(content='<div class="text-red-500">Personal teams cannot be edited</div>', status_code=403)
+
         safe_team_name = html.escape(team.name, quote=True)
         safe_description = html.escape(team.description or "")
         edit_form = rf"""
@@ -4901,7 +5148,18 @@ async def admin_update_team(
 
         # Update team
         user_email = getattr(user, "email", None) or str(user)
-        await team_service.update_team(team_id=team_id, name=name, description=description, visibility=visibility, updated_by=user_email)
+        updated = await team_service.update_team(team_id=team_id, name=name, description=description, visibility=visibility, updated_by=user_email)
+
+        if not updated:
+            is_htmx = request.headers.get("HX-Request") == "true"
+            error_html = '<div class="text-red-500 p-3 bg-red-50 dark:bg-red-900/20 rounded-md mb-4">Team cannot be updated</div>'
+            if is_htmx:
+                response = HTMLResponse(content=error_html, status_code=400)
+                response.headers["HX-Retarget"] = "#edit-team-error"
+                response.headers["HX-Reswap"] = "innerHTML"
+                return response
+            error_msg = urllib.parse.quote("Team cannot be updated")
+            return RedirectResponse(url=f"{root_path}/admin/?error={error_msg}#teams", status_code=303)
 
         # Check if this is an HTMX request
         is_htmx = request.headers.get("HX-Request") == "true"
@@ -4962,7 +5220,10 @@ async def admin_delete_team(
 
         # Delete team (get user email from JWT payload)
         user_email = get_user_email(user)
-        await team_service.delete_team(team_id, deleted_by=user_email)
+        deleted = await team_service.delete_team(team_id, deleted_by=user_email)
+
+        if not deleted:
+            return HTMLResponse(content='<div class="text-red-500">Team cannot be deleted</div>', status_code=400)
 
         # Return success message with script to refresh teams list
         safe_team_name = html.escape(team_name)
@@ -5784,6 +6045,10 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
 
     is_current_user = user_obj.email == current_user_email
     is_last_admin = bool(user_obj.is_admin and user_obj.is_active and admin_count == 1)
+    is_locked = user_obj.is_account_locked()
+    locked_until = getattr(user_obj, "locked_until", None)
+    failed_attempts = int(getattr(user_obj, "failed_login_attempts", 0) or 0)
+    lock_until_text = locked_until.strftime("%Y-%m-%d %H:%M") if locked_until else "N/A"
 
     badges = []
     if user_obj.is_admin:
@@ -5999,6 +6264,9 @@ async def admin_users_partial_html(
                     "auth_provider": user_obj.auth_provider,
                     "created_at": user_obj.created_at,
                     "password_change_required": user_obj.password_change_required,
+                    "is_locked": user_obj.is_account_locked(),
+                    "failed_login_attempts": int(getattr(user_obj, "failed_login_attempts", 0) or 0),
+                    "locked_until": getattr(user_obj, "locked_until", None),
                     "is_current_user": is_current_user,
                     "is_last_admin": is_last_admin,
                 }
@@ -9397,7 +9665,267 @@ async def admin_search_a2a_agents(
             }
         )
 
-    return {"agents": agents, "count": len(agents)}
+    return _build_search_response(entity_key="agents", entity_type="agents", items=agents, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+
+
+@admin_router.get("/search", response_class=JSONResponse)
+@require_permission("admin.dashboard", allow_admin_bypass=False)
+async def admin_unified_search(
+    q: str = Query("", description="Search query"),
+    tags: Optional[str] = Query(None, description="Tag filter expression (comma=OR, plus=AND)"),
+    entity_types: Optional[str] = Query(
+        None,
+        description="Comma-separated entity types to include (servers,gateways,tools,resources,prompts,agents,teams,users)",
+    ),
+    include_inactive: bool = False,
+    limit: int = Query(8, ge=1, le=settings.pagination_max_page_size, description="Per-entity result limit"),
+    limit_per_type: Optional[int] = Query(
+        None,
+        ge=1,
+        le=settings.pagination_max_page_size,
+        description="Optional alias for per-entity result limit",
+    ),
+    gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
+    team_id: Optional[str] = Depends(_validated_team_id_param),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+):
+    """Unified search across primary admin entities.
+
+    Args:
+        q (str): Free-text search query.
+        tags (Optional[str]): Tag filter expression (comma=OR, plus=AND).
+        entity_types (Optional[str]): Optional comma-separated entity type list.
+        include_inactive (bool): Whether to include inactive entities.
+        limit (int): Default per-entity limit for returned items.
+        limit_per_type (Optional[int]): Optional alias overriding ``limit``.
+        gateway_id (Optional[str]): Gateway filter for tools/resources/prompts.
+        team_id (Optional[str]): Team scope filter.
+        db (Session): Database session.
+        user: Authenticated user context.
+
+    Returns:
+        dict[str, Any]: Grouped and flattened search results with metadata.
+
+    Raises:
+        HTTPException: If ``entity_types`` is provided but contains no supported values.
+    """
+    search_query = _normalize_search_query(q)
+    normalized_tags = _normalize_tags_query(tags)
+    normalized_entity_types = _normalize_tags_query(entity_types)
+    tag_groups = _parse_tag_filter_groups(normalized_tags)
+
+    supported_entity_types = ["servers", "gateways", "tools", "resources", "prompts", "agents", "teams", "users"]
+    default_entity_types = ["servers", "gateways", "tools", "resources", "prompts", "agents", "teams"]
+    selected_entity_types: list[str] = []
+    if normalized_entity_types:
+        for raw_entity_type in normalized_entity_types.split(","):
+            candidate = raw_entity_type.strip().lower()
+            if not candidate:
+                continue
+            if candidate == "a2a":
+                candidate = "agents"
+            if candidate in supported_entity_types and candidate not in selected_entity_types:
+                selected_entity_types.append(candidate)
+    else:
+        selected_entity_types = default_entity_types.copy()
+
+    users_explicitly_requested = bool(normalized_entity_types and "users" in selected_entity_types)
+    if "users" in selected_entity_types:
+        can_search_users = await _has_permission(db=db, user=user, permission="admin.user_management")
+        if not can_search_users:
+            selected_entity_types = [entity_type for entity_type in selected_entity_types if entity_type != "users"]
+            if users_explicitly_requested and not selected_entity_types:
+                raise HTTPException(status_code=403, detail=_ACCESS_DENIED_MSG)
+
+    if not selected_entity_types:
+        raise HTTPException(status_code=400, detail="No valid entity_types requested")
+
+    resolved_limit = _normalize_int_query(limit, 8)
+    effective_limit = _normalize_int_query(limit_per_type, resolved_limit)
+    effective_limit = max(1, min(effective_limit, settings.pagination_max_page_size))
+
+    if not search_query and not tag_groups:
+        return {
+            "query": search_query,
+            "tags": normalized_tags,
+            "entity_types": selected_entity_types,
+            "limit_per_type": effective_limit,
+            "filters_applied": {"q": search_query, "tags": normalized_tags, "tag_groups": tag_groups},
+            "results": {key: [] for key in selected_entity_types},
+            "groups": [],
+            "items": [],
+            "count": 0,
+        }
+
+    async def _safe_entity_search(search_callable, empty_key: str, **kwargs: Any) -> dict[str, Any]:
+        """Execute entity search and return empty results on auth denials.
+
+        This keeps unified search resilient when one entity type is not visible
+        to the caller due to authorization boundaries.
+
+        Args:
+            search_callable: Async entity search function to execute.
+            empty_key: Entity collection key used for fallback empty payloads.
+            **kwargs: Parameters forwarded to ``search_callable``.
+
+        Returns:
+            Search result payload or an empty payload for auth-denied entities.
+
+        Raises:
+            HTTPException: Re-raised when the failure is not an auth-denied status.
+        """
+        try:
+            return await search_callable(**kwargs)
+        except HTTPException as exc:
+            if exc.status_code in {401, 403}:
+                return {empty_key: [], "items": [], "count": 0}
+            raise
+
+    # Pre-fetch team IDs once and inject into the user context so that
+    # individual search functions reuse them via _get_user_team_ids().
+    _team_ids = await _get_user_team_ids(user, db)
+    user = dict(user)  # shallow copy to avoid mutating the caller's dict
+    user["_cached_team_ids"] = _team_ids
+
+    grouped_results: dict[str, list[dict[str, Any]]] = {entity_type: [] for entity_type in selected_entity_types}
+
+    if "servers" in selected_entity_types:
+        servers_result = await _safe_entity_search(
+            admin_search_servers,
+            "servers",
+            q=search_query,
+            tags=normalized_tags,
+            include_inactive=include_inactive,
+            limit=effective_limit,
+            team_id=team_id,
+            db=db,
+            user=user,
+        )
+        grouped_results["servers"] = typing_cast(list[dict[str, Any]], servers_result.get("servers", servers_result.get("items", [])))
+
+    if "gateways" in selected_entity_types:
+        gateways_result = await _safe_entity_search(
+            admin_search_gateways,
+            "gateways",
+            q=search_query,
+            tags=normalized_tags,
+            include_inactive=include_inactive,
+            limit=effective_limit,
+            team_id=team_id,
+            db=db,
+            user=user,
+        )
+        grouped_results["gateways"] = typing_cast(list[dict[str, Any]], gateways_result.get("gateways", gateways_result.get("items", [])))
+
+    if "tools" in selected_entity_types:
+        tools_result = await _safe_entity_search(
+            admin_search_tools,
+            "tools",
+            q=search_query,
+            tags=normalized_tags,
+            include_inactive=include_inactive,
+            limit=effective_limit,
+            gateway_id=gateway_id,
+            team_id=team_id,
+            db=db,
+            user=user,
+        )
+        grouped_results["tools"] = typing_cast(list[dict[str, Any]], tools_result.get("tools", tools_result.get("items", [])))
+
+    if "resources" in selected_entity_types:
+        resources_result = await _safe_entity_search(
+            admin_search_resources,
+            "resources",
+            q=search_query,
+            tags=normalized_tags,
+            include_inactive=include_inactive,
+            limit=effective_limit,
+            gateway_id=gateway_id,
+            team_id=team_id,
+            db=db,
+            user=user,
+        )
+        grouped_results["resources"] = typing_cast(list[dict[str, Any]], resources_result.get("resources", resources_result.get("items", [])))
+
+    if "prompts" in selected_entity_types:
+        prompts_result = await _safe_entity_search(
+            admin_search_prompts,
+            "prompts",
+            q=search_query,
+            tags=normalized_tags,
+            include_inactive=include_inactive,
+            limit=effective_limit,
+            gateway_id=gateway_id,
+            team_id=team_id,
+            db=db,
+            user=user,
+        )
+        grouped_results["prompts"] = typing_cast(list[dict[str, Any]], prompts_result.get("prompts", prompts_result.get("items", [])))
+
+    if "agents" in selected_entity_types:
+        agents_result = await _safe_entity_search(
+            admin_search_a2a_agents,
+            "agents",
+            q=search_query,
+            tags=normalized_tags,
+            include_inactive=include_inactive,
+            limit=effective_limit,
+            team_id=team_id,
+            db=db,
+            user=user,
+        )
+        grouped_results["agents"] = typing_cast(list[dict[str, Any]], agents_result.get("agents", agents_result.get("items", [])))
+
+    # Teams and users do not support tag filtering; only include when a text query exists.
+    if "teams" in selected_entity_types and search_query:
+        teams_result = await _safe_entity_search(
+            admin_search_teams,
+            "teams",
+            q=search_query,
+            include_inactive=include_inactive,
+            limit=effective_limit,
+            visibility=None,
+            db=db,
+            user=user,
+        )
+        if isinstance(teams_result, list):
+            grouped_results["teams"] = typing_cast(list[dict[str, Any]], teams_result)
+        else:
+            grouped_results["teams"] = typing_cast(list[dict[str, Any]], teams_result.get("teams", teams_result.get("items", [])))
+
+    if "users" in selected_entity_types and search_query:
+        users_result = await _safe_entity_search(
+            admin_search_users,
+            "users",
+            q=search_query,
+            limit=effective_limit,
+            db=db,
+            user=user,
+        )
+        grouped_results["users"] = typing_cast(list[dict[str, Any]], users_result.get("users", users_result.get("items", [])))
+
+    groups = []
+    flat_items: list[dict[str, Any]] = []
+    for entity_type in selected_entity_types:
+        items = grouped_results.get(entity_type, [])
+        groups.append({"entity_type": entity_type, "count": len(items), "items": items})
+        for item in items:
+            enriched_item = dict(item)
+            enriched_item["entity_type"] = entity_type
+            flat_items.append(enriched_item)
+
+    return {
+        "query": search_query,
+        "tags": normalized_tags,
+        "entity_types": selected_entity_types,
+        "limit_per_type": effective_limit,
+        "filters_applied": {"q": search_query, "tags": normalized_tags, "tag_groups": tag_groups},
+        "results": grouped_results,
+        "groups": groups,
+        "items": flat_items,
+        "count": len(flat_items),
+    }
 
 
 @admin_router.get("/tools/{tool_id}", response_model=ToolRead)
@@ -9441,6 +9969,53 @@ async def admin_get_tool(tool_id: str, db: Session = Depends(get_db), user=Depen
         # Catch any other unexpected errors and re-raise or log as needed
         LOGGER.error(f"Error getting tool {tool_id}: {e}")
         raise e  # Re-raise for now, or return a 500 JSONResponse if preferred for API consistency
+
+
+def _build_auth_obj_from_form(form: Any) -> Optional[dict[str, Any]]:
+    """Parse auth fields from a form and return a serialized auth object, or None.
+
+    Args:
+        form: Multipart form data containing auth_type and credential fields.
+
+    Returns:
+        A dict with auth_type and encrypted auth_value, or None if no valid auth provided.
+    """
+    auth_headers_json = form.get("auth_headers") or ""
+    auth_headers: list[dict[str, Any]] = []
+    if auth_headers_json:
+        try:
+            auth_headers = orjson.loads(auth_headers_json)
+        except (orjson.JSONDecodeError, ValueError):
+            auth_headers = []
+
+    auth_type = form.get("auth_type", "")
+    auth_obj: Optional[dict[str, Any]] = None
+    if auth_type:
+        if auth_type == "basic":
+            username = form.get("auth_username", "")
+            password = form.get("auth_password", "")
+            if username and password:
+                creds = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode()
+                auth_value = encode_auth({"Authorization": f"Basic {creds}"})
+                auth_obj = {"auth_type": auth_type, "auth_value": auth_value}
+        elif auth_type == "bearer":
+            token = form.get("auth_token", "")
+            if token:
+                auth_value = encode_auth({"Authorization": f"Bearer {token}"})
+                auth_obj = {"auth_type": auth_type, "auth_value": auth_value}
+        elif auth_type == "authheaders":
+            if auth_headers:
+                header_dict = {h.get("key"): h.get("value", "") for h in auth_headers if h.get("key")}
+                if header_dict:
+                    auth_value = encode_auth(header_dict)
+                    auth_obj = {"auth_type": auth_type, "auth_value": auth_value}
+            else:
+                header_key = form.get("auth_header_key", "")
+                header_value = form.get("auth_header_value", "")
+                if header_key and header_value:
+                    auth_value = encode_auth({header_key: header_value})
+                    auth_obj = {"auth_type": auth_type, "auth_value": auth_value}
+    return auth_obj
 
 
 @admin_router.post("/tools/")
@@ -9510,6 +10085,10 @@ async def admin_add_tool(
     # Parse tags from comma-separated string
     tags_str = str(form.get("tags", ""))
     tags: list[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
+
+    # Build auth object from form fields
+    auth_obj = _build_auth_obj_from_form(form)
+
     # Safely parse potential JSON strings from form
     headers_raw = form.get("headers")
     input_schema_raw = form.get("input_schema")
@@ -9527,12 +10106,7 @@ async def admin_add_tool(
         "output_schema": (orjson.loads(output_schema_raw) if isinstance(output_schema_raw, str) and output_schema_raw else None),
         "annotations": orjson.loads(annotations_raw if isinstance(annotations_raw, str) and annotations_raw else "{}"),
         "jsonpath_filter": form.get("jsonpath_filter", ""),
-        "auth_type": form.get("auth_type", ""),
-        "auth_username": form.get("auth_username", ""),
-        "auth_password": form.get("auth_password", ""),
-        "auth_token": form.get("auth_token", ""),
-        "auth_header_key": form.get("auth_header_key", ""),
-        "auth_header_value": form.get("auth_header_value", ""),
+        "auth": auth_obj,
         "tags": tags,
         "visibility": visibility,
         "team_id": team_id,
@@ -9644,6 +10218,10 @@ async def admin_edit_tool(
     # Parse tags from comma-separated string
     tags_str = str(form.get("tags", ""))
     tags: list[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
+
+    # Build auth object from form fields
+    auth_obj = _build_auth_obj_from_form(form)
+
     visibility = str(form.get("visibility", "private"))
 
     user_email = get_user_email(user)
@@ -9669,12 +10247,7 @@ async def admin_edit_tool(
         "output_schema": (orjson.loads(output_schema_raw2) if isinstance(output_schema_raw2, str) and output_schema_raw2 else None),
         "annotations": orjson.loads(annotations_raw2 if isinstance(annotations_raw2, str) and annotations_raw2 else "{}"),
         "jsonpath_filter": form.get("jsonpathFilter", ""),
-        "auth_type": form.get("auth_type", ""),
-        "auth_username": form.get("auth_username", ""),
-        "auth_password": form.get("auth_password", ""),
-        "auth_token": form.get("auth_token", ""),
-        "auth_header_key": form.get("auth_header_key", ""),
-        "auth_header_value": form.get("auth_header_value", ""),
+        "auth": auth_obj,
         "tags": tags,
         "visibility": visibility,
         "owner_email": user_email,
@@ -9923,7 +10496,7 @@ async def admin_add_gateway(request: Request, db: Session = Depends(get_db), use
         tags: list[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
 
         # Parse auth_headers JSON if present
-        auth_headers_json = str(form.get("auth_headers"))
+        auth_headers_json = form.get("auth_headers") or ""
         auth_headers: list[dict[str, Any]] = []
         if auth_headers_json:
             try:
@@ -10185,7 +10758,7 @@ async def admin_edit_gateway(
         visibility = str(form.get("visibility", "private"))
 
         # Parse auth_headers JSON if present
-        auth_headers_json = str(form.get("auth_headers"))
+        auth_headers_json = form.get("auth_headers") or ""
         auth_headers = []
         if auth_headers_json:
             try:
@@ -12429,7 +13002,7 @@ async def admin_get_log_file(
             file_path = file_path.resolve()
             log_dir_resolved = log_dir.resolve()
             if not str(file_path).startswith(str(log_dir_resolved)):
-                raise HTTPException(403, "Access denied")
+                raise HTTPException(403, _ACCESS_DENIED_MSG)
         except Exception:
             raise HTTPException(400, "Invalid file path")
 
@@ -13118,7 +13691,7 @@ async def admin_add_a2a_agent(
         tags = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
 
         # Parse auth_headers JSON if present
-        auth_headers_json = str(form.get("auth_headers"))
+        auth_headers_json = form.get("auth_headers") or ""
         auth_headers: list[dict[str, Any]] = []
         if auth_headers_json:
             try:
@@ -13356,7 +13929,7 @@ async def admin_edit_a2a_agent(
                 config = {}
 
         # Parse auth_headers JSON if present
-        auth_headers_json = str(form.get("auth_headers"))
+        auth_headers_json = form.get("auth_headers") or ""
         auth_headers = []
         if auth_headers_json:
             try:
