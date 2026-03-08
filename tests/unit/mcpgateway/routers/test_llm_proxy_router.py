@@ -15,6 +15,25 @@ from mcpgateway.llm_schemas import ChatCompletionRequest, ChatMessage, GatewayMo
 from mcpgateway.routers import llm_proxy_router
 from mcpgateway.services.llm_proxy_service import LLMModelNotFoundError
 
+USER_CTX = {"email": "user@example.com"}
+
+
+@pytest.mark.asyncio
+async def test_chat_completions_denies_without_llm_invoke_permission(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
+    monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=False)
+
+    request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")])
+    chat_completion = AsyncMock()
+    monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion", chat_completion)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
+
+    assert excinfo.value.status_code == 403
+    assert "Access denied" in excinfo.value.detail
+    chat_completion.assert_not_awaited()
+
 
 @pytest.mark.asyncio
 async def test_chat_completions_streaming_disabled(monkeypatch: pytest.MonkeyPatch):
@@ -132,7 +151,24 @@ async def test_chat_completions_unexpected_error(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.asyncio
-async def test_list_models(monkeypatch: pytest.MonkeyPatch):
+async def test_list_models_denies_without_llm_read_permission(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
+    mock_permission_service.check_permission = AsyncMock(return_value=False)
+
+    class DummyService:
+        def get_gateway_models(self, db):
+            return [GatewayModelInfo(id="m1", model_id="gpt-4", model_name="GPT", provider_id="p1", provider_name="Provider", provider_type="openai", supports_streaming=True, supports_function_calling=False, supports_vision=False)]
+
+    monkeypatch.setattr("mcpgateway.services.llm_provider_service.LLMProviderService", lambda: DummyService())
+
+    with pytest.raises(HTTPException) as excinfo:
+        await llm_proxy_router.list_models(db=MagicMock(), current_user=USER_CTX)
+
+    assert excinfo.value.status_code == 403
+    assert "Access denied" in excinfo.value.detail
+
+
+@pytest.mark.asyncio
+async def test_list_models(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     models = [GatewayModelInfo(id="m1", model_id="gpt-4", model_name="GPT", provider_id="p1", provider_name="Provider", provider_type="openai", supports_streaming=True, supports_function_calling=False, supports_vision=False)]
 
     class DummyService:
