@@ -2850,7 +2850,8 @@ class ToolService:
                     "name": gateway.name,
                     "url": gateway.url,
                     "auth_type": gateway.auth_type,
-                    "auth_value": gateway.auth_value,
+                    # DbGateway.auth_value is JSON (dict); downstream code expects an encoded str.
+                    "auth_value": encode_auth(gateway.auth_value) if isinstance(gateway.auth_value, dict) else gateway.auth_value,
                     "auth_query_params": gateway.auth_query_params,
                     "oauth_config": gateway.oauth_config,
                     "ca_certificate": gateway.ca_certificate,
@@ -3022,13 +3023,54 @@ class ToolService:
         gateway_url = gateway_payload.get("url") if has_gateway else None
         gateway_name = gateway_payload.get("name") if has_gateway else None
         gateway_auth_type = gateway_payload.get("auth_type") if has_gateway else None
-        gateway_auth_value = gateway_payload.get("auth_value") if has_gateway else None
-        gateway_auth_query_params = gateway_payload.get("auth_query_params") if has_gateway else None
-        gateway_oauth_config = gateway_payload.get("oauth_config") if has_gateway else None
+        gateway_auth_value = gateway_payload.get("auth_value") if has_gateway and isinstance(gateway_payload.get("auth_value"), str) else None
+        gateway_auth_query_params = gateway_payload.get("auth_query_params") if has_gateway and isinstance(gateway_payload.get("auth_query_params"), dict) else None
+        gateway_oauth_config = gateway_payload.get("oauth_config") if has_gateway and isinstance(gateway_payload.get("oauth_config"), dict) else None
+        if has_gateway and gateway is not None:
+            runtime_gateway_auth_value = getattr(gateway, "auth_value", None)
+            if isinstance(runtime_gateway_auth_value, dict):
+                gateway_auth_value = encode_auth(runtime_gateway_auth_value)
+            elif isinstance(runtime_gateway_auth_value, str):
+                gateway_auth_value = runtime_gateway_auth_value
+            runtime_gateway_query_params = getattr(gateway, "auth_query_params", None)
+            if isinstance(runtime_gateway_query_params, dict):
+                gateway_auth_query_params = runtime_gateway_query_params
+            runtime_gateway_oauth_config = getattr(gateway, "oauth_config", None)
+            if isinstance(runtime_gateway_oauth_config, dict):
+                gateway_oauth_config = runtime_gateway_oauth_config
         gateway_ca_cert = gateway_payload.get("ca_certificate") if has_gateway else None
         gateway_ca_cert_sig = gateway_payload.get("ca_certificate_sig") if has_gateway else None
         gateway_passthrough = gateway_payload.get("passthrough_headers") if has_gateway else None
         gateway_id_str = gateway_payload.get("id") if has_gateway else None
+
+        # Cache payload intentionally excludes sensitive auth material. For cache hits
+        # (tool is None), hydrate auth-related fields from DB only when needed.
+        if tool is None:
+            requires_tool_auth_hydration = tool_auth_type in {"basic", "bearer", "authheaders", "oauth"}
+            requires_gateway_auth_hydration = has_gateway and gateway_auth_type in {"basic", "bearer", "authheaders", "oauth", "query_param"}
+            if requires_tool_auth_hydration or requires_gateway_auth_hydration:
+                tool_id_for_hydration = tool_payload.get("id")
+                if tool_id_for_hydration:
+                    tool_auth_row = db.execute(select(DbTool).options(joinedload(DbTool.gateway)).where(DbTool.id == tool_id_for_hydration)).scalar_one_or_none()
+                    if tool_auth_row:
+                        hydrated_tool_auth_value = getattr(tool_auth_row, "auth_value", None)
+                        if isinstance(hydrated_tool_auth_value, str):
+                            tool_auth_value = hydrated_tool_auth_value
+                        hydrated_tool_oauth_config = getattr(tool_auth_row, "oauth_config", None)
+                        if isinstance(hydrated_tool_oauth_config, dict):
+                            tool_oauth_config = hydrated_tool_oauth_config
+                        if has_gateway and tool_auth_row.gateway:
+                            hydrated_gateway_auth_value = getattr(tool_auth_row.gateway, "auth_value", None)
+                            if isinstance(hydrated_gateway_auth_value, dict):
+                                gateway_auth_value = encode_auth(hydrated_gateway_auth_value)
+                            elif isinstance(hydrated_gateway_auth_value, str):
+                                gateway_auth_value = hydrated_gateway_auth_value
+                            hydrated_gateway_query_params = getattr(tool_auth_row.gateway, "auth_query_params", None)
+                            if isinstance(hydrated_gateway_query_params, dict):
+                                gateway_auth_query_params = hydrated_gateway_query_params
+                            hydrated_gateway_oauth_config = getattr(tool_auth_row.gateway, "oauth_config", None)
+                            if isinstance(hydrated_gateway_oauth_config, dict):
+                                gateway_oauth_config = hydrated_gateway_oauth_config
 
         # Decrypt and apply query param auth to URL if applicable
         gateway_auth_query_params_decrypted: Optional[Dict[str, str]] = None
