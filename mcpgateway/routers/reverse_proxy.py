@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 # First-Party
 from mcpgateway.config import settings
 from mcpgateway.db import get_db
+from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG, PermissionChecker
 from mcpgateway.services.logging_service import LoggingService
 from mcpgateway.utils.verify_credentials import require_auth, verify_jwt_token
 
@@ -150,6 +151,87 @@ class ReverseProxyManager:
 
 # Global manager instance
 manager = ReverseProxyManager()
+
+_REVERSE_PROXY_CONNECT_PERMISSIONS = [
+    "servers.create",
+    "servers.update",
+    "servers.manage",
+]
+
+
+def _get_websocket_bearer_token(websocket: WebSocket) -> Optional[str]:
+    """Extract bearer token from WebSocket Authorization headers.
+
+    Args:
+        websocket: Incoming WebSocket connection.
+
+    Returns:
+        Bearer token value when present, otherwise None.
+    """
+    return extract_websocket_bearer_token(
+        getattr(websocket, "query_params", {}),
+        getattr(websocket, "headers", {}),
+        query_param_warning="Reverse proxy WebSocket token passed via query parameter",
+    )
+
+
+async def _authenticate_reverse_proxy_websocket(websocket: WebSocket) -> Optional[str]:
+    """Authenticate and authorize a reverse-proxy WebSocket connection.
+
+    Args:
+        websocket: Incoming WebSocket connection.
+
+    Returns:
+        Authenticated user email when available, otherwise None.
+
+    Raises:
+        HTTPException: If authentication fails or required permissions are missing.
+    """
+    auth_required = settings.auth_required or settings.mcp_client_auth_enabled
+    auth_token = _get_websocket_bearer_token(websocket)
+    user_context: Optional[dict[str, Any]] = None
+
+    if auth_token:
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth_token)
+        try:
+            user = await get_current_user(credentials, request=websocket)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication failed") from exc
+        user_context = {
+            "email": user.email,
+            "full_name": user.full_name,
+            "is_admin": user.is_admin,
+            "ip_address": websocket.client.host if websocket.client else None,
+            "user_agent": websocket.headers.get("user-agent"),
+            "team_id": getattr(websocket.state, "team_id", None),
+            "token_teams": getattr(websocket.state, "token_teams", None),
+            "token_use": getattr(websocket.state, "token_use", None),
+        }
+    elif is_proxy_auth_trust_active(settings):
+        proxy_user = websocket.headers.get(settings.proxy_user_header)
+        if proxy_user:
+            user_context = {
+                "email": proxy_user,
+                "full_name": proxy_user,
+                "is_admin": False,
+                "ip_address": websocket.client.host if websocket.client else None,
+                "user_agent": websocket.headers.get("user-agent"),
+            }
+        elif auth_required:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    elif auth_required:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+    if user_context:
+        checker = PermissionChecker(user_context)
+        if not await checker.has_any_permission(_REVERSE_PROXY_CONNECT_PERMISSIONS):
+            LOGGER.warning("Reverse proxy permission denied: user=%s", user_context.get("email"))
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_ACCESS_DENIED_MSG)
+        return user_context["email"]
+
+    return None
 
 
 @router.websocket("/ws")
