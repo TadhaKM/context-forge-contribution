@@ -14,19 +14,9 @@
 | 1.3.0         | 26 May 2026 |   0 %      | Open         | New MCP Servers and Agents |
 | 1.2.0         | 28 Apr 2026 |   0 %      | Open         | Documentation, Technical Debt, Bugfixes |
 | 1.1.0         | 31 Mar 2026 |   0 %      | Open         | Technical Debt and Quality |
-| 1.0.0-GA      | 24 Feb 2026 |   0 %      | Open         | Technical Debt, Security Hardening, Catalog Improvements, A2A Improvements, MCP Standard Review and Sync |
-| 1.0.0-RC1     | 03 Feb 2026 |  99 %      | Open         | Release Candidate 1 - Security, Linting, Catalog Enhancements, Ratings, experience and UI |
-| 1.0.0-BETA-2 | 20 Jan 2026 | 100 %      | **Closed**   | Testing, Bugfixing, Documentation, Performance and Scale |
-| 1.0.0-BETA-1 | 16 Dec 2025 | 100 %       | **Closed**   | Release 1.0.0-BETA-1 |
-| 0.9.0   | 04 Nov 2025 | 100 %      | **Closed**   | Interoperability, marketplaces & advanced connectivity |
-| 0.8.0   | 07 Oct 2025 | 100 %      | **Closed**   | Enterprise Security & Policy Guardrails |
-| 0.7.0   | 16 Sep 2025 | 100 %      | **Closed**   | Multitenancy and RBAC (Private/Team/Global catalogs), Extended Connectivity, Core Observability & Starter Agents (OpenAI and A2A) |
-| 0.6.0   | 19 Aug 2025 | 100 %      | **Closed**   | Security, Scale & Smart Automation |
-| 0.5.0   | 05 Aug 2025 | 100 %      | **Closed**   | Enterprise Operability, Auth, Configuration & Observability |
-| 0.4.0   | 22 Jul 2025 | 100 %      | **Closed**   | Bugfixes, Security, Resilience (retry with exponential backoff), code quality and technical debt (test coverage, linting, security scans, GitHub Actions, Makefile, Helm improvements) |
-| 0.3.0   | 08 Jul 2025 | 100 %      | **Closed**   | Annotations and multi-server tool federations |
-| 0.2.0   | 24 Jun 2025 | 100 %      | **Closed**   | Streamable HTTP, Infra-as-Code, Dark Mode |
-| 0.1.0   | 05 Jun 2025 | 100 %      | **Closed**   | Initial release |
+| 1.0.0-GA      | 28 Mar 2026 |   0 %      | Open         | Technical Debt, Security Hardening, Catalog Improvements, A2A Improvements, MCP Standard Review and Sync |
+| 1.0.0-RC2     | 09 Mar 2026 | 100 %      | **Closed**   | Release Candidate 2 - Hardening, Admin UI Polish, Plugin Framework & Quality |
+| 1.0.0-RC1     | 17 Feb 2026 | 100 %      | **Closed**   | Release Candidate 1 - Security, Linting, Catalog Enhancements, Ratings, experience and UI |
 
 ---
 
@@ -573,26 +563,20 @@
 ## Release 1.0.0-GA
 
 !!! warning "Release 1.0.0-GA - In Progress (0%)"
-    **Due:** 24 Feb 2026 | **Status:** Open
+    **Due:** 28 Mar 2026 | **Status:** Open
     Technical Debt, Security Hardening, Catalog Improvements, A2A Improvements, MCP Standard Review and Sync
 
-???+ info "📋 Epics - Remaining (25)"
+???+ info "📋 Epics - Remaining (13)"
 
     - ⏳ [**#287**](https://github.com/IBM/mcp-context-forge/issues/287) - [EPIC][API]: API Path Versioning - Unified /api/v1 prefix with /api/experimental namespace
     - ⏳ [**#1247**](https://github.com/IBM/mcp-context-forge/issues/1247) - [EPIC][PLUGIN]: Per-virtual-server plugin selection with multi-level RBAC
     - ⏳ [**#1355**](https://github.com/IBM/mcp-context-forge/issues/1355) - [EPIC]: Document backup and restore - Data protection strategy
-    - ⏳ [**#1365**](https://github.com/IBM/mcp-context-forge/issues/1365) - [EPIC][UI]: Unified search and filter - Consistent cross-tab discovery
-    - ⏳ [**#1472**](https://github.com/IBM/mcp-context-forge/issues/1472) - [EPIC][PLUGIN]: Configurable plugins via admin UI
-    - ⏳ [**#2109**](https://github.com/IBM/mcp-context-forge/issues/2109) - [EPIC][UI]: Unified search experience for MCP Gateway admin UI
     - ⏳ [**#2270**](https://github.com/IBM/mcp-context-forge/issues/2270) - [EPIC][TESTING]: Frontend testing and code quality
     - ⏳ [**#2271**](https://github.com/IBM/mcp-context-forge/issues/2271) - [EPIC][BUILD]: Frontend package management with npm
     - ⏳ [**#2387**](https://github.com/IBM/mcp-context-forge/issues/2387) - [EPIC][TESTING][SECURITY]: RBAC automated regression suite (visibility, teams, token scope)
     - ⏳ [**#2519**](https://github.com/IBM/mcp-context-forge/issues/2519) - [EPIC][TESTING][UI]: Comprehensive Playwright E2E Test Suite for MCP Gateway Admin UI
     - ⏳ [**#2525**](https://github.com/IBM/mcp-context-forge/issues/2525) - [EPIC][TESTING][PROTOCOL]: MCP 2025-11-25 Protocol Compliance Test Suite
     - ⏳ [**#2553**](https://github.com/IBM/mcp-context-forge/issues/2553) - [EPIC][SECURITY][PLUGINS]: PII Advanced filter (Presidio + pattern library)
-    - ⏳ [**#2556**](https://github.com/IBM/mcp-context-forge/issues/2556) - [EPIC][AUTH]: Authentication Rate Controls & Plugin Support
-    - ⏳ [**#2557**](https://github.com/IBM/mcp-context-forge/issues/2557) - [EPIC][BUILD]: Frontend asset minification and optimization
-    - ⏳ [**#2558**](https://github.com/IBM/mcp-context-forge/issues/2558) - [EPIC][SECURITY]: Subresource Integrity (SRI) for external CDN resources
     - ⏳ [**#2559**](https://github.com/IBM/mcp-context-forge/issues/2559) - [EPIC][SECURITY]: Third-party script isolation and sandboxing
     - ⏳ [**#2578**](https://github.com/IBM/mcp-context-forge/issues/2578) - [EPIC][SECURITY]: Interface-Level Access Control (ILAC) - Restrict Users to MCP/A2A/API/UI via RBAC
     - ⏳ [**#2595**](https://github.com/IBM/mcp-context-forge/issues/2595) - [EPIC][SECURITY]: Enhance secure-by-default posture for secrets management
@@ -604,171 +588,15 @@
     - ⏳ [**#2792**](https://github.com/IBM/mcp-context-forge/issues/2792) - [EPIC][TESTING][DOCS]: Comprehensive testing strategy documentation overhaul
     - ⏳ [**#2861**](https://github.com/IBM/mcp-context-forge/issues/2861) - [EPIC][UI][SECURITY]: OAuth Gateway Authorization UX Overhaul — Guided Flows, Validation, and Error Recovery
 
-???+ info "✨ Features - Remaining (43)"
+???+ info "🧪 Testing - Remaining (74)"
 
-    - ⏳ [**#234**](https://github.com/IBM/mcp-context-forge/issues/234) - [FEATURE][PROTOCOL]: Elicitation support (MCP 2025-06-18)
-    - ⏳ [**#257**](https://github.com/IBM/mcp-context-forge/issues/257) - [FEATURE][SECURITY]: Gateway-level rate limiting, DDoS protection, and abuse detection
-    - ⏳ [**#342**](https://github.com/IBM/mcp-context-forge/issues/342) - [FEATURE][SECURITY]: Implement database-level security constraints and SQL injection prevention
-    - ⏳ [**#534**](https://github.com/IBM/mcp-context-forge/issues/534) - [FEATURE][SECURITY]: Add security configuration validation and startup checks
-    - ⏳ [**#535**](https://github.com/IBM/mcp-context-forge/issues/535) - [FEATURE][SECURITY]: Audit logging system
-    - ⏳ [**#538**](https://github.com/IBM/mcp-context-forge/issues/538) - [FEATURE][SECURITY]: Content size and type security limits for resources and prompts
-    - ⏳ [**#539**](https://github.com/IBM/mcp-context-forge/issues/539) - [FEATURE][SECURITY]: Tool execution limits and resource controls
-    - ⏳ [**#541**](https://github.com/IBM/mcp-context-forge/issues/541) - [FEATURE][SECURITY]: Enhanced session management for admin UI
-    - ⏳ [**#543**](https://github.com/IBM/mcp-context-forge/issues/543) - [FEATURE][SECURITY]: CSRF token protection system
-    - ⏳ [**#758**](https://github.com/IBM/mcp-context-forge/issues/758) - [FEATURE][PROTOCOL]: Implement missing MCP protocol methods
-    - ⏳ [**#1136**](https://github.com/IBM/mcp-context-forge/issues/1136) - [FEATURE][PLUGIN]: Add depends_on key in plugin configurations
-    - ⏳ [**#1223**](https://github.com/IBM/mcp-context-forge/issues/1223) - [FEATURE][COMPLIANCE]: Resource access audit trail for compliance and security
-    - ⏳ [**#1265**](https://github.com/IBM/mcp-context-forge/issues/1265) - [FEATURE][AUTH]: Map teams to roles and permissions
-    - ⏳ [**#1435**](https://github.com/IBM/mcp-context-forge/issues/1435) - [FEATURE][AUTH]: Infer identity provider info for onboarded MCP servers
-    - ⏳ [**#1436**](https://github.com/IBM/mcp-context-forge/issues/1436) - [FEATURE][AUTH]: Propagate end user identity and context through the CF workflow
-    - ⏳ [**#1618**](https://github.com/IBM/mcp-context-forge/issues/1618) - [RUST]: Rewrite wrapper module in Rust
-    - ⏳ [**#1985**](https://github.com/IBM/mcp-context-forge/issues/1985) - [FEATURE]: Elicitation pass-through and logging
-    - ⏳ [**#2075**](https://github.com/IBM/mcp-context-forge/issues/2075) - [FEATURE][UI]: Flexible UI sections for embedded contexts
-    - ⏳ [**#2076**](https://github.com/IBM/mcp-context-forge/issues/2076) - [FEATURE][UI]: Add search capabilities for tools in admin UI
-    - ⏳ [**#2079**](https://github.com/IBM/mcp-context-forge/issues/2079) - [FEATURE]: Tool versioning with history and rollback support
-    - ⏳ [**#2148**](https://github.com/IBM/mcp-context-forge/issues/2148) - [FEATURE][AUTH]: DCR proxy for MCP services with non-DCR OAuth providers
-    - ⏳ [**#2171**](https://github.com/IBM/mcp-context-forge/issues/2171) - [FEATURE]: Dynamic tools/resources based on user context and server-side signals
-    - ⏳ [**#2201**](https://github.com/IBM/mcp-context-forge/issues/2201) - [FEATURE][AUTH]: Limitation for number of groups that can be fetched with EntraID
-    - ⏳ [**#2332**](https://github.com/IBM/mcp-context-forge/issues/2332) - [FEATURE][API]: Support _meta for all RPC methods
-    - ⏳ [**#2344**](https://github.com/IBM/mcp-context-forge/issues/2344) - [FEATURE]: Bypass DB/cache lookup option for gateways
-    - ⏳ [**#2385**](https://github.com/IBM/mcp-context-forge/issues/2385) - [FEATURE]: Multi-Platform CI/CD Testing Matrix (Windows, Linux, macOS)
-    - ⏳ [**#2389**](https://github.com/IBM/mcp-context-forge/issues/2389) - [FEATURE][AUTH]: Add A2A agent RBAC enforcement to token scoping middleware
-    - ⏳ [**#2502**](https://github.com/IBM/mcp-context-forge/issues/2502) - [README-FIRST]: Project Backlog & Issue Guide
-    - ⏳ [**#2503**](https://github.com/IBM/mcp-context-forge/issues/2503) - [QUICK-START]: 5-Minute Setup & First Steps
-    - ⏳ [**#2504**](https://github.com/IBM/mcp-context-forge/issues/2504) - [SUPPORT]: Getting Help & Support Options
-    - ⏳ [**#2542**](https://github.com/IBM/mcp-context-forge/issues/2542) - [FEATURE][AUTH]: Self-Service Password Reset Workflow (Forgot Password)
-    - ⏳ [**#2575**](https://github.com/IBM/mcp-context-forge/issues/2575) - [EPIC][PLUGIN]: Decouple plugin framework from mcpgateway dependencies
-    - ⏳ [**#2609**](https://github.com/IBM/mcp-context-forge/issues/2609) - [ENHANCEMENT][TESTING]: Achieve 100% REST API coverage in Locust load tests
-    - ⏳ [**#2653**](https://github.com/IBM/mcp-context-forge/issues/2653) - [ENHANCEMENT][DATABASE]: Add retry logic for row lock contention in service layer
-    - ⏳ [**#2725**](https://github.com/IBM/mcp-context-forge/issues/2725) - [QUESTION][ICA]: Error creating API token in ICA
-    - ⏳ [**#2727**](https://github.com/IBM/mcp-context-forge/issues/2727) - [QUESTION][ICA]: Prompts showing current values instead of submitted values
-    - ⏳ [**#2743**](https://github.com/IBM/mcp-context-forge/issues/2743) - [FEATURE][RBAC]: Enforce server_id scoping in /rpc endpoint for server-scoped tokens
-    - ⏳ [**#2748**](https://github.com/IBM/mcp-context-forge/issues/2748) - [FEATURE][PLUGINS]: gRPC/Unix socket transport hardening and observability
-    - ⏳ [**#2754**](https://github.com/IBM/mcp-context-forge/issues/2754) - [FEATURE][API]: Add PATCH endpoint for user updates, deprecate PUT partial-update semantics
-    - ⏳ [**#2781**](https://github.com/IBM/mcp-context-forge/issues/2781) - [QUESTION][CONFIGURATION]: MCP toolkit tool invocation returns an error Tool invocation failed
-    - ⏳ [**#2828**](https://github.com/IBM/mcp-context-forge/issues/2828) - [FEATURE]: Remove observability service dependency from plugin framework
-    - ⏳ [**#2831**](https://github.com/IBM/mcp-context-forge/issues/2831) - [FEATURE]: Create plugin framework settings
-    - ⏳ [**#2859**](https://github.com/IBM/mcp-context-forge/issues/2859) - [FEATURE]: Decouple plugin framework data models from gateway core types
-
-???+ info "⚡ Performance - Remaining (27)"
-
-    - ⏳ [**#289**](https://github.com/IBM/mcp-context-forge/issues/289) - [PERFORMANCE]: Multi-Layer Caching System (Memory + Redis)
-    - ⏳ [**#291**](https://github.com/IBM/mcp-context-forge/issues/291) - [PERFORMANCE]: Comprehensive Scalability & Soak-Test Harness (Long-term Stability & Load) - locust, pytest-benchmark, smocker mocked MCP servers
-    - ⏳ [**#432**](https://github.com/IBM/mcp-context-forge/issues/432) - [PERFORMANCE]: Performance Optimization Implementation and Guide for MCP Gateway (baseline)
-    - ⏳ [**#1354**](https://github.com/IBM/mcp-context-forge/issues/1354) - [PERFORMANCE][DB]: PostgreSQL database tuning and optimization
-    - ⏳ [**#1639**](https://github.com/IBM/mcp-context-forge/issues/1639) - [PERFORMANCE]: Migrate to PostgreSQL 18 (Experimental)
-    - ⏳ [**#1853**](https://github.com/IBM/mcp-context-forge/issues/1853) - [PERFORMANCE]: Database Retry Mechanism for High-Concurrency Resilience
-    - ⏳ [**#1854**](https://github.com/IBM/mcp-context-forge/issues/1854) - [PERFORMANCE]: Global Rate Limiting for Gateway Protection
-    - ⏳ [**#1857**](https://github.com/IBM/mcp-context-forge/issues/1857) - [PERFORMANCE]: Async Database Logging to Prevent Feedback Loop Under Load
-    - ⏳ [**#1862**](https://github.com/IBM/mcp-context-forge/issues/1862) - [PERFORMANCE]: Fix PostgreSQL 'Idle in Transaction' Connection Issue
-    - ⏳ [**#1874**](https://github.com/IBM/mcp-context-forge/issues/1874) - [PERFORMANCE]: Establish performance baselines for MCP Gateway
-    - ⏳ [**#1894**](https://github.com/IBM/mcp-context-forge/issues/1894) - [PERFORMANCE]: Admin UI endpoints have high tail latency (5-10s p95)
-    - ⏳ [**#1906**](https://github.com/IBM/mcp-context-forge/issues/1906) - [PERFORMANCE]: Metrics aggregation queries cause full table scans under load
-    - ⏳ [**#1907**](https://github.com/IBM/mcp-context-forge/issues/1907) - [PERFORMANCE]: Admin UI endpoint /admin/ has high latency under load
-    - ⏳ [**#1958**](https://github.com/IBM/mcp-context-forge/issues/1958) - [PERFORMANCE]: Optimize llm-guard plugin
-    - ⏳ [**#1961**](https://github.com/IBM/mcp-context-forge/issues/1961) - [BUG][PERFORMANCE]: Fix minor performance issues in llm-guard plugin
-    - ⏳ [**#1963**](https://github.com/IBM/mcp-context-forge/issues/1963) - [PERFORMANCE]: Plugin framework performance optimization
-    - ⏳ [**#1995**](https://github.com/IBM/mcp-context-forge/issues/1995) - [PERFORMANCE]: Optimize SQLAlchemy pool configuration for PgBouncer deployments
-    - ⏳ [**#1997**](https://github.com/IBM/mcp-context-forge/issues/1997) - [PERFORMANCE]: Audit and fix SELECT-only endpoints missing explicit commit for PgBouncer compatibility
-    - ⏳ [**#2006**](https://github.com/IBM/mcp-context-forge/issues/2006) - [PERFORMANCE]: Optimize linear O(N) condition matching in plugin framework
-    - ⏳ [**#2012**](https://github.com/IBM/mcp-context-forge/issues/2012) - [PERFORMANCE]: Observability feature causes major performance regression
-    - ⏳ [**#2014**](https://github.com/IBM/mcp-context-forge/issues/2014) - [PERFORMANCE]: Optimize tool_metrics table - 1B+ sequential tuple reads
-    - ⏳ [**#2323**](https://github.com/IBM/mcp-context-forge/issues/2323) - [PERFORMANCE][DB]: Endpoint handlers hold DB sessions during slow MCP backend calls
-    - ⏳ [**#2330**](https://github.com/IBM/mcp-context-forge/issues/2330) - [PERFORMANCE]: TokenScopingMiddleware causes connection pool exhaustion under load
-    - ⏳ [**#2356**](https://github.com/IBM/mcp-context-forge/issues/2356) - [PERFORMANCE]: Add database resilience hardening (connection monitoring, optimistic locking, circuit breaker)
-    - ⏳ [**#2660**](https://github.com/IBM/mcp-context-forge/issues/2660) - [BUG][PERFORMANCE]: Database Session Management - Eliminate Transaction Leaks Under Load
-    - ⏳ [**#2669**](https://github.com/IBM/mcp-context-forge/issues/2669) - [BUG][PERFORMANCE]: Remove unnecessary SERVER_RESET_QUERY=DISCARD ALL from PgBouncer config
-    - ⏳ [**#2692**](https://github.com/IBM/mcp-context-forge/issues/2692) - [BUG][PERFORMANCE]: auth hot-path DB queries dominate request latency under load
-
-???+ info "🐛 Bugs - Remaining (47)"
-
-    - ⏳ [**#842**](https://github.com/IBM/mcp-context-forge/issues/842) - [BUG][AUTH]: 401 on privileged actions after cold restart despite valid login
-    - ⏳ [**#1187**](https://github.com/IBM/mcp-context-forge/issues/1187) - [BUG][HELM]: Latest helm chart not available
-    - ⏳ [**#1324**](https://github.com/IBM/mcp-context-forge/issues/1324) - [BUG]: Inconsistent UUID string format across database models
-    - ⏳ [**#1325**](https://github.com/IBM/mcp-context-forge/issues/1325) - [BUG][AUTH]: Keycloak SSO integration issue
-    - ⏳ [**#1405**](https://github.com/IBM/mcp-context-forge/issues/1405) - [BUG]: Incomplete implementation of REST passthrough configuration
-    - ⏳ [**#1411**](https://github.com/IBM/mcp-context-forge/issues/1411) - [BUG][OBSERVABILITY]: Prometheus unable to scrape the metrics
-    - ⏳ [**#1500**](https://github.com/IBM/mcp-context-forge/issues/1500) - [BUG][AUTH]: OAuth callback failed for provider keycloak - MetaData AttributeError
-    - ⏳ [**#1670**](https://github.com/IBM/mcp-context-forge/issues/1670) - [BUG][DB]: Advisory lock IDs should be namespaced by database name
-    - ⏳ [**#1672**](https://github.com/IBM/mcp-context-forge/issues/1672) - [BUG][AUTH]: Permission system inconsistencies - Undefined permissions in use
-    - ⏳ [**#1748**](https://github.com/IBM/mcp-context-forge/issues/1748) - [BUG]: gateway_service_leader key doesn't respect CACHE_PREFIX setting
     - ⏳ [**#2028**](https://github.com/IBM/mcp-context-forge/issues/2028) - [BUG][TESTING]: Flaky test - test_invoke_tool_with_plugin_metadata_rest fails in parallel but passes in isolation
-    - ⏳ [**#2119**](https://github.com/IBM/mcp-context-forge/issues/2119) - [BUG]: Server toggle returns 400 errors under load
-    - ⏳ [**#2159**](https://github.com/IBM/mcp-context-forge/issues/2159) - [BUG][UI]: Search filter on the tools tab only filters for the current page
-    - ⏳ [**#2162**](https://github.com/IBM/mcp-context-forge/issues/2162) - [BUG]: Prevent asyncio tasks from being garbage collected (S7502)
-    - ⏳ [**#2163**](https://github.com/IBM/mcp-context-forge/issues/2163) - [BUG]: Re-raise asyncio.CancelledError after cleanup (S7497)
-    - ⏳ [**#2189**](https://github.com/IBM/mcp-context-forge/issues/2189) - [BUG][AUTH]: Multi-team users denied access to non-primary teams and cannot see public resources from other teams
-    - ⏳ [**#2243**](https://github.com/IBM/mcp-context-forge/issues/2243) - [BUG][DOCKER]: Cannot start docker compose after changing the port
-    - ⏳ [**#2249**](https://github.com/IBM/mcp-context-forge/issues/2249) - [BUG]: Self-hosted local service is not actually local nor self-hosted
-    - ⏳ [**#2334**](https://github.com/IBM/mcp-context-forge/issues/2334) - [BUG]: Apply fresh_db_session() to remaining 271 endpoints using Depends(get_db)
-    - ⏳ [**#2335**](https://github.com/IBM/mcp-context-forge/issues/2335) - [BUG]: Apply fresh_db_session() to admin.py endpoints (135 usages)
-    - ⏳ [**#2336**](https://github.com/IBM/mcp-context-forge/issues/2336) - [BUG]: Apply fresh_db_session() to remaining 52 REST endpoints in main.py
-    - ⏳ [**#2522**](https://github.com/IBM/mcp-context-forge/issues/2522) - [BUG][MINOR]: Migration silent exception handling may mask schema failures
-    - ⏳ [**#2572**](https://github.com/IBM/mcp-context-forge/issues/2572) - [BUG]: UI - API Tokens - Last Used and Usage Stats not showing any data
-    - ⏳ [**#2606**](https://github.com/IBM/mcp-context-forge/issues/2606) - [BUG][EXPORT]: Selective export fails with 'Server' object has no attribute 'is_active'
-    - ⏳ [**#2621**](https://github.com/IBM/mcp-context-forge/issues/2621) - [BUG][PLUGINS]: Race conditions in plugin global state dictionaries under concurrent load
-    - ⏳ [**#2626**](https://github.com/IBM/mcp-context-forge/issues/2626) - [BUG][UI]: Browser autocomplete incorrectly fills fields with saved credentials (UX issue)
-    - ⏳ [**#2628**](https://github.com/IBM/mcp-context-forge/issues/2628) - [BUG][AUTH]: Account lockout issues - counter persists after expiry, no user notification, no admin unlock capability
-    - ⏳ [**#2641**](https://github.com/IBM/mcp-context-forge/issues/2641) - [BUG][API]: Endpoints using current_user_ctx["db"] fail with NoneType error
-    - ⏳ [**#2643**](https://github.com/IBM/mcp-context-forge/issues/2643) - [BUG][UI]: Total Executions metric fluctuates randomly on page refresh
-    - ⏳ [**#2668**](https://github.com/IBM/mcp-context-forge/issues/2668) - [BUG]: Follow-up: Rate limiter — incorrect HTTP status, missing headers, and feature gaps (refs #2397)
-    - ⏳ [**#2671**](https://github.com/IBM/mcp-context-forge/issues/2671) - [BUG]: ASGI protocol violation in streamable_http: response emitted after completion causing ClosedResourceError
-    - ⏳ [**#2672**](https://github.com/IBM/mcp-context-forge/issues/2672) - [BUG]:  MCP Agent rejects valid A2A request as malformed (UAT agent only)
-    - ⏳ [**#2674**](https://github.com/IBM/mcp-context-forge/issues/2674) - [BUG]: (X-exchange) - UI: "Failed to load plugin details: Not Found" when opening/enabling plugins in Admin Panel
-    - ⏳ [**#2689**](https://github.com/IBM/mcp-context-forge/issues/2689) - [BUG]: MCP Servers/Virtual Servers/Tools - Double loading spinner on refresh
-    - ⏳ [**#2691**](https://github.com/IBM/mcp-context-forge/issues/2691) - [BUG]: Teams - Team visibility updates are not reflected until the page is refreshed
-    - ⏳ [**#2697**](https://github.com/IBM/mcp-context-forge/issues/2697) - [BUG][SECURITY]: Virtual MCP Server incorrectly requires servers.create permission
-    - ⏳ [**#2706**](https://github.com/IBM/mcp-context-forge/issues/2706) - [BUG]: [AUTH] OAuth Protected Resource Metadata endpoint not RFC 9728 compliant
-    - ⏳ [**#2764**](https://github.com/IBM/mcp-context-forge/issues/2764) - [BUG][UI]: API Tokens page missing pagination and team filter not updating
-    - ⏳ [**#2784**](https://github.com/IBM/mcp-context-forge/issues/2784) - [BUG][API]: No tools listed via MCP after adding tool from REST API
-    - ⏳ [**#2790**](https://github.com/IBM/mcp-context-forge/issues/2790) - [BUG][API]: Tools visible in Admin UI not exposed via /tools API — RPC calls fail with "Invalid method"
-    - ⏳ [**#2794**](https://github.com/IBM/mcp-context-forge/issues/2794) - [BUG][UI]: Admin users should not have option to remove administration privileges by themselves.
-    - ⏳ [**#2796**](https://github.com/IBM/mcp-context-forge/issues/2796) - [BUG][PLUGINS]: External MCP plugin session not recovered after plugin restart
-    - ⏳ [**#2808**](https://github.com/IBM/mcp-context-forge/issues/2808) - [BUG][API]: Admin user should be able to remove admin privileges from the other admin user
-    - ⏳ [**#2811**](https://github.com/IBM/mcp-context-forge/issues/2811) - [BUG]: Teams - Add / Remove members - The updates are shown only after a refresh
-    - ⏳ [**#2836**](https://github.com/IBM/mcp-context-forge/issues/2836) - [BUG]: API Token - Token created with no expiration days - Error 401 when trying to use it
-    - ⏳ [**#2863**](https://github.com/IBM/mcp-context-forge/issues/2863) - [BUG]: MultipleResultsFound when invoking MCP tools due to name-only lookup in DbTool
-    - ⏳ [**#2864**](https://github.com/IBM/mcp-context-forge/issues/2864) - [BUG][UI]: Race condition in deleteTeamSafe causes stale team list after deletion
-
-???+ info "🔧 Chores - Remaining (19)"
-
-    - ⏳ [**#212**](https://github.com/IBM/mcp-context-forge/issues/212) - [CHORE]: Achieve zero flagged SonarQube issues
-    - ⏳ [**#216**](https://github.com/IBM/mcp-context-forge/issues/216) - [CHORE]: Add spec-validation targets and make the OpenAPI build go green
-    - ⏳ [**#223**](https://github.com/IBM/mcp-context-forge/issues/223) - [CHORE]: Helm Chart Test Harness & Red Hat chart-verifier
-    - ⏳ [**#252**](https://github.com/IBM/mcp-context-forge/issues/252) - [CHORE]: Establish database migration testing pipeline with rollback validation across SQLite, Postgres, and Redis
-    - ⏳ [**#259**](https://github.com/IBM/mcp-context-forge/issues/259) - [CHORE]: SAST (Semgrep) and DAST (OWASP ZAP) automated security testing Makefile targets and GitHub Actions
-    - ⏳ [**#260**](https://github.com/IBM/mcp-context-forge/issues/260) - [CHORE]: Manual security testing plan and template for release validation and production deployments
-    - ⏳ [**#281**](https://github.com/IBM/mcp-context-forge/issues/281) - [CHORE]: Set up contract testing with Pact (pact-python) including Makefile and GitHub Actions targets
-    - ⏳ [**#312**](https://github.com/IBM/mcp-context-forge/issues/312) - [CHORE]: End-to-End MCP Gateway Stack Testing Harness (mcpgateway, translate, wrapper, mcp-servers)
-    - ⏳ [**#341**](https://github.com/IBM/mcp-context-forge/issues/341) - [CHORE]: Enhance UI security with DOMPurify and content sanitization
-    - ⏳ [**#383**](https://github.com/IBM/mcp-context-forge/issues/383) - [CHORE][HELM]: Remove migration step from Helm chart
-    - ⏳ [**#391**](https://github.com/IBM/mcp-context-forge/issues/391) - [CHORE][CICD]: Setup SonarQube quality gate
-    - ⏳ [**#589**](https://github.com/IBM/mcp-context-forge/issues/589) - [CHORE][CICD]: Generate build provenance attestations for workflow artifacts
-    - ⏳ [**#674**](https://github.com/IBM/mcp-context-forge/issues/674) - [CHORE][DEVOPS]: Automate release management process
-    - ⏳ [**#1591**](https://github.com/IBM/mcp-context-forge/issues/1591) - [CHORE][REFACTOR]: Preserve specific exceptions in service error handlers
-    - ⏳ [**#1822**](https://github.com/IBM/mcp-context-forge/issues/1822) - [CHORE]: Create docker-compose for comprehensive performance testing
-    - ⏳ [**#2154**](https://github.com/IBM/mcp-context-forge/issues/2154) - [CHORE]: Add CI/CD validation for Alembic migration status
-    - ⏳ [**#2633**](https://github.com/IBM/mcp-context-forge/issues/2633) - [CHORE][REFACTOR]: Retire legacy mcpgateway.validators references
-    - ⏳ [**#2714**](https://github.com/IBM/mcp-context-forge/issues/2714) - [CHORE][DOCS]: Consistent "ContextForge" naming and "AI Gateway" positioning across project
-    - ⏳ [**#2715**](https://github.com/IBM/mcp-context-forge/issues/2715) - [CHORE][DOCS]: Consistent ContextForge logo and branding assets across project
-
-???+ info "📚 Documentation - Remaining (2)"
-
-    - ⏳ [**#264**](https://github.com/IBM/mcp-context-forge/issues/264) - [DOCS]: GA Documentation Review & End-to-End Validation Audit
-    - ⏳ [**#2543**](https://github.com/IBM/mcp-context-forge/issues/2543) - [DOCS][AUTH]: Administrator Password Reset & Recovery Guide
-
-???+ info "🧪 Testing - Remaining (97)"
-
-    - ⏳ [**#1419**](https://github.com/IBM/mcp-context-forge/issues/1419) - [TESTING]: QA plan for shortlist of plugins
-    - ⏳ [**#2003**](https://github.com/IBM/mcp-context-forge/issues/2003) - [TESTING]: Load test toggle tasks fail under database saturation
     - ⏳ [**#2388**](https://github.com/IBM/mcp-context-forge/issues/2388) - [TESTING][SECURITY]: RBAC manual test plan (visibility, teams, token scope)
     - ⏳ [**#2390**](https://github.com/IBM/mcp-context-forge/issues/2390) - [TESTING][SECURITY]: Core authentication manual test plan (JWT, Basic Auth, API tokens, email/password)
     - ⏳ [**#2391**](https://github.com/IBM/mcp-context-forge/issues/2391) - [TESTING][SECURITY]: SSO and OAuth manual test plan (Keycloak, EntraID, OIDC, PKCE, token exchange)
-    - ⏳ [**#2392**](https://github.com/IBM/mcp-context-forge/issues/2392) - [TESTING][SECURITY]: Token lifecycle manual test plan (creation, expiration, revocation, JTI)
     - ⏳ [**#2393**](https://github.com/IBM/mcp-context-forge/issues/2393) - [TESTING][SECURITY]: Token scoping middleware manual test plan (server ID, IP, time, permissions)
     - ⏳ [**#2395**](https://github.com/IBM/mcp-context-forge/issues/2395) - [TESTING][SECURITY]: MCP authentication modes manual test plan (permissive, strict, transport auth)
     - ⏳ [**#2397**](https://github.com/IBM/mcp-context-forge/issues/2397) - [TESTING][SECURITY]: Rate limiting manual test plan (user, tenant, tool limits, window algorithm)
-    - ⏳ [**#2398**](https://github.com/IBM/mcp-context-forge/issues/2398) - [TESTING][SECURITY]: Input validation manual test plan (path traversal, injection, XSS, ReDoS)
     - ⏳ [**#2399**](https://github.com/IBM/mcp-context-forge/issues/2399) - [TESTING][SECURITY]: Secrets detection plugin manual test plan (AWS keys, API keys, tokens)
     - ⏳ [**#2400**](https://github.com/IBM/mcp-context-forge/issues/2400) - [TESTING][SECURITY]: PII filter plugin manual test plan (SSN, credit cards, emails, medical)
     - ⏳ [**#2401**](https://github.com/IBM/mcp-context-forge/issues/2401) - [TESTING][SECURITY]: Content moderation plugin manual test plan (harmful content, multi-provider)
@@ -778,7 +606,6 @@
     - ⏳ [**#2406**](https://github.com/IBM/mcp-context-forge/issues/2406) - [TESTING][SECURITY]: A2A agent security manual test plan (agent auth, permissions, boundaries)
     - ⏳ [**#2407**](https://github.com/IBM/mcp-context-forge/issues/2407) - [TESTING][SECURITY]: Federation security manual test plan (cross-gateway auth, peer validation)
     - ⏳ [**#2408**](https://github.com/IBM/mcp-context-forge/issues/2408) - [TESTING][SECURITY]: SSRF prevention manual test plan (URL validation, allowlists, internal network protection)
-    - ⏳ [**#2409**](https://github.com/IBM/mcp-context-forge/issues/2409) - [TESTING][SECURITY]: CSRF protection manual test plan (tokens, SameSite cookies, origin validation)
     - ⏳ [**#2410**](https://github.com/IBM/mcp-context-forge/issues/2410) - [TESTING][SECURITY]: Session management manual test plan (fixation, hijacking, timeout, concurrent sessions)
     - ⏳ [**#2411**](https://github.com/IBM/mcp-context-forge/issues/2411) - [TESTING][SECURITY]: Error handling manual test plan (stack traces, debug info, verbose errors, information disclosure)
     - ⏳ [**#2412**](https://github.com/IBM/mcp-context-forge/issues/2412) - [TESTING][SECURITY]: API security manual test plan (mass assignment, BOLA, parameter pollution, OpenAPI validation)
@@ -791,13 +618,10 @@
     - ⏳ [**#2419**](https://github.com/IBM/mcp-context-forge/issues/2419) - [TESTING][FUNCTIONALITY]: MCP Resources manual test plan (discovery, fetch, templates, subscriptions)
     - ⏳ [**#2420**](https://github.com/IBM/mcp-context-forge/issues/2420) - [TESTING][FUNCTIONALITY]: MCP Prompts manual test plan (discovery, retrieval, arguments, templates)
     - ⏳ [**#2421**](https://github.com/IBM/mcp-context-forge/issues/2421) - [TESTING][FUNCTIONALITY]: MCP Sampling manual test plan (createMessage, model preferences, context)
-    - ⏳ [**#2422**](https://github.com/IBM/mcp-context-forge/issues/2422) - [TESTING][FUNCTIONALITY]: Gateway registration manual test plan (CRUD, health checks, discovery)
     - ⏳ [**#2423**](https://github.com/IBM/mcp-context-forge/issues/2423) - [TESTING][FUNCTIONALITY]: Virtual servers manual test plan (aggregation, routing, tool merging)
     - ⏳ [**#2424**](https://github.com/IBM/mcp-context-forge/issues/2424) - [TESTING][FUNCTIONALITY]: SSE transport manual test plan (connection, messages, reconnection)
     - ⏳ [**#2426**](https://github.com/IBM/mcp-context-forge/issues/2426) - [TESTING][FUNCTIONALITY]: Streamable HTTP transport manual test plan (request/response, streaming)
     - ⏳ [**#2428**](https://github.com/IBM/mcp-context-forge/issues/2428) - [TESTING][FUNCTIONALITY]: Admin UI manual test plan (HTMX, Alpine.js, navigation, CRUD)
-    - ⏳ [**#2429**](https://github.com/IBM/mcp-context-forge/issues/2429) - [TESTING][FUNCTIONALITY]: Admin API manual test plan (CRUD operations, bulk actions, filtering)
-    - ⏳ [**#2431**](https://github.com/IBM/mcp-context-forge/issues/2431) - [TESTING][FUNCTIONALITY]: A2A agents manual test plan (agent cards, discovery, communication)
     - ⏳ [**#2432**](https://github.com/IBM/mcp-context-forge/issues/2432) - [TESTING][FUNCTIONALITY]: Caching manual test plan (response cache, Redis, invalidation)
     - ⏳ [**#2433**](https://github.com/IBM/mcp-context-forge/issues/2433) - [TESTING][FUNCTIONALITY]: Database manual test plan (SQLite, PostgreSQL, migrations, connections)
     - ⏳ [**#2434**](https://github.com/IBM/mcp-context-forge/issues/2434) - [TESTING][FUNCTIONALITY]: Configuration manual test plan (env vars, runtime config, validation)
@@ -808,7 +632,6 @@
     - ⏳ [**#2439**](https://github.com/IBM/mcp-context-forge/issues/2439) - [TESTING][FUNCTIONALITY]: Export/Import manual test plan (full export, selective export, import validation, data consistency)
     - ⏳ [**#2440**](https://github.com/IBM/mcp-context-forge/issues/2440) - [TESTING][FUNCTIONALITY]: MCP session pool manual test plan (connection pooling, circuit breaker, failover, cleanup)
     - ⏳ [**#2441**](https://github.com/IBM/mcp-context-forge/issues/2441) - [TESTING][FUNCTIONALITY]: Team management manual test plan (CRUD, membership, invitations, personal teams)
-    - ⏳ [**#2442**](https://github.com/IBM/mcp-context-forge/issues/2442) - [TESTING][FUNCTIONALITY]: Token catalog manual test plan (creation, scoping, revocation, usage analytics)
     - ⏳ [**#2444**](https://github.com/IBM/mcp-context-forge/issues/2444) - [TESTING][FUNCTIONALITY]: JSON-RPC endpoint manual test plan (request validation, batching, error handling)
     - ⏳ [**#2446**](https://github.com/IBM/mcp-context-forge/issues/2446) - [TESTING][FUNCTIONALITY]: Request cancellation manual test plan (cancellation tokens, multi-worker, Redis pub/sub)
     - ⏳ [**#2448**](https://github.com/IBM/mcp-context-forge/issues/2448) - [TESTING][FUNCTIONALITY]: Reverse proxy manual test plan (request forwarding, header modification, response handling)
@@ -840,22 +663,93 @@
     - ⏳ [**#2483**](https://github.com/IBM/mcp-context-forge/issues/2483) - [TESTING][DOCUMENTATION]: API Documentation Accuracy, Code Examples, and Tutorial Validation
     - ⏳ [**#2485**](https://github.com/IBM/mcp-context-forge/issues/2485) - [TESTING][NETWORK]: TLS Configuration, Proxy Support, Certificate Handling, and mTLS
     - ⏳ [**#2486**](https://github.com/IBM/mcp-context-forge/issues/2486) - [TESTING][CONCURRENCY]: Race Conditions, Thread Safety, and Async Operation Handling
-    - ⏳ [**#2487**](https://github.com/IBM/mcp-context-forge/issues/2487) - [TESTING][EDGE-CASES]: Boundary Conditions, Empty States, Maximum Limits, and Null Handling
-    - ⏳ [**#2491**](https://github.com/IBM/mcp-context-forge/issues/2491) - [TESTING][A2A]: A2A Agent Types Test Plan
-    - ⏳ [**#2492**](https://github.com/IBM/mcp-context-forge/issues/2492) - [TESTING][CONFIG]: iFrame Mode (X-Frame-Options) Test Plan
-    - ⏳ [**#2493**](https://github.com/IBM/mcp-context-forge/issues/2493) - [TESTING][MCP]: Top 100 MCP Servers Integration Test Plan
     - ⏳ [**#2494**](https://github.com/IBM/mcp-context-forge/issues/2494) - [TESTING][LLMCHAT]: LLM Chat with All Provider Models Test Plan
-    - ⏳ [**#2495**](https://github.com/IBM/mcp-context-forge/issues/2495) - [TESTING][REGISTRY]: MCP Registry Items Test Plan
     - ⏳ [**#2496**](https://github.com/IBM/mcp-context-forge/issues/2496) - [TESTING][CONFIG]: Airgapped Mode Test Plan
-    - ⏳ [**#2497**](https://github.com/IBM/mcp-context-forge/issues/2497) - [TESTING][CONFIG]: APP_ROOT_PATH Test Plan
-    - ⏳ [**#2498**](https://github.com/IBM/mcp-context-forge/issues/2498) - [TESTING][CONFIG]: Feature Flags Test Plan
     - ⏳ [**#2500**](https://github.com/IBM/mcp-context-forge/issues/2500) - [TESTING] README.md Complete Test Plan
     - ⏳ [**#2501**](https://github.com/IBM/mcp-context-forge/issues/2501) - [TESTING][DEVOPS]: E2E Setup Script Testing with Init Containers
     - ⏳ [**#2509**](https://github.com/IBM/mcp-context-forge/issues/2509) - [TESTING][RESILIENCE]: Docker Compose Chaos Engineering Manual Test Plan (Container Restarts, Service Failures, Scaling)
     - ⏳ [**#2769**](https://github.com/IBM/mcp-context-forge/issues/2769) - [TESTING][RBAC]: Add unit tests for RBAC Tier 1/2/3 team derivation and session token permission paths
-    - ⏳ [**#2815**](https://github.com/IBM/mcp-context-forge/issues/2815) - [TESTING]: Lightweight Local Load Testing and Monitoring Setup
-    - ⏳ [**#2852**](https://github.com/IBM/mcp-context-forge/issues/2852) - [TESTING]: Flaky Playwright team deletion tests due to broad text selector and HTMX timing
+    - ⏳ [**#2852**](https://github.com/IBM/mcp-context-forge/issues/2852) - [BUG][TESTING]: Flaky Playwright team deletion tests due to broad text selector and HTMX timing
+
+???+ info "🐛 Bugs - Remaining (20)"
+
+    - ⏳ [**#1325**](https://github.com/IBM/mcp-context-forge/issues/1325) - [BUG][AUTH]: Keycloak SSO integration issue
+    - ⏳ [**#1500**](https://github.com/IBM/mcp-context-forge/issues/1500) - [BUG][AUTH]: OAuth callback failed for provider keycloak - MetaData AttributeError
+    - ⏳ [**#1672**](https://github.com/IBM/mcp-context-forge/issues/1672) - [BUG][AUTH]: Permission system inconsistencies - Undefined permissions in use
+    - ⏳ [**#1748**](https://github.com/IBM/mcp-context-forge/issues/1748) - [BUG]: gateway_service_leader key doesn't respect CACHE_PREFIX setting
+    - ⏳ [**#2243**](https://github.com/IBM/mcp-context-forge/issues/2243) - [BUG][DOCKER]: Cannot start docker compose after changing the port
+    - ⏳ [**#2249**](https://github.com/IBM/mcp-context-forge/issues/2249) - [BUG]: Self-hosted local service is not actually local nor self-hosted
+    - ⏳ [**#2323**](https://github.com/IBM/mcp-context-forge/issues/2323) - [BUG][PERFORMANCE][DB]: Endpoint handlers hold DB sessions during slow MCP backend calls
+    - ⏳ [**#2330**](https://github.com/IBM/mcp-context-forge/issues/2330) - [BUG][PERFORMANCE]: TokenScopingMiddleware causes connection pool exhaustion under load
+    - ⏳ [**#2668**](https://github.com/IBM/mcp-context-forge/issues/2668) - [BUG]: Follow-up: Rate limiter — incorrect HTTP status, missing headers, and feature gaps (refs #2397)
+    - ⏳ [**#2671**](https://github.com/IBM/mcp-context-forge/issues/2671) - [BUG]: ASGI protocol violation in streamable_http: response emitted after completion causing ClosedResourceError
+    - ⏳ [**#2689**](https://github.com/IBM/mcp-context-forge/issues/2689) - [BUG]: MCP Servers/Virtual Servers/Tools - Double loading spinner on refresh
+    - ⏳ [**#2784**](https://github.com/IBM/mcp-context-forge/issues/2784) - [BUG][API]: No tools listed via MCP after adding tool from REST API
+    - ⏳ [**#2808**](https://github.com/IBM/mcp-context-forge/issues/2808) - [BUG][API]: Admin user should be able to remove admin privileges from the other admin user
+    - ⏳ [**#2848**](https://github.com/IBM/mcp-context-forge/issues/2848) - [BUG][API]: GET /tools should not require a request body
     - ⏳ [**#2867**](https://github.com/IBM/mcp-context-forge/issues/2867) - [BUG][PLAYWRIGHT]: Test ordering contamination causes 6 Playwright tests to fail in full suite
+    - ⏳ [**#2871**](https://github.com/IBM/mcp-context-forge/issues/2871) - [BUG][API]: REST tool registration fails with "Transaction is inactive" error
+    - ⏳ [**#2967**](https://github.com/IBM/mcp-context-forge/issues/2967) - [BUG][UI]: Follow-up: unified admin search improvements (PR #2868)
+    - ⏳ [**#2975**](https://github.com/IBM/mcp-context-forge/issues/2975) - [BUG][UI]: Alpine.js pagination controls throw console errors on every page load
+    - ⏳ [**#2997**](https://github.com/IBM/mcp-context-forge/issues/2997) - [BUG]: Agents (A2A) - Inactive - Inactive Agents should no longer be visible in Tools  and Virtual Servers
+    - ⏳ [**#2998**](https://github.com/IBM/mcp-context-forge/issues/2998) - [BUG]: Unified Search - Missing search on Roots not working and empty search query should show a message
+
+???+ info "🔒 Security - Remaining (6)"
+
+    - ⏳ [**#342**](https://github.com/IBM/mcp-context-forge/issues/342) - [FEATURE][SECURITY]: Implement database-level security constraints and SQL injection prevention
+    - ⏳ [**#534**](https://github.com/IBM/mcp-context-forge/issues/534) - [FEATURE][SECURITY]: Add security configuration validation and startup checks
+    - ⏳ [**#535**](https://github.com/IBM/mcp-context-forge/issues/535) - [FEATURE][SECURITY]: Audit logging system
+    - ⏳ [**#538**](https://github.com/IBM/mcp-context-forge/issues/538) - [FEATURE][SECURITY]: Content size and type security limits for resources and prompts
+    - ⏳ [**#539**](https://github.com/IBM/mcp-context-forge/issues/539) - [FEATURE][SECURITY]: Tool execution limits and resource controls
+    - ⏳ [**#543**](https://github.com/IBM/mcp-context-forge/issues/543) - [FEATURE][SECURITY]: CSRF token protection system
+
+???+ info "⚡ Performance - Remaining (2)"
+
+    - ⏳ [**#1874**](https://github.com/IBM/mcp-context-forge/issues/1874) - [PERFORMANCE]: Establish performance baselines for ContextForge
+    - ⏳ [**#2996**](https://github.com/IBM/mcp-context-forge/issues/2996) - [RUST]: Rewrite regex_filter plugin in Rust for performance optimization
+
+???+ info "📚 Documentation - Remaining (1)"
+
+    - ⏳ [**#264**](https://github.com/IBM/mcp-context-forge/issues/264) - [DOCS]: GA Documentation Review & End-to-End Validation Audit
+
+???+ info "🔧 Chores - Remaining (12)"
+
+    - ⏳ [**#212**](https://github.com/IBM/mcp-context-forge/issues/212) - [CHORE]: Achieve zero flagged SonarQube issues
+    - ⏳ [**#223**](https://github.com/IBM/mcp-context-forge/issues/223) - [CHORE]: Helm Chart Test Harness & Red Hat chart-verifier
+    - ⏳ [**#252**](https://github.com/IBM/mcp-context-forge/issues/252) - [CHORE]: Establish database migration testing pipeline with rollback validation across SQLite, Postgres, and Redis
+    - ⏳ [**#259**](https://github.com/IBM/mcp-context-forge/issues/259) - [CHORE]: SAST (Semgrep) and DAST (OWASP ZAP) automated security testing Makefile targets and GitHub Actions
+    - ⏳ [**#260**](https://github.com/IBM/mcp-context-forge/issues/260) - [CHORE]: Manual security testing plan and template for release validation and production deployments
+    - ⏳ [**#281**](https://github.com/IBM/mcp-context-forge/issues/281) - [CHORE]: Set up contract testing with Pact (pact-python) including Makefile and GitHub Actions targets
+    - ⏳ [**#312**](https://github.com/IBM/mcp-context-forge/issues/312) - [CHORE]: End-to-End ContextForge Stack Testing Harness (mcpgateway, translate, wrapper, mcp-servers)
+    - ⏳ [**#341**](https://github.com/IBM/mcp-context-forge/issues/341) - [CHORE]: Enhance UI security with DOMPurify and content sanitization
+    - ⏳ [**#391**](https://github.com/IBM/mcp-context-forge/issues/391) - [CHORE][CICD]: Setup SonarQube quality gate
+    - ⏳ [**#1822**](https://github.com/IBM/mcp-context-forge/issues/1822) - [CHORE]: Create docker-compose for comprehensive performance testing
+    - ⏳ [**#2633**](https://github.com/IBM/mcp-context-forge/issues/2633) - [CHORE][REFACTOR]: Retire legacy mcpgateway.validators references
+    - ⏳ [**#2906**](https://github.com/IBM/mcp-context-forge/issues/2906) - [CHORE]: Fix CI rust env and apply same corrections to `pii_filter` plugin
+
+???+ info "✨ Features - Remaining (11)"
+
+    - ⏳ [**#1223**](https://github.com/IBM/mcp-context-forge/issues/1223) - [FEATURE][COMPLIANCE]: Resource access audit trail for compliance and security
+    - ⏳ [**#1436**](https://github.com/IBM/mcp-context-forge/issues/1436) - [FEATURE][AUTH]: Propagate end user identity and context through the CF workflow
+    - ⏳ [**#1618**](https://github.com/IBM/mcp-context-forge/issues/1618) - [RUST]: Rewrite wrapper module in Rust
+    - ⏳ [**#1985**](https://github.com/IBM/mcp-context-forge/issues/1985) - [FEATURE]: Elicitation pass-through and logging
+    - ⏳ [**#2079**](https://github.com/IBM/mcp-context-forge/issues/2079) - [FEATURE]: Tool versioning with history and rollback support
+    - ⏳ [**#2332**](https://github.com/IBM/mcp-context-forge/issues/2332) - [FEATURE][API]: Support _meta for all RPC methods
+    - ⏳ [**#2344**](https://github.com/IBM/mcp-context-forge/issues/2344) - [FEATURE]: Bypass DB/cache lookup option for gateways
+    - ⏳ [**#2389**](https://github.com/IBM/mcp-context-forge/issues/2389) - [FEATURE][AUTH]: Add A2A agent RBAC enforcement to token scoping middleware
+    - ⏳ [**#2502**](https://github.com/IBM/mcp-context-forge/issues/2502) - [README-FIRST]: Project Backlog & Issue Guide
+    - ⏳ [**#2730**](https://github.com/IBM/mcp-context-forge/issues/2730) - [RUST] Plugin Architecture Options
+    - ⏳ [**#2992**](https://github.com/IBM/mcp-context-forge/issues/2992) - [UI]: Persist admin table filters across HTMX pagination and partial refresh
+
+---
+
+## Release 1.0.0-RC2
+
+!!! success "Release 1.0.0-RC2 - Complete (100%)"
+    **Due:** 09 Mar 2026 | **Status:** **Closed**
+    Release Candidate 2 - Hardening, Admin UI Polish, Plugin Framework & Quality
+
+148 issues resolved. See [CHANGELOG](https://github.com/IBM/mcp-context-forge/blob/main/CHANGELOG.md#100-rc2---2026-03-09---hardening-admin-ui-polish-plugin-framework--quality) for the full list organized by category (Breaking Changes, Added, Fixed, Hardening, Removed, Chores, Testing, Documentation).
 
 ---
 
