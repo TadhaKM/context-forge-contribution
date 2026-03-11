@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 from mcpgateway.db import DynamicRule as DbDynamicRule, get_db
 from mcpgateway.middleware.rbac import get_current_user_with_permissions, require_permission
 from mcpgateway.schemas import (
+    DynamicCatalogResponse,
     DynamicRuleCreate,
     DynamicRuleRead,
     DynamicServerCreate,
@@ -330,101 +331,146 @@ async def delete_rule(
 
 
 # ---------------------------------------------------------------------------
-# Catalog Endpoints (stub — pending rule evaluation engine, Issue 4)
+# Catalog Endpoints
 # ---------------------------------------------------------------------------
 
 
-@dynamic_router.get("/{server_id}/tools")
+@dynamic_router.get("/{server_id}/tools", response_model=List[str])
 @require_permission("dynamic_servers.read")
 async def get_catalog_tools(
     server_id: str,
     current_user_ctx: dict = Depends(get_current_user_with_permissions),
     db: Session = Depends(get_db),
-) -> None:
-    """Get tools matched by this dynamic server's rules. Stub until Issue 4.
+) -> List[str]:
+    """Get tool names matched by this dynamic server's rules.
+
+    Evaluates the server's rules against the live tool catalog and returns
+    the names of all matching tools.
 
     Args:
         server_id: Unique identifier of the dynamic server.
         current_user_ctx: Currently authenticated user context.
         db: Database session.
 
+    Returns:
+        List[str]: Sorted list of matching tool names.
+
     Raises:
-        HTTPException: 501 — not yet implemented.
+        HTTPException: 404 if server not found, 500 on unexpected errors.
     """
-    logger.info(f"Catalog tools requested for server {server_id} — not yet implemented")
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Catalog tools endpoint not yet implemented — pending rule evaluation engine (Issue 4)",
-    )
+    try:
+        logger.info(f"Evaluating catalog tools for server {server_id}")
+        service = DynamicServerService()
+        result = await service.evaluate_catalog(db, server_id)
+        return result.tools
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error evaluating catalog tools for server {server_id}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to evaluate catalog tools")
 
 
-@dynamic_router.get("/{server_id}/resources")
+@dynamic_router.get("/{server_id}/resources", response_model=List[str])
 @require_permission("dynamic_servers.read")
 async def get_catalog_resources(
     server_id: str,
     current_user_ctx: dict = Depends(get_current_user_with_permissions),
     db: Session = Depends(get_db),
-) -> None:
-    """Get resources matched by this dynamic server's rules. Stub until Issue 4.
+) -> List[str]:
+    """Get resource names matched by this dynamic server's rules.
+
+    Evaluates the server's rules against the live resource catalog and returns
+    the names of all matching resources.
 
     Args:
         server_id: Unique identifier of the dynamic server.
         current_user_ctx: Currently authenticated user context.
         db: Database session.
 
+    Returns:
+        List[str]: Sorted list of matching resource names.
+
     Raises:
-        HTTPException: 501 — not yet implemented.
+        HTTPException: 404 if server not found, 500 on unexpected errors.
     """
-    logger.info(f"Catalog resources requested for server {server_id} — not yet implemented")
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Catalog resources endpoint not yet implemented — pending rule evaluation engine (Issue 4)",
-    )
+    try:
+        logger.info(f"Evaluating catalog resources for server {server_id}")
+        service = DynamicServerService()
+        result = await service.evaluate_catalog(db, server_id)
+        return result.resources
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error evaluating catalog resources for server {server_id}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to evaluate catalog resources")
 
 
-@dynamic_router.get("/{server_id}/prompts")
+@dynamic_router.get("/{server_id}/prompts", response_model=List[str])
 @require_permission("dynamic_servers.read")
 async def get_catalog_prompts(
     server_id: str,
     current_user_ctx: dict = Depends(get_current_user_with_permissions),
     db: Session = Depends(get_db),
-) -> None:
-    """Get prompts matched by this dynamic server's rules. Stub until Issue 4.
+) -> List[str]:
+    """Get prompt names matched by this dynamic server's rules.
+
+    Evaluates the server's rules against the live prompt catalog and returns
+    the names of all matching prompts.
 
     Args:
         server_id: Unique identifier of the dynamic server.
         current_user_ctx: Currently authenticated user context.
         db: Database session.
 
+    Returns:
+        List[str]: Sorted list of matching prompt names.
+
     Raises:
-        HTTPException: 501 — not yet implemented.
+        HTTPException: 404 if server not found, 500 on unexpected errors.
     """
-    logger.info(f"Catalog prompts requested for server {server_id} — not yet implemented")
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Catalog prompts endpoint not yet implemented — pending rule evaluation engine (Issue 4)",
-    )
+    try:
+        logger.info(f"Evaluating catalog prompts for server {server_id}")
+        service = DynamicServerService()
+        result = await service.evaluate_catalog(db, server_id)
+        return result.prompts
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error evaluating catalog prompts for server {server_id}: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to evaluate catalog prompts")
 
 
-@dynamic_router.post("/preview")
+@dynamic_router.post("/preview", response_model=DynamicCatalogResponse)
 @require_permission("dynamic_servers.read")
 async def preview_catalog(
     request: DynamicServerCreate,
     current_user_ctx: dict = Depends(get_current_user_with_permissions),
     db: Session = Depends(get_db),
-) -> None:
-    """Preview what a dynamic server's rules would match without saving. Stub until Issue 4.
+) -> DynamicCatalogResponse:
+    """Preview what a set of rules would match without persisting a server.
+
+    Evaluates the provided rules against the live catalog as a dry run.
+    Nothing is written to the database.
 
     Args:
-        request: Dynamic server definition to preview (not persisted).
+        request: Dynamic server definition containing the rules to preview.
+                 The name and description fields are ignored.
         current_user_ctx: Currently authenticated user context.
         db: Database session.
 
+    Returns:
+        DynamicCatalogResponse: Matching tools, resources, and prompts.
+
     Raises:
-        HTTPException: 501 — not yet implemented.
+        HTTPException: 500 on unexpected errors.
     """
-    logger.info("Catalog preview requested — not yet implemented")
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Catalog preview endpoint not yet implemented — pending rule evaluation engine (Issue 4)",
-    )
+    try:
+        logger.info("Evaluating catalog preview")
+        service = DynamicServerService()
+        result = await service.preview_catalog(db, request.rules or [])
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error during catalog preview: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to preview catalog")
