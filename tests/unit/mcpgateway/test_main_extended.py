@@ -1052,8 +1052,32 @@ class TestServerEndpointCoverage:
             db=MagicMock(),
             user={"email": "user@example.com"},
         )
-        assert result["resources"] == [{"id": "res-1"}]
-        assert result["nextCursor"] == "next-cursor"
+        assert result.resources == [resource]
+        assert result.next_cursor == "next-cursor"
+
+    @pytest.mark.asyncio
+    async def test_list_resources_pagination_null_cursor(self, monkeypatch, allow_permission):
+        """EDGE-01: nextCursor must be present (as null) even when there are no more pages."""
+        request = MagicMock(spec=Request)
+        request.state = SimpleNamespace(team_id=None)
+
+        resource = MagicMock()
+        resource.model_dump.return_value = {"id": "res-1"}
+
+        monkeypatch.setattr("mcpgateway.main._get_rpc_filter_context", lambda _req, _user: ("user@example.com", None, True))
+        monkeypatch.setattr(
+            "mcpgateway.main.resource_service.list_resources",
+            AsyncMock(return_value=([resource], None)),
+        )
+
+        result = await list_resources(
+            request,
+            include_pagination=True,
+            db=MagicMock(),
+            user={"email": "user@example.com"},
+        )
+        assert result.resources == [resource]
+        assert result.next_cursor is None
 
     @pytest.mark.asyncio
     async def test_list_resources_tags_and_public_only_default(self, monkeypatch, allow_permission):
@@ -1073,7 +1097,7 @@ class TestServerEndpointCoverage:
             db=MagicMock(),
             user={"email": "user@example.com"},
         )
-        assert result["resources"] == []
+        assert result.resources == []
 
 
 class TestCrudEndpoints:
@@ -1685,30 +1709,42 @@ class TestSecurityConfiguration:
 
 
 class TestSecurityHealthEndpoint:
-    """Cover /health/security endpoint branches in main.py."""
+    """Cover /health/security endpoint branches in main.py.
+
+    The endpoint now requires admin auth via ``require_admin_auth`` dependency.
+    Tests call the handler directly with ``_user`` kwarg to simulate DI.
+    """
 
     @pytest.mark.asyncio
-    async def test_security_health_requires_auth_when_enabled(self, monkeypatch):
+    async def test_security_health_returns_healthy_for_admin(self, monkeypatch):
         import mcpgateway.main as main_mod
 
         request = MagicMock(spec=Request)
-        request.headers = {}
+        monkeypatch.setattr(
+            main_mod.settings,
+            "get_security_status",
+            lambda: {
+                "security_score": 80,
+                "auth_enabled": True,
+                "secure_secrets": True,
+                "ssl_verification": True,
+                "debug_disabled": True,
+                "cors_restricted": True,
+                "ui_protected": True,
+                "warnings": [],
+            },
+        )
 
-        monkeypatch.setattr(main_mod.settings, "auth_required", True)
-
-        with pytest.raises(HTTPException) as excinfo:
-            await main_mod.security_health(request)
-        assert excinfo.value.status_code == 401
+        result = await main_mod.security_health(request, _user="admin@example.com")
+        assert result["status"] == "healthy"
+        assert result["score"] == 80
+        assert "warnings" not in result
 
     @pytest.mark.asyncio
-    async def test_security_health_includes_warnings_in_dev_mode(self, monkeypatch):
+    async def test_security_health_includes_warnings_when_present(self, monkeypatch):
         import mcpgateway.main as main_mod
 
         request = MagicMock(spec=Request)
-        request.headers = {"authorization": "Bearer token"}
-
-        monkeypatch.setattr(main_mod.settings, "auth_required", False)
-        monkeypatch.setattr(main_mod.settings, "dev_mode", True)
         monkeypatch.setattr(
             main_mod.settings,
             "get_security_status",
@@ -1724,19 +1760,15 @@ class TestSecurityHealthEndpoint:
             },
         )
 
-        result = await main_mod.security_health(request)
+        result = await main_mod.security_health(request, _user="admin@example.com")
         assert result["status"] == "healthy"
         assert result["warnings"] == ["w1"]
 
     @pytest.mark.asyncio
-    async def test_security_health_omits_warnings_outside_dev_mode(self, monkeypatch):
+    async def test_security_health_unhealthy_low_score(self, monkeypatch):
         import mcpgateway.main as main_mod
 
         request = MagicMock(spec=Request)
-        request.headers = {"authorization": "Bearer token"}
-
-        monkeypatch.setattr(main_mod.settings, "auth_required", False)
-        monkeypatch.setattr(main_mod.settings, "dev_mode", False)
         monkeypatch.setattr(
             main_mod.settings,
             "get_security_status",
@@ -1752,9 +1784,22 @@ class TestSecurityHealthEndpoint:
             },
         )
 
-        result = await main_mod.security_health(request)
+        result = await main_mod.security_health(request, _user="admin@example.com")
         assert result["status"] == "unhealthy"
-        assert "warnings" not in result
+        assert result["warnings"] == ["w1", "w2"]
+
+    def test_security_health_requires_admin_auth_http(self, test_client):
+        """Unauthenticated HTTP requests to /health/security must be rejected."""
+        # The test_client fixture overrides require_auth but NOT require_admin_auth,
+        # so this exercises the real admin auth dependency rejection path.
+        from fastapi.testclient import TestClient
+
+        from mcpgateway.main import app
+
+        # Create a client with NO auth overrides for admin auth
+        no_admin_client = TestClient(app, raise_server_exceptions=False)
+        resp = no_admin_client.get("/health/security")
+        assert resp.status_code in (401, 403), f"Expected 401/403, got {resp.status_code}"
 
 
 class TestRootEndpointsCoverage:
@@ -1853,8 +1898,8 @@ class TestToolListEndpointCoverage:
             apijsonpath=None,
             user={"email": "user@example.com"},
         )
-        assert result["tools"][0]["id"] == "tool-1"
-        assert result["nextCursor"] == "next"
+        assert result.tools == [tool]
+        assert result.next_cursor == "next"
         assert list_tools_mock.await_args.kwargs["tags"] == ["a", "b"]
 
     @pytest.mark.asyncio
@@ -1958,8 +2003,8 @@ class TestPromptListEndpointCoverage:
             db=db,
             user={"email": "user@example.com"},
         )
-        assert result["prompts"][0]["id"] == "prompt-1"
-        assert result["nextCursor"] == "next"
+        assert result.prompts == [prompt]
+        assert result.next_cursor == "next"
         assert list_prompts_mock.await_args.kwargs["tags"] == ["a", "b"]
 
     @pytest.mark.asyncio
@@ -2450,7 +2495,7 @@ class TestUtilityFunctions:
             content_type = response.headers.get("content-type", "")
             if "application/json" in content_type:
                 data = response.json()
-                assert "name" in data or "ui_enabled" in data
+                assert "name" in data
             # HTML response from admin is also acceptable (UI enabled with auto-redirect)
         else:
             # Accept other valid status codes (e.g., 307 for redirect)
@@ -2516,6 +2561,155 @@ class TestUtilityFunctions:
                 except Exception:
                     # Connection may close due to error
                     pass
+
+    @pytest.mark.asyncio
+    async def test_websocket_feature_disabled_closes(self, monkeypatch):
+        """WebSocket relay should reject connections when feature flag is disabled."""
+        import mcpgateway.main as main_mod
+
+        monkeypatch.setattr(main_mod.settings, "mcpgateway_ws_relay_enabled", False)
+        websocket = MagicMock()
+        websocket.close = AsyncMock()
+        websocket.accept = AsyncMock()
+
+        await main_mod.websocket_endpoint(websocket)
+
+        websocket.close.assert_awaited_once_with(code=1008, reason="WebSocket relay is disabled")
+        websocket.accept.assert_not_called()
+
+    def test_get_websocket_bearer_token_accepts_lowercase_scheme(self):
+        """Bearer scheme parsing should be case-insensitive for WebSocket auth headers."""
+        import mcpgateway.main as main_mod
+
+        websocket = MagicMock()
+        websocket.query_params = {}
+        websocket.headers = {"authorization": "bearer test-token"}
+
+        assert main_mod._get_websocket_bearer_token(websocket) == "test-token"
+
+    def test_get_websocket_bearer_token_ignores_query_param(self):
+        """Query-string tokens should not be accepted for WebSocket auth."""
+        import mcpgateway.main as main_mod
+
+        websocket = MagicMock()
+        websocket.query_params = {"token": "legacy-token"}
+        websocket.headers = {}
+
+        assert main_mod._get_websocket_bearer_token(websocket) is None
+
+    @pytest.mark.asyncio
+    async def test_authenticate_websocket_user_wraps_unexpected_auth_errors(self, monkeypatch):
+        """Unexpected auth backend errors should be normalized to HTTP 401."""
+        import mcpgateway.main as main_mod
+
+        monkeypatch.setattr(main_mod.settings, "mcp_client_auth_enabled", True)
+        monkeypatch.setattr(main_mod.settings, "auth_required", True)
+
+        websocket = MagicMock()
+        websocket.query_params = {}
+        websocket.headers = {"authorization": "Bearer token"}
+        websocket.client = SimpleNamespace(host="127.0.0.1")
+        websocket.state = SimpleNamespace(team_id=None, token_teams=None, token_use=None)
+
+        monkeypatch.setattr(main_mod, "get_current_user", AsyncMock(side_effect=RuntimeError("db down")))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await main_mod._authenticate_websocket_user(websocket)
+
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Authentication failed"
+
+    @pytest.mark.asyncio
+    async def test_authenticate_websocket_user_propagates_http_exception(self, monkeypatch):
+        """HTTPException from auth backend should pass through unchanged."""
+        import mcpgateway.main as main_mod
+
+        monkeypatch.setattr(main_mod.settings, "mcp_client_auth_enabled", True)
+        monkeypatch.setattr(main_mod.settings, "auth_required", True)
+
+        websocket = MagicMock()
+        websocket.query_params = {}
+        websocket.headers = {"authorization": "Bearer token"}
+        websocket.client = SimpleNamespace(host="127.0.0.1")
+        websocket.state = SimpleNamespace(team_id=None, token_teams=None, token_use=None)
+
+        monkeypatch.setattr(main_mod, "get_current_user", AsyncMock(side_effect=HTTPException(status_code=401, detail="Invalid token")))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await main_mod._authenticate_websocket_user(websocket)
+
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Invalid token"
+
+    @pytest.mark.asyncio
+    async def test_authenticate_websocket_user_success_with_bearer_token(self, monkeypatch):
+        """Successful bearer auth should return token and no proxy user."""
+        import mcpgateway.main as main_mod
+
+        monkeypatch.setattr(main_mod.settings, "mcp_client_auth_enabled", True)
+        monkeypatch.setattr(main_mod.settings, "auth_required", True)
+
+        websocket = MagicMock()
+        websocket.query_params = {}
+        websocket.headers = {"authorization": "Bearer token", "user-agent": "pytest"}
+        websocket.client = SimpleNamespace(host="127.0.0.1")
+        websocket.state = SimpleNamespace(team_id="team-1", token_teams=["team-1"], token_use="session")
+
+        user = SimpleNamespace(email="user@example.com", full_name="User Example", is_admin=False)
+        monkeypatch.setattr(main_mod, "get_current_user", AsyncMock(return_value=user))
+        monkeypatch.setattr(main_mod.PermissionChecker, "has_any_permission", AsyncMock(return_value=True))
+
+        auth_token, proxy_user = await main_mod._authenticate_websocket_user(websocket)
+
+        assert auth_token == "token"
+        assert proxy_user is None
+
+    @pytest.mark.asyncio
+    async def test_authenticate_websocket_user_proxy_auth_missing_header_requires_auth(self, monkeypatch):
+        """Proxy-auth mode should reject requests without trusted user header when auth is required."""
+        import mcpgateway.main as main_mod
+
+        monkeypatch.setattr(main_mod.settings, "mcp_client_auth_enabled", False)
+        monkeypatch.setattr(main_mod.settings, "auth_required", True)
+        monkeypatch.setattr(main_mod.settings, "trust_proxy_auth", True)
+        monkeypatch.setattr(main_mod.settings, "trust_proxy_auth_dangerously", True)
+        monkeypatch.setattr(main_mod.settings, "proxy_user_header", "X-Forwarded-User")
+
+        websocket = MagicMock()
+        websocket.query_params = {}
+        websocket.headers = {}
+        websocket.client = SimpleNamespace(host="127.0.0.1")
+        websocket.state = SimpleNamespace(team_id=None, token_teams=None, token_use=None)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await main_mod._authenticate_websocket_user(websocket)
+
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.detail == "Authentication required"
+
+    @pytest.mark.asyncio
+    async def test_authenticate_websocket_user_denies_when_permissions_missing(self, monkeypatch):
+        """Authenticated websocket users must have at least one allowed permission."""
+        import mcpgateway.main as main_mod
+
+        monkeypatch.setattr(main_mod.settings, "mcp_client_auth_enabled", True)
+        monkeypatch.setattr(main_mod.settings, "auth_required", True)
+
+        websocket = MagicMock()
+        websocket.query_params = {}
+        websocket.headers = {"authorization": "Bearer token", "user-agent": "pytest"}
+        websocket.client = SimpleNamespace(host="127.0.0.1")
+        websocket.state = SimpleNamespace(team_id=None, token_teams=[], token_use="api")
+
+        user = SimpleNamespace(email="user@example.com", full_name="User Example", is_admin=False)
+        monkeypatch.setattr(main_mod, "get_current_user", AsyncMock(return_value=user))
+        monkeypatch.setattr(main_mod.PermissionChecker, "has_any_permission", AsyncMock(return_value=False))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await main_mod._authenticate_websocket_user(websocket)
+
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.detail == "Access denied"
 
     @pytest.mark.asyncio
     async def test_websocket_bearer_auth_invalid_token_closes(self, monkeypatch):
@@ -3182,8 +3376,8 @@ class TestA2ABranchCoverage:
             db=db,
             user={"email": "user@example.com"},
         )
-        assert result["agents"][0]["id"] == "agent-1"
-        assert result["nextCursor"] == "next"
+        assert result.agents == [agent]
+        assert result.next_cursor == "next"
 
         with pytest.raises(HTTPException) as excinfo:
             await main_mod.get_a2a_agent("agent-1", request, db=MagicMock(), user={"email": "user@example.com"})
@@ -3251,6 +3445,23 @@ class TestRpcHandling:
         with patch("mcpgateway.main.gateway_service.list_gateways", new=AsyncMock(return_value=([gateway], None))):
             result = await handle_rpc(request, db=mock_db, user={"email": "user@example.com"})
             assert result["result"]["gateways"][0]["id"] == "gw-1"
+
+    async def test_handle_rpc_list_roots_requires_admin_permission(self):
+        payload = {"jsonrpc": "2.0", "id": "roots-1", "method": "list_roots", "params": {}}
+        request = self._make_request(payload)
+
+        with patch("mcpgateway.main.PermissionChecker.has_permission", new=AsyncMock(return_value=False)):
+            result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+            assert result["error"]["code"] == -32003
+            assert "Access denied" in result["error"]["message"]
+
+    async def test_handle_rpc_roots_list_requires_admin_permission(self):
+        payload = {"jsonrpc": "2.0", "id": "roots-2", "method": "roots/list", "params": {}}
+        request = self._make_request(payload)
+
+        with patch("mcpgateway.main.PermissionChecker.has_permission", new=AsyncMock(return_value=False)):
+            result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+            assert result["error"]["code"] == -32003
 
     async def test_handle_rpc_resources_read_missing_uri(self):
         payload = {"jsonrpc": "2.0", "id": "1", "method": "resources/read", "params": {}}
@@ -3377,6 +3588,52 @@ class TestRpcHandling:
             result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
             assert result["result"]["ok"] is True
 
+    async def test_handle_rpc_tools_call_requires_execute_permission(self):
+        payload = {"jsonrpc": "2.0", "id": "10b", "method": "tools/call", "params": {"name": "tool-1", "arguments": {"a": 1}}}
+        request = self._make_request(payload)
+        request.state = MagicMock()
+
+        with (
+            patch("mcpgateway.main.PermissionChecker.has_permission", new=AsyncMock(return_value=False)),
+            patch("mcpgateway.main.tool_service.invoke_tool", new=AsyncMock(return_value={"ok": True})) as invoke_tool,
+        ):
+            result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+
+        assert result["error"]["code"] == -32003
+        assert "Access denied" in result["error"]["message"]
+        invoke_tool.assert_not_awaited()
+
+    async def test_handle_rpc_backward_compat_tool_requires_execute_permission(self):
+        payload = {"jsonrpc": "2.0", "id": "10c", "method": "legacy-tool", "params": {"a": 1}}
+        request = self._make_request(payload)
+        request.state = MagicMock()
+
+        with (
+            patch("mcpgateway.main.PermissionChecker.has_permission", new=AsyncMock(return_value=False)),
+            patch("mcpgateway.main.tool_service.invoke_tool", new=AsyncMock(return_value={"ok": True})) as invoke_tool,
+        ):
+            result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+
+        assert result["error"]["code"] == -32003
+        assert "Access denied" in result["error"]["message"]
+        invoke_tool.assert_not_awaited()
+
+    async def test_handle_rpc_backward_compat_tool_allows_when_authorized(self):
+        payload = {"jsonrpc": "2.0", "id": "10d", "method": "legacy-tool", "params": {"a": 1}}
+        request = self._make_request(payload)
+        request.state = MagicMock()
+
+        with (
+            patch("mcpgateway.main.PermissionChecker.has_permission", new=AsyncMock(return_value=True)),
+            patch("mcpgateway.main._get_rpc_filter_context", return_value=("user@example.com", [], False)),
+            patch("mcpgateway.main.tool_service.invoke_tool", new=AsyncMock(return_value={"ok": True})) as invoke_tool,
+        ):
+            result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+
+        assert result["result"]["ok"] is True
+        assert invoke_tool.await_args.kwargs["name"] == "legacy-tool"
+        assert invoke_tool.await_args.kwargs["arguments"] == {"a": 1}
+
     async def test_handle_rpc_notifications_and_sampling(self):
         payload_cancel = {"jsonrpc": "2.0", "id": "11", "method": "notifications/cancelled", "params": {"requestId": "r1", "reason": "stop"}}
         request_cancel = self._make_request(payload_cancel)
@@ -3448,6 +3705,32 @@ class TestRpcHandling:
         with patch("mcpgateway.main.logging_service.set_level", new=AsyncMock(return_value=None)):
             result = await handle_rpc(request_logging, db=MagicMock(), user={"email": "user@example.com"})
             assert result["result"] == {}
+
+    async def test_handle_rpc_logging_set_level_requires_admin_permission(self):
+        payload_logging = {"jsonrpc": "2.0", "id": "16", "method": "logging/setLevel", "params": {"level": "info"}}
+        request_logging = self._make_request(payload_logging)
+
+        with (
+            patch("mcpgateway.main.PermissionChecker.has_permission", new=AsyncMock(return_value=False)),
+            patch("mcpgateway.main.logging_service.set_level", new=AsyncMock(return_value=None)) as set_level,
+        ):
+            result = await handle_rpc(request_logging, db=MagicMock(), user={"email": "user@example.com"})
+            assert result["error"]["code"] == -32003
+            assert "Access denied" in result["error"]["message"]
+            set_level.assert_not_awaited()
+
+    async def test_handle_rpc_logging_set_level_populates_email_when_missing(self):
+        payload_logging = {"jsonrpc": "2.0", "id": "17", "method": "logging/setLevel", "params": {"level": "info"}}
+        request_logging = self._make_request(payload_logging)
+
+        with (
+            patch("mcpgateway.main.get_user_email", return_value="fallback@example.com") as get_user_email,
+            patch("mcpgateway.main.PermissionChecker.has_permission", new=AsyncMock(return_value=True)),
+            patch("mcpgateway.main.logging_service.set_level", new=AsyncMock(return_value=None)),
+        ):
+            result = await handle_rpc(request_logging, db=MagicMock(), user={"sub": "user@example.com"})
+            assert result["result"] == {}
+            get_user_email.assert_called_once_with({"sub": "user@example.com"})
 
     async def test_handle_rpc_fallback_tool_error(self):
         payload = {"jsonrpc": "2.0", "id": "17", "method": "custom/tool", "params": {"a": 1}}
@@ -3817,6 +4100,42 @@ class TestRpcHandling:
             result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
             assert result["result"]["capabilities"] == {}
 
+    async def test_handle_rpc_initialize_rejects_session_owner_mismatch(self, monkeypatch):
+        payload = {"jsonrpc": "2.0", "id": "aff-init-deny", "method": "initialize", "params": {"session_id": "init-1"}}
+        request = self._make_request(payload)
+
+        monkeypatch.setattr("mcpgateway.main.session_registry.claim_session_owner", AsyncMock(return_value="other@example.com"))
+        monkeypatch.setattr("mcpgateway.main.session_registry.handle_initialize_logic", AsyncMock(return_value=MagicMock()))
+
+        result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+        assert result["error"]["code"] == -32003
+        assert result["error"]["message"] == "Access denied"
+
+    async def test_handle_rpc_initialize_claims_unowned_session(self, monkeypatch):
+        payload = {"jsonrpc": "2.0", "id": "aff-init-claim", "method": "initialize", "params": {"session_id": "init-2"}}
+        request = self._make_request(payload)
+
+        init_result = MagicMock()
+        init_result.model_dump.return_value = {"capabilities": {}}
+        claim_owner = AsyncMock(return_value="user@example.com")
+        monkeypatch.setattr("mcpgateway.main.session_registry.claim_session_owner", claim_owner)
+        monkeypatch.setattr("mcpgateway.main.session_registry.handle_initialize_logic", AsyncMock(return_value=init_result))
+
+        result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+        assert result["result"]["capabilities"] == {}
+        claim_owner.assert_awaited_once_with("init-2", "user@example.com")
+
+    async def test_handle_rpc_initialize_rejects_when_owner_claim_unavailable(self, monkeypatch):
+        payload = {"jsonrpc": "2.0", "id": "aff-init-unavailable", "method": "initialize", "params": {"session_id": "init-3"}}
+        request = self._make_request(payload)
+
+        monkeypatch.setattr("mcpgateway.main.session_registry.claim_session_owner", AsyncMock(return_value=None))
+        monkeypatch.setattr("mcpgateway.main.session_registry.handle_initialize_logic", AsyncMock(return_value=MagicMock()))
+
+        result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
+        assert result["error"]["code"] == -32003
+        assert result["error"]["message"] == "Access denied"
+
     async def test_handle_rpc_list_tools_legacy_token_teams_none_becomes_public_only(self):
         """Cover legacy list_tools branch when token_teams is explicitly None for non-admin."""
         payload = {"jsonrpc": "2.0", "id": "legacy-1", "method": "list_tools", "params": {}}
@@ -3962,8 +4281,8 @@ class TestA2AListAndGet:
         ):
             mock_service.list_agents = AsyncMock(return_value=([agent], "next-cursor"))
             result = await list_a2a_agents(request, include_pagination=True, db=MagicMock(), user={"email": "user@example.com"})
-            assert result["agents"][0]["id"] == "agent-1"
-            assert result["nextCursor"] == "next-cursor"
+            assert result.agents == [agent]
+            assert result.next_cursor == "next-cursor"
 
     async def test_list_a2a_agents_team_mismatch(self):
         request = MagicMock(spec=Request)
@@ -4410,8 +4729,8 @@ class TestRemainingCoverageGaps:
             db=MagicMock(),
             user={"email": "user@example.com"},
         )
-        assert result["servers"] == [{"id": "srv-1"}]
-        assert result["nextCursor"] == "next"
+        assert result.servers == [server]
+        assert result.next_cursor == "next"
         assert list_servers.call_args.kwargs["tags"] == ["a", "b"]
 
     async def test_list_gateways_team_mismatch_and_pagination(self, monkeypatch):
@@ -4451,8 +4770,8 @@ class TestRemainingCoverageGaps:
             db=db,
             user={"email": "user@example.com"},
         )
-        assert result["gateways"] == [{"id": "gw-1"}]
-        assert result["nextCursor"] == "next"
+        assert result.gateways == [gateway]
+        assert result.next_cursor == "next"
         db.commit.assert_called()
         db.close.assert_called()
 
@@ -4954,9 +5273,11 @@ class TestRemainingCoverageGaps:
         # Allow the import-time bootstrap_db create_task (running-loop branch) to complete.
         await asyncio.sleep(0)
 
-        # root_info exists only when UI is disabled.
+        # root_info exists only when UI is disabled (no version/admin status exposed).
         info = await mod.root_info()
-        assert info["ui_enabled"] is False
+        assert "name" in info
+        assert "version" not in info
+        assert "admin_api_enabled" not in info
 
     def test_jsonpath_modifier_defaults_when_jsonpath_missing(self):
         # jsonpath_modifier(None/""/0) should fall back to default "$[*]".
@@ -5488,7 +5809,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "tools.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_tools_list_allowed_with_tools_read_scope(self):
         """Token with tools.read scope should be allowed tools/list."""
@@ -5561,7 +5882,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "resources.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_resources_read_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied resources/read."""
@@ -5570,7 +5891,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "resources.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_prompts_list_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied prompts/list."""
@@ -5579,7 +5900,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "prompts.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_prompts_get_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied prompts/get."""
@@ -5588,7 +5909,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "prompts.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_list_gateways_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied list_gateways."""
@@ -5597,7 +5918,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "gateways.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_tools_call_denied_with_tools_read_only(self):
         """Token with tools.read but not tools.execute should be denied tools/call."""
@@ -5606,7 +5927,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "tools.execute" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_resources_templates_list_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied resources/templates/list."""
@@ -5615,7 +5936,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "resources.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_completion_complete_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied completion/complete."""
@@ -5624,7 +5945,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "tools.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_tools_list_allowed_with_non_dict_jwt_payload(self):
         """Cached JWT payload that is not a dict should defer to RBAC."""
@@ -5678,7 +5999,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "admin.system_config" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_resources_subscribe_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied resources/subscribe."""
@@ -5687,7 +6008,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "resources.read" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
     async def test_logging_set_level_denied_with_servers_use_only(self):
         """Token scoped to servers.use only should be denied logging/setLevel."""
@@ -5696,7 +6017,7 @@ class TestRpcScopedPermissions:
 
         result = await handle_rpc(request, db=MagicMock(), user={"email": "user@example.com"})
         assert result["error"]["code"] == -32003
-        assert "admin.system_config" in result["error"]["message"]
+        assert "Access denied" in result["error"]["message"]
 
 
 @pytest.fixture

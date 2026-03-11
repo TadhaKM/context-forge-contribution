@@ -2,17 +2,25 @@
 """Location: ./mcpgateway/services/dynamic_server_service.py
 Copyright 2025
 SPDX-License-Identifier: Apache-2.0
-Authors: Anastasia O Donnell
+Authors: Group 19
 
-Dynamic Server Catalog - CRUD Service
+Dynamic Server Catalog - CRUD Service + Rule Evaluation Engine
 
 Handles all database operations for creating, reading, updating, and deleting
-dynamic servers and their associated rules. No rule evaluation logic — that is
-a separate concern.
+dynamic servers and their associated rules, as well as evaluating server rules
+to compute tool/resource/prompt membership at query time.
+
+Rule Types:
+    - tag:   match entities whose tags JSON array contains the given tag name
+    - regex: match entities whose name matches the given Python regex pattern
+    - llm:   semantic similarity search (tools only); falls back to ilike for
+             resources and prompts
 """
 
 # Standard
-from typing import Dict, List, Optional
+import re
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Set, Union
 
 # Third-Party
 from fastapi import HTTPException
@@ -22,24 +30,67 @@ from sqlalchemy.orm import selectinload, Session
 # First-Party
 from mcpgateway.db import DynamicRule as DbDynamicRule
 from mcpgateway.db import DynamicServer as DbDynamicServer
-from mcpgateway.schemas import DynamicRuleRead, DynamicServerCreate, DynamicServerRead, DynamicServerUpdate
+from mcpgateway.db import Prompt as DbPrompt
+from mcpgateway.db import Resource as DbResource
+from mcpgateway.db import Tool as DbTool
+from mcpgateway.schemas import (
+    DynamicCatalogResponse,
+    DynamicRuleCreate,
+    DynamicRuleRead,
+    DynamicServerCreate,
+    DynamicServerRead,
+    DynamicServerUpdate,
+)
 from mcpgateway.services.logging_service import LoggingService
+from mcpgateway.services.semantic_search_service import get_semantic_search_service
+from mcpgateway.services.tag_service import TagService
 
 logging_service = LoggingService()
 logger = logging_service.get_logger(__name__)
+_tag_service = TagService()
+
+# Maps entity_type string → (ORM model class, name attribute on the model)
+_ENTITY_MODEL: Dict[str, type] = {
+    "tool": DbTool,
+    "resource": DbResource,
+    "prompt": DbPrompt,
+}
+
+# Tool uses 'original_name'; Resource and Prompt both use 'name'
+_ENTITY_NAME_ATTR: Dict[str, str] = {
+    "tool": "original_name",
+    "resource": "name",
+    "prompt": "name",
+}
+
+# Plural entity type strings expected by TagService
+_ENTITY_TYPE_PLURAL: Dict[str, str] = {
+    "tool": "tools",
+    "resource": "resources",
+    "prompt": "prompts",
+}
+
+
+class DynamicServerNotFoundError(Exception):
+    """Raised when a DynamicServer cannot be found by ID."""
 
 
 class DynamicServerService:
     """Service for managing Dynamic Servers in the catalog.
 
-    Provides CRUD operations for dynamic servers and their filtering rules.
-    Rule evaluation (tag/regex/LLM matching) is handled by a separate service.
+    Provides CRUD operations for dynamic servers and their filtering rules,
+    plus rule evaluation to compute server membership at query time. Rule
+    evaluation (tag/regex/LLM matching) runs on the given database session.
 
     Examples:
         >>> service = DynamicServerService()
         >>> isinstance(service, DynamicServerService)
         True
     """
+
+    # ------------------------------------------------------------------ #
+    #  Internal helpers                                                    #
+    # ------------------------------------------------------------------ #
 
     def _convert_to_read(self, server: DbDynamicServer) -> DynamicServerRead:
         """Map a DynamicServer ORM instance to a DynamicServerRead schema.
@@ -83,6 +134,10 @@ class DynamicServerService:
             created_at=server.created_at,
             created_by=server.created_by,
         )
+
+    # ------------------------------------------------------------------ #
+    #  CRUD operations                                                     #
+    # ------------------------------------------------------------------ #
 
     def create_dynamic_server(self, db: Session, data: DynamicServerCreate, user_ctx: Dict) -> DynamicServerRead:
         """Create a new dynamic server with its associated rules.
@@ -354,3 +409,236 @@ class DynamicServerService:
         db.delete(server)
         db.commit()
         logger.info(f"Deleted dynamic server: {server_id}")
+
+    # ------------------------------------------------------------------ #
+    #  Rule evaluation engine                                              #
+    # ------------------------------------------------------------------ #
+
+    async def _match_by_tag(self, db: Session, entity_type: str, tag_value: str) -> Set[str]:
+        """Return entity names whose tags JSON array contains ``tag_value``.
+
+        Delegates to :class:`~mcpgateway.services.tag_service.TagService` which
+        already handles the JSON-column contains query for all entity types.
+
+        Args:
+            db: Database session.
+            entity_type: One of ``"tool"``, ``"resource"``, ``"prompt"``.
+            tag_value: The tag string to match.
+
+        Returns:
+            Set of entity name strings that carry the tag.
+        """
+        plural = _ENTITY_TYPE_PLURAL.get(entity_type)
+        tagged = await _tag_service.get_entities_by_tag(db, tag_name=tag_value, entity_types=[plural] if plural else None)
+        return {e.name for e in tagged if e.type == entity_type}
+
+    async def _match_by_regex(self, db: Session, entity_type: str, pattern: str) -> Set[str]:
+        """Return entity names that fully match the compiled regex ``pattern``.
+
+        Fetches all enabled entities of the given type from the database and
+        applies ``re.fullmatch`` in Python — safe from SQL injection and
+        consistent across all database backends.
+
+        Args:
+            db: Database session.
+            entity_type: One of ``"tool"``, ``"resource"``, ``"prompt"``.
+            pattern: A Python regex pattern string.
+
+        Returns:
+            Set of entity name strings matching the pattern.
+
+        Raises:
+            ValueError: If the pattern is not a valid regular expression.
+        """
+        model = _ENTITY_MODEL[entity_type]
+        name_attr = _ENTITY_NAME_ATTR[entity_type]
+
+        try:
+            compiled = re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"Invalid regex pattern '{pattern}': {exc}") from exc
+
+        entities = db.execute(select(model).where(model.enabled.is_(True))).scalars().all()
+        return {getattr(e, name_attr) for e in entities if compiled.fullmatch(getattr(e, name_attr, "") or "")}
+
+    async def _match_by_llm(self, db: Session, entity_type: str, query: str) -> Set[str]:
+        """Return entity names semantically similar to ``query``.
+
+        For **tools** this calls the embedding-backed
+        :class:`~mcpgateway.services.semantic_search_service.SemanticSearchService`
+        which performs proper vector similarity search.
+
+        For **resources** and **prompts** — which are not yet indexed in the
+        vector store — this falls back to a case-insensitive substring match
+        (SQL ``ILIKE``) on the name column so that LLM rules still return
+        useful results.
+
+        Args:
+            db: Database session (required by vector search and ilike fallback).
+            entity_type: One of ``"tool"``, ``"resource"``, ``"prompt"``.
+            query: Natural-language query string.
+
+        Returns:
+            Set of entity name strings that match the query.
+        """
+        if entity_type == "tool":
+            semantic_service = get_semantic_search_service()
+            results = await semantic_service.search_tools(query=query, db=db, limit=50)
+            return {r.tool_name for r in results}
+
+        # Fallback: ilike for resource and prompt
+        model = _ENTITY_MODEL[entity_type]
+        name_attr = _ENTITY_NAME_ATTR[entity_type]
+        name_col = getattr(model, name_attr)
+        rows = db.execute(
+            select(model).where(model.enabled.is_(True)).where(name_col.ilike(f"%{query}%"))
+        ).scalars().all()
+        logger.warning(
+            "LLM rule on entity_type='%s' fell back to ilike match (no vector index). "
+            "Consider indexing %ss for proper semantic search.",
+            entity_type,
+            entity_type,
+        )
+        return {getattr(r, name_attr) for r in rows}
+
+    async def _evaluate_rules(
+        self,
+        db: Session,
+        rules: List[Union[DbDynamicRule, DynamicRuleCreate]],
+    ) -> Dict[str, List[str]]:
+        """Evaluate a list of rules and return matching entity names per type.
+
+        Each rule is evaluated independently; results within the same
+        ``entity_type`` bucket are **unioned** (OR semantics). An empty rule
+        list returns three empty lists.
+
+        Args:
+            db: Database session.
+            rules: Mixed list of ORM :class:`DbDynamicRule` instances or
+                   :class:`DynamicRuleCreate` Pydantic objects.
+
+        Returns:
+            Dict with keys ``"tools"``, ``"resources"``, ``"prompts"`` mapping
+            to sorted lists of unique matching entity name strings.
+        """
+        buckets: Dict[str, Set[str]] = {"tool": set(), "resource": set(), "prompt": set()}
+
+        for rule in rules:
+            entity_type = rule.entity_type
+            rule_type = rule.rule_type
+            value = rule.value
+
+            if entity_type not in buckets:
+                logger.warning("Unknown entity_type '%s' in rule — skipping.", entity_type)
+                continue
+
+            matched: Set[str] = set()
+            if rule_type == "tag":
+                matched = await self._match_by_tag(db, entity_type, value)
+            elif rule_type == "regex":
+                matched = await self._match_by_regex(db, entity_type, value)
+            elif rule_type == "llm":
+                matched = await self._match_by_llm(db, entity_type, value)
+            else:
+                logger.warning("Unknown rule_type '%s' — skipping.", rule_type)
+
+            buckets[entity_type] |= matched
+
+        return {
+            "tools": sorted(buckets["tool"]),
+            "resources": sorted(buckets["resource"]),
+            "prompts": sorted(buckets["prompt"]),
+        }
+
+    async def evaluate_catalog(self, db: Session, server_id: str) -> DynamicCatalogResponse:
+        """Evaluate rule-based membership for an existing dynamic server.
+
+        Loads the server + its rules, runs all rules, and returns the computed
+        tool/resource/prompt lists.
+
+        Args:
+            db: Database session.
+            server_id: The unique identifier of the server to evaluate.
+
+        Returns:
+            DynamicCatalogResponse: Matching entities grouped by type.
+
+        Raises:
+            HTTPException: 404 if the server does not exist.
+        """
+        server = db.execute(
+            select(DbDynamicServer)
+            .options(selectinload(DbDynamicServer.rules))
+            .where(DbDynamicServer.id == server_id)
+        ).scalar_one_or_none()
+
+        if not server:
+            raise HTTPException(status_code=404, detail=f"Dynamic server not found: {server_id}")
+
+        result = await self._evaluate_rules(db, server.rules or [])
+        logger.info(
+            "Evaluated catalog for server %s: %d tools, %d resources, %d prompts",
+            server_id,
+            len(result["tools"]),
+            len(result["resources"]),
+            len(result["prompts"]),
+        )
+        return DynamicCatalogResponse(
+            server_id=server_id,
+            server_name=server.name,
+            tools=result["tools"],
+            resources=result["resources"],
+            prompts=result["prompts"],
+            evaluated_at=datetime.now(tz=timezone.utc),
+        )
+
+    async def preview_catalog(
+        self,
+        db: Session,
+        rules: List[DynamicRuleCreate],
+    ) -> DynamicCatalogResponse:
+        """Dry-run rule evaluation without persisting any server.
+
+        Useful for letting callers test a rule set before committing it to the
+        database.
+
+        Args:
+            db: Database session (read-only from this method's perspective).
+            rules: Rule definitions to evaluate.
+
+        Returns:
+            DynamicCatalogResponse: Matching entities grouped by type.
+        """
+        result = await self._evaluate_rules(db, rules)
+        return DynamicCatalogResponse(
+            server_id="preview",
+            server_name="preview",
+            tools=result["tools"],
+            resources=result["resources"],
+            prompts=result["prompts"],
+            evaluated_at=datetime.now(tz=timezone.utc),
+        )
+
+
+# ------------------------------------------------------------------ #
+#  Module-level singleton                                              #
+# ------------------------------------------------------------------ #
+
+_dynamic_server_service: Optional[DynamicServerService] = None
+
+
+def get_dynamic_server_service() -> DynamicServerService:
+    """Return (or create) the module-level singleton DynamicServerService.
+
+    Returns:
+        DynamicServerService: The shared service instance.
+
+    Examples:
+        >>> svc = get_dynamic_server_service()
+        >>> isinstance(svc, DynamicServerService)
+        True
+    """
+    global _dynamic_server_service
+    if _dynamic_server_service is None:
+        _dynamic_server_service = DynamicServerService()
+    return _dynamic_server_service

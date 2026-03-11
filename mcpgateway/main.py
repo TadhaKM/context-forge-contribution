@@ -81,7 +81,7 @@ from mcpgateway.middleware.compression import SSEAwareCompressMiddleware
 from mcpgateway.middleware.correlation_id import CorrelationIDMiddleware
 from mcpgateway.middleware.http_auth_middleware import HttpAuthMiddleware
 from mcpgateway.middleware.protocol_version import MCPProtocolVersionMiddleware
-from mcpgateway.middleware.rbac import get_current_user_with_permissions, require_permission
+from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG, get_current_user_with_permissions, require_permission
 from mcpgateway.middleware.request_logging_middleware import RequestLoggingMiddleware
 from mcpgateway.middleware.security_headers import SecurityHeadersMiddleware
 from mcpgateway.middleware.token_scoping import token_scoping_middleware
@@ -107,6 +107,7 @@ from mcpgateway.schemas import (
     GatewayRefreshResponse,
     GatewayUpdate,
     JsonPathModifier,
+    MetricsResponse,
     PromptCreate,
     PromptExecuteArgs,
     PromptRead,
@@ -154,7 +155,7 @@ from mcpgateway.utils.passthrough_headers import set_global_passthrough_headers
 from mcpgateway.utils.redis_client import close_redis_client, get_redis_client
 from mcpgateway.utils.redis_isready import wait_for_redis_ready
 from mcpgateway.utils.retry_manager import ResilientHttpClient
-from mcpgateway.utils.verify_credentials import require_docs_auth_override, verify_jwt_token
+from mcpgateway.utils.verify_credentials import require_admin_auth, require_docs_auth_override, verify_jwt_token
 from mcpgateway.validation.jsonrpc import JSONRPCError
 
 # Import the admin routes from the new module
@@ -577,12 +578,17 @@ async def _ensure_rpc_permission(user, db: Session, permission: str, method: str
     if request is not None:
         scoped = _extract_scoped_permissions(request)
         if scoped is not None and "*" not in scoped and permission not in scoped:
-            raise JSONRPCError(-32003, f"Insufficient permissions. Required: {permission}", {"method": method})
+            logger.warning("RPC permission denied (token scope): method=%s, required=%s", method, permission)
+            raise JSONRPCError(-32003, _ACCESS_DENIED_MSG, {"method": method})
 
     # Layer 2: RBAC check
+    # Session tokens have no explicit team_id, so check across all team-scoped roles.
+    # Mirrors the @require_permission decorator's check_any_team fallback (rbac.py:562-576).
+    check_any_team = isinstance(user, dict) and user.get("token_use") == "session"
     checker = PermissionChecker(_build_rpc_permission_user(user, db))
-    if not await checker.has_permission(permission):
-        raise JSONRPCError(-32003, f"Insufficient permissions. Required: {permission}", {"method": method})
+    if not await checker.has_permission(permission, check_any_team=check_any_team):
+        logger.warning("RPC permission denied (RBAC): method=%s, required=%s", method, permission)
+        raise JSONRPCError(-32003, _ACCESS_DENIED_MSG, {"method": method})
 
 
 def _enforce_scoped_resource_access(request: Request, db: Session, user, resource_path: str) -> None:
@@ -612,7 +618,8 @@ def _enforce_scoped_resource_access(request: Request, db: Session, user, resourc
         db=db,
         _user_email=scoped_user_email,
     ):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied for requested resource")
+        logger.warning("Scoped resource access denied: user=%s, resource=%s", scoped_user_email, resource_path)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_ACCESS_DENIED_MSG)
 
 
 async def _assert_session_owner_or_admin(request: Request, user, session_id: str) -> None:
@@ -2222,6 +2229,34 @@ def decode_html_entities(value: str) -> str:
 
 jinja_env.filters["decode_html"] = decode_html_entities
 
+
+def tojson_attr(value: object) -> str:
+    """JSON-encode a value for safe use inside double-quoted HTML attributes.
+
+    Unlike the built-in ``|tojson`` filter (which returns ``Markup``, bypassing
+    autoescape), this filter returns a plain ``str``.  Jinja2 autoescape then
+    HTML-encodes the ``"`` characters to ``&quot;``, keeping the enclosing
+    ``"``-delimited HTML attribute intact.  The browser decodes the entities
+    back to ``"`` before passing the value to the JS engine.
+
+    Use ``|tojson_attr`` for inline event handlers (``onclick``, ``onsubmit``).
+    Use the built-in ``|tojson`` for ``<script>`` blocks (where ``Markup`` is fine).
+
+    Args:
+        value: Any JSON-serialisable object.
+
+    Returns:
+        Plain string with JSON content (autoescape will HTML-encode it).
+    """
+    s = orjson.dumps(value, default=str).decode()
+    # Same HTML-safety replacements as Jinja2's htmlsafe_json_dumps,
+    # but we return a plain str so autoescape encodes the remaining `"`.
+    s = s.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e").replace("'", "\\u0027")
+    return s
+
+
+jinja_env.filters["tojson_attr"] = tojson_attr
+
 templates = Jinja2Templates(env=jinja_env)
 if not settings.templates_auto_reload:
     logger.info("🎨 Template auto-reload disabled (production mode)")
@@ -2773,10 +2808,7 @@ async def list_servers(
     )
 
     if include_pagination:
-        payload = {"servers": [server.model_dump(by_alias=True) for server in data]}
-        if next_cursor:
-            payload["nextCursor"] = next_cursor
-        return payload
+        return CursorPaginatedServersResponse.model_construct(servers=data, next_cursor=next_cursor)
     return data
 
 
@@ -3126,7 +3158,7 @@ async def sse_endpoint(request: Request, server_id: str, user=Depends(get_curren
 
         # CRITICAL: Create and register respond task BEFORE create_sse_response (Finding 1 fix)
         # This ensures the task exists when disconnect callback runs, preventing orphaned tasks
-        respond_task = asyncio.create_task(session_registry.respond(server_id, user_with_token, session_id=transport.session_id, base_url=base_url))
+        respond_task = asyncio.create_task(session_registry.respond(server_id, user_with_token, session_id=transport.session_id))
         session_registry.register_respond_task(transport.session_id, respond_task)
 
         try:
@@ -3490,10 +3522,7 @@ async def list_a2a_agents(
     )
 
     if include_pagination:
-        payload = {"agents": [agent.model_dump(by_alias=True) for agent in data]}
-        if next_cursor:
-            payload["nextCursor"] = next_cursor
-        return payload
+        return CursorPaginatedA2AAgentsResponse.model_construct(agents=data, next_cursor=next_cursor)
     return data
 
 
@@ -3962,10 +3991,7 @@ async def list_tools(
 
     if apijsonpath is None:
         if include_pagination:
-            payload = {"tools": [tool.model_dump(by_alias=True) for tool in data]}
-            if next_cursor:
-                payload["nextCursor"] = next_cursor
-            return payload
+            return CursorPaginatedToolsResponse.model_construct(tools=data, next_cursor=next_cursor)
         return data
 
     tools_dict_list = [tool.to_dict(use_alias=True) for tool in data]
@@ -4590,10 +4616,7 @@ async def list_resources(
     db.close()
 
     if include_pagination:
-        payload = {"resources": [resource.model_dump(by_alias=True) if hasattr(resource, "model_dump") else resource for resource in data]}
-        if next_cursor:
-            payload["nextCursor"] = next_cursor
-        return payload
+        return CursorPaginatedResourcesResponse.model_construct(resources=data, next_cursor=next_cursor)
     return data
 
 
@@ -5076,10 +5099,7 @@ async def list_prompts(
     db.close()
 
     if include_pagination:
-        payload = {"prompts": [prompt.model_dump(by_alias=True) if hasattr(prompt, "model_dump") else prompt for prompt in data]}
-        if next_cursor:
-            payload["nextCursor"] = next_cursor
-        return payload
+        return CursorPaginatedPromptsResponse.model_construct(prompts=data, next_cursor=next_cursor)
     return data
 
 
@@ -5567,10 +5587,7 @@ async def list_gateways(
     db.close()
 
     if include_pagination:
-        payload = {"gateways": [gateway.model_dump(by_alias=True) for gateway in data]}
-        if next_cursor:
-            payload["nextCursor"] = next_cursor
-        return payload
+        return CursorPaginatedGatewaysResponse.model_construct(gateways=data, next_cursor=next_cursor)
     return data
 
 
@@ -6145,6 +6162,16 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
         if method == "initialize":
             # Extract session_id from params or query string (for capability tracking)
             init_session_id = params.get("session_id") or params.get("sessionId") or request.query_params.get("session_id")
+            requester_email, requester_is_admin = _get_request_identity(request, user)
+
+            if init_session_id:
+                effective_owner = await session_registry.claim_session_owner(init_session_id, requester_email)
+                if effective_owner is None:
+                    raise JSONRPCError(-32003, _ACCESS_DENIED_MSG, {"method": method})
+
+                if effective_owner and not requester_is_admin and requester_email != effective_owner:
+                    raise JSONRPCError(-32003, _ACCESS_DENIED_MSG, {"method": method})
+
             # Pass server_id to advertise OAuth capability if configured per RFC 9728
             result = await session_registry.handle_initialize_logic(body.get("params", {}), session_id=init_session_id, server_id=server_id)
             if hasattr(result, "model_dump"):
@@ -6341,7 +6368,10 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             # Get user email for subscriber ID
             user_email = get_user_email(user)
             subscription = ResourceSubscription(uri=uri, subscriber_id=user_email)
-            await resource_service.subscribe_resource(db, subscription)
+            try:
+                await resource_service.subscribe_resource(db, subscription, user_email=access_user_email, token_teams=access_token_teams)
+            except PermissionError:
+                raise JSONRPCError(-32003, _ACCESS_DENIED_MSG, {"method": method})
             db.commit()
             db.close()
             result = {}
@@ -6536,6 +6566,7 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
                 db,
                 user_email=user_email_rpc,
                 token_teams=token_teams_rpc,
+                server_id=server_id,
             )
             db.commit()
             db.close()
@@ -6748,6 +6779,94 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
         }
 
 
+_WS_RELAY_REQUIRED_PERMISSIONS = [
+    "tools.read",
+    "tools.execute",
+    "resources.read",
+    "prompts.read",
+    "servers.use",
+    "a2a.read",
+]
+
+
+def _get_websocket_bearer_token(websocket: WebSocket) -> Optional[str]:
+    """Extract bearer token from WebSocket Authorization headers.
+
+    Args:
+        websocket: Incoming WebSocket connection.
+
+    Returns:
+        Bearer token value when present, otherwise None.
+    """
+    return extract_websocket_bearer_token(
+        getattr(websocket, "query_params", {}),
+        getattr(websocket, "headers", {}),
+        query_param_warning="WebSocket authentication token passed via query parameter",
+    )
+
+
+async def _authenticate_websocket_user(websocket: WebSocket) -> tuple[Optional[str], Optional[str]]:
+    """Authenticate and authorize a WebSocket relay connection.
+
+    Args:
+        websocket: Incoming WebSocket connection.
+
+    Returns:
+        A tuple of `(auth_token, proxy_user)` where each value may be None.
+
+    Raises:
+        HTTPException: If authentication fails or required permissions are missing.
+    """
+    auth_required = settings.mcp_client_auth_enabled or settings.auth_required
+    auth_token = _get_websocket_bearer_token(websocket)
+    proxy_user: Optional[str] = None
+    user_context: Optional[dict[str, Any]] = None
+
+    # JWT authentication path
+    if auth_token:
+        credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=auth_token)
+        try:
+            user = await get_current_user(credentials, request=websocket)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication failed") from exc
+        user_context = {
+            "email": user.email,
+            "full_name": user.full_name,
+            "is_admin": user.is_admin,
+            "ip_address": websocket.client.host if websocket.client else None,
+            "user_agent": websocket.headers.get("user-agent"),
+            "team_id": getattr(websocket.state, "team_id", None),
+            "token_teams": getattr(websocket.state, "token_teams", None),
+            "token_use": getattr(websocket.state, "token_use", None),
+        }
+    # Proxy authentication path (only valid when MCP client auth is disabled)
+    elif is_proxy_auth_trust_active(settings):
+        proxy_user = websocket.headers.get(settings.proxy_user_header)
+        if proxy_user:
+            user_context = {
+                "email": proxy_user,
+                "full_name": proxy_user,
+                "is_admin": False,
+                "ip_address": websocket.client.host if websocket.client else None,
+                "user_agent": websocket.headers.get("user-agent"),
+            }
+        elif auth_required:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    elif auth_required:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+    # RBAC gate: require at least one MCP interaction permission before allowing WS relay access
+    if user_context:
+        checker = PermissionChecker(user_context)
+        if not await checker.has_any_permission(_WS_RELAY_REQUIRED_PERMISSIONS):
+            logger.warning("WebSocket relay permission denied: user=%s", user_context.get("email"))
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_ACCESS_DENIED_MSG)
+
+    return auth_token, proxy_user
+
+
 @utility_router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     """
@@ -6907,7 +7026,7 @@ async def utility_sse_endpoint(request: Request, user=Depends(get_current_user_w
         user_with_token["is_admin"] = is_admin  # Preserve admin status for fallback token
 
         # Create respond task and register for cancellation on disconnect
-        respond_task = asyncio.create_task(session_registry.respond(None, user_with_token, session_id=transport.session_id, base_url=base_url))
+        respond_task = asyncio.create_task(session_registry.respond(None, user_with_token, session_id=transport.session_id))
         session_registry.register_respond_task(transport.session_id, respond_task)
 
         try:
@@ -7006,9 +7125,9 @@ async def set_log_level(request: Request, user=Depends(get_current_user_with_per
 ####################
 # Metrics          #
 ####################
-@metrics_router.get("", response_model=dict)
+@metrics_router.get("", response_model=MetricsResponse)
 @require_permission("admin.metrics")
-async def get_metrics(db: Session = Depends(get_db), user=Depends(get_current_user_with_permissions)) -> dict:
+async def get_metrics(db: Session = Depends(get_db), user=Depends(get_current_user_with_permissions)) -> MetricsResponse:
     """
     Retrieve aggregated metrics for all entity types (Tools, Resources, Servers, Prompts, A2A Agents).
 
@@ -7017,7 +7136,7 @@ async def get_metrics(db: Session = Depends(get_db), user=Depends(get_current_us
         user: Authenticated user
 
     Returns:
-        A dictionary with keys for each entity type and their aggregated metrics.
+        A MetricsResponse with keys for each entity type and their aggregated metrics.
     """
     logger.debug(f"User {user} requested aggregated metrics")
     tool_metrics = await tool_service.aggregate_metrics(db)
@@ -7025,19 +7144,17 @@ async def get_metrics(db: Session = Depends(get_db), user=Depends(get_current_us
     server_metrics = await server_service.aggregate_metrics(db)
     prompt_metrics = await prompt_service.aggregate_metrics(db)
 
-    metrics_result = {
+    kwargs = {
         "tools": tool_metrics,
         "resources": resource_metrics,
         "servers": server_metrics,
         "prompts": prompt_metrics,
     }
 
-    # Include A2A metrics only if A2A features are enabled
     if a2a_service and settings.mcpgateway_a2a_metrics_enabled:
-        a2a_metrics = await a2a_service.aggregate_metrics(db)
-        metrics_result["a2a_agents"] = a2a_metrics
+        kwargs["a2a_agents"] = await a2a_service.aggregate_metrics(db)
 
-    return metrics_result
+    return MetricsResponse(**kwargs)
 
 
 @metrics_router.post("/reset", response_model=dict)
@@ -7172,12 +7289,13 @@ async def readiness_check():
 
 
 @app.get("/health/security", tags=["health"])
-async def security_health(request: Request):
+async def security_health(request: Request, _user=Depends(require_admin_auth)):  # pylint: disable=unused-argument
     """
-    Get the security configuration health status.
+    Get the security configuration health status (admin only).
 
     Args:
-        request (Request): The incoming HTTP request containing headers for authentication.
+        request (Request): The incoming HTTP request.
+        _user: Authenticated admin user (injected by require_admin_auth).
 
     Returns:
         dict: A dictionary containing the overall security health status, score,
@@ -7217,8 +7335,8 @@ async def security_health(request: Request):
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
-    # Include warnings only if authenticated or in dev mode
-    if settings.dev_mode:
+    # Include warnings for admin users
+    if security_status["warnings"]:
         response["warnings"] = security_status["warnings"]
 
     return response
@@ -7893,7 +8011,7 @@ else:
             dict: API info with app name, version, and UI/admin API status.
         """
         logger.info("UI disabled, serving API info at root path")
-        return {"name": settings.app_name, "version": __version__, "description": f"{settings.app_name} API - UI is disabled", "ui_enabled": False, "admin_api_enabled": ADMIN_API_ENABLED}
+        return {"name": settings.app_name, "description": f"{settings.app_name} API"}
 
 
 # Expose some endpoints at the root level as well

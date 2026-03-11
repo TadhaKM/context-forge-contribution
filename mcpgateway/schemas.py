@@ -30,7 +30,7 @@ from urllib.parse import urlparse
 
 # Third-Party
 import orjson
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator, model_validator, SecretStr, ValidationInfo
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator, model_serializer, model_validator, SecretStr, ValidationInfo
 
 # First-Party
 from mcpgateway.common.models import Annotations, ImageContent
@@ -247,6 +247,60 @@ class A2AAgentMetrics(BaseModelWithConfigDict):
     last_execution_time: Optional[datetime] = Field(None, description="Timestamp of the most recent interaction")
 
 
+class A2AAgentAggregateMetrics(BaseModelWithConfigDict):
+    """
+    Represents aggregated metrics for all A2A agents in the system.
+
+    This model is used for the /metrics endpoint to provide system-wide A2A agent statistics
+    with consistent camelCase field naming.
+
+    Attributes:
+        total_agents (int): Total number of A2A agents registered.
+        active_agents (int): Number of currently active A2A agents.
+        total_interactions (int): Total number of agent interactions.
+        successful_interactions (int): Number of successful agent interactions.
+        failed_interactions (int): Number of failed agent interactions.
+        success_rate (float): Success rate as a percentage (0-100).
+        avg_response_time (float): Average response time in seconds.
+        min_response_time (float): Minimum response time in seconds.
+        max_response_time (float): Maximum response time in seconds.
+    """
+
+    total_agents: int = Field(..., description="Total number of A2A agents registered")
+    active_agents: int = Field(..., description="Number of currently active A2A agents")
+    total_interactions: int = Field(..., description="Total number of agent interactions")
+    successful_interactions: int = Field(..., description="Number of successful agent interactions")
+    failed_interactions: int = Field(..., description="Number of failed agent interactions")
+    success_rate: float = Field(..., description="Success rate as a percentage (0-100)")
+    avg_response_time: float = Field(..., description="Average response time in seconds")
+    min_response_time: float = Field(..., description="Minimum response time in seconds")
+    max_response_time: float = Field(..., description="Maximum response time in seconds")
+
+
+class MetricsResponse(BaseModelWithConfigDict):
+    """
+    Response model for the aggregated metrics endpoint.
+
+    Contains metrics for all entity types with consistent camelCase field names.
+    When A2A metrics are disabled, the a2a_agents key is omitted entirely
+    to preserve backwards compatibility with existing consumers.
+    """
+
+    tools: ToolMetrics
+    resources: ResourceMetrics
+    servers: ServerMetrics
+    prompts: PromptMetrics
+    a2a_agents: Optional[A2AAgentAggregateMetrics] = None
+
+    @model_serializer(mode="wrap")
+    def _exclude_none_a2a(self, handler):
+        result = handler(self)
+        if self.a2a_agents is None:
+            result.pop("a2aAgents", None)
+            result.pop("a2a_agents", None)
+        return result
+
+
 # --- JSON Path API modifier Schema
 
 
@@ -274,8 +328,9 @@ class AuthenticationValues(BaseModelWithConfigDict):
     username: Optional[str] = Field("", description="Username for basic authentication")
     password: Optional[str] = Field("", description="Password for basic authentication")
     token: Optional[str] = Field("", description="Bearer token for authentication")
-    auth_header_key: Optional[str] = Field("", description="Key for custom headers authentication")
-    auth_header_value: Optional[str] = Field("", description="Value for custom headers authentication")
+    auth_header_key: Optional[str] = Field("", description="Key for custom headers authentication (legacy single header)")
+    auth_header_value: Optional[str] = Field("", description="Value for custom headers authentication (legacy single header)")
+    authHeaders: Optional[List[Dict[str, str]]] = Field(None, alias="authHeaders", description="List of custom headers for authentication (multi-header format)")  # noqa: N815
 
 
 class ToolCreate(BaseModel):
@@ -878,7 +933,7 @@ class ToolUpdate(BaseModelWithConfigDict):
     auth: Optional[AuthenticationValues] = Field(None, description="Authentication credentials (Basic or Bearer Token or custom headers) if required")
     gateway_id: Optional[str] = Field(None, description="id of gateway for the tool")
     tags: Optional[List[str]] = Field(None, description="Tags for categorizing the tool")
-    visibility: Optional[str] = Field(default="public", description="Visibility level: private, team, or public")
+    visibility: Optional[Literal["private", "team", "public"]] = Field(None, description="Visibility level: private, team, or public")
 
     # Passthrough REST fields
     base_url: Optional[str] = Field(None, description="Base URL for REST passthrough")
@@ -2831,7 +2886,7 @@ class GatewayCreate(BaseModel):
 
             if hostname not in settings.insecure_queryparam_auth_allowed_hosts:
                 allowed = ", ".join(settings.insecure_queryparam_auth_allowed_hosts)
-                raise ValueError(f"Host '{hostname}' is not in the allowed hosts for query parameter auth. " f"Allowed hosts: {allowed}")
+                raise ValueError(f"Host '{hostname}' is not in the allowed hosts for query parameter auth. Allowed hosts: {allowed}")
 
         return self
 
@@ -4638,7 +4693,7 @@ class A2AAgentCreate(BaseModel):
 
             if hostname_lower not in settings.insecure_queryparam_auth_allowed_hosts:
                 allowed = ", ".join(settings.insecure_queryparam_auth_allowed_hosts)
-                raise ValueError(f"Host '{hostname}' is not in the allowed hosts for query parameter auth. " f"Allowed hosts: {allowed}")
+                raise ValueError(f"Host '{hostname}' is not in the allowed hosts for query parameter auth. Allowed hosts: {allowed}")
 
         return self
 
@@ -5485,6 +5540,14 @@ class EmailUserResponse(BaseModel):
         Returns:
             EmailUserResponse: Response schema instance
         """
+        is_locked = user.is_account_locked()
+        locked_until_raw = getattr(user, "locked_until", None)
+        locked_until = locked_until_raw if isinstance(locked_until_raw, datetime) else None
+        failed_attempts_raw = getattr(user, "failed_login_attempts", 0)
+        try:
+            failed_attempts = int(failed_attempts_raw or 0)
+        except (TypeError, ValueError):
+            failed_attempts = 0
         return cls(
             email=user.email,
             full_name=user.full_name,
@@ -5495,6 +5558,9 @@ class EmailUserResponse(BaseModel):
             last_login=user.last_login,
             email_verified=user.is_email_verified(),
             password_change_required=user.password_change_required,
+            failed_login_attempts=failed_attempts,
+            locked_until=locked_until,
+            is_locked=is_locked,
         )
 
 

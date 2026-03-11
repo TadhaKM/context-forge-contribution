@@ -122,8 +122,8 @@ curl -X POST -H "Authorization: Bearer $MCPGATEWAY_BEARER_TOKEN" \
       "logging": {}
     },
     "serverInfo": {
-      "name": "MCP_Gateway",
-      "version": "1.0.0-RC-1"
+      "name": "ContextForge",
+      "version": "1.0.0-RC-2"
     },
     "instructions": "MCP Gateway providing federated tools, resources and prompts. Use /admin interface for configuration."
   }
