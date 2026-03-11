@@ -896,6 +896,22 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
     await init_llmchat_redis()
 
+    # Initialize trending analytics background task
+    if settings.trending_enabled:
+        try:
+            # First-Party
+            from mcpgateway.routers.trending_router import init_trending_redis  # pylint: disable=import-outside-toplevel
+            from mcpgateway.services.trending_service import start_trending_background_task  # pylint: disable=import-outside-toplevel
+
+            init_trending_redis(redis_client)
+            await start_trending_background_task(
+                redis_client=redis_client,
+                interval=settings.trending_background_interval_seconds,
+            )
+            logger.info("Trending analytics background task started")
+        except Exception as e:
+            logger.warning(f"Failed to start trending analytics: {e}")
+
     # Initialize observability (Phoenix tracing)
     init_telemetry()
     logger.info("Observability initialized")
@@ -1162,6 +1178,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
             metrics_cleanup_service = get_metrics_cleanup_service()
             services_to_shutdown.insert(2, metrics_cleanup_service)
+
+        # Stop trending background task
+        if settings.trending_enabled:
+            try:
+                # First-Party
+                from mcpgateway.services.trending_service import stop_trending_background_task  # pylint: disable=import-outside-toplevel
+
+                await stop_trending_background_task()
+                logger.info("Trending analytics background task stopped")
+            except Exception as e:
+                logger.warning(f"Failed to stop trending background task: {e}")
 
         await shutdown_services(services_to_shutdown)
 
@@ -7747,6 +7774,17 @@ app.include_router(metrics_router)
 app.include_router(tag_router)
 app.include_router(export_import_router)
 app.include_router(meta_router)
+
+# Include trending analytics router if enabled
+if settings.trending_enabled:
+    try:
+        # First-Party
+        from mcpgateway.routers.trending_router import router as trending_router  # pylint: disable=import-outside-toplevel
+
+        app.include_router(trending_router)
+        logger.info("Trending analytics router included")
+    except ImportError as e:
+        logger.warning(f"Failed to import trending router: {e}")
 
 # Include log search router if structured logging is enabled
 if getattr(settings, "structured_logging_enabled", True):

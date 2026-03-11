@@ -1248,6 +1248,13 @@ class Settings(BaseSettings):
     metrics_delete_raw_after_rollup: bool = Field(default=True, description="Delete raw metrics after hourly rollup exists (recommended for production)")
     metrics_delete_raw_after_rollup_hours: int = Field(default=1, ge=1, le=8760, description="Hours to retain raw metrics when hourly rollup exists")
 
+    # Trending Analytics Configuration
+    trending_enabled: bool = Field(default=True, description="Enable trending tools analytics engine")
+    trending_cache_ttl_seconds: int = Field(default=300, ge=60, le=600, description="TTL for cached trending results in seconds")
+    trending_background_interval_seconds: int = Field(default=300, ge=60, le=3600, description="Seconds between background trending recalculations")
+    trending_new_tools_days: int = Field(default=7, ge=1, le=30, description="Days to surface newly added tools")
+    trending_default_limit: int = Field(default=5, ge=1, le=50, description="Default number of trending tools to return")
+
     # Auth Cache Configuration (reduces DB queries during authentication)
     auth_cache_enabled: bool = Field(default=True, description="Enable Redis/in-memory caching for authentication data (user, team, revocation)")
     auth_cache_user_ttl: int = Field(default=60, ge=10, le=300, description="TTL in seconds for cached user data")
