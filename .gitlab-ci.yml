@@ -40,6 +40,7 @@ variables:
   PYTHONUNBUFFERED: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   UV_VERSION: "0.9.2"
+  UV_SKIP_WHEEL_FILENAME_CHECK: "1"
 
 # Cache configuration
 cache:
