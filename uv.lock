@@ -3502,7 +3502,7 @@ redis-pure = [
     { name = "redis" },
 ]
 templating = [
-    { name = "copier" },
+    { name = "cookiecutter" },
 ]
 toolops = [
     { name = "agent-lifecycle-toolkit" },
