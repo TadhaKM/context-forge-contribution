@@ -7788,6 +7788,16 @@ else:
 
 app.include_router(well_known_router)
 
+# Include Personalized Recommendations router
+try:
+    # First-Party
+    from mcpgateway.routers.recommendations_router import router as recommendations_router
+
+    app.include_router(recommendations_router)
+    logger.info("Personalized recommendations router included")
+except ImportError as e:
+    logger.warning(f"Recommendations router not available: {e}")
+
 # Include Email Authentication router if enabled
 if settings.email_auth_enabled:
     try:
