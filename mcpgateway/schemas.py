@@ -7853,6 +7853,63 @@ class SemanticSearchResponse(BaseModelWithConfigDict):
     total_results: int = Field(..., ge=0, description="Total number of results returned")
 
 
+# --- Context-Aware Recommender Schemas ---
+
+
+class ConversationContext(BaseModelWithConfigDict):
+    """Extracted context from a user's recent conversation history."""
+
+    intent: str = Field(..., description="Classified task intent (search, analysis, transformation, visualization, deployment, debugging)")
+    embedding: List[float] = Field(..., description="Embedding vector of concatenated conversation messages")
+    mentioned_tools: List[str] = Field(..., description="Tool names explicitly mentioned in the conversation")
+    confidence: float = Field(..., ge=0.0, le=1.0, description="Confidence score for the intent classification")
+
+
+class WorkflowRecommendation(BaseModelWithConfigDict):
+    """A tool recommendation derived from workflow co-occurrence patterns."""
+
+    tool_name: str = Field(..., description="Name of the recommended tool")
+    description: Optional[str] = Field(None, description="Tool description")
+    score: float = Field(..., ge=0.0, le=1.0, description="Normalised co-occurrence score")
+    explanation: str = Field(..., description="Human-readable explanation, e.g. 'Often used with tool_x'")
+
+
+class TimeRecommendation(BaseModelWithConfigDict):
+    """A tool recommendation derived from time-based usage patterns."""
+
+    tool_name: str = Field(..., description="Name of the recommended tool")
+    description: Optional[str] = Field(None, description="Tool description")
+    score: float = Field(..., ge=0.0, le=1.0, description="Normalised temporal frequency score")
+    explanation: str = Field(..., description="Human-readable explanation, e.g. 'Frequently used on Monday mornings'")
+
+
+class ToolRecommendation(BaseModelWithConfigDict):
+    """A unified tool recommendation aggregated from all signals."""
+
+    tool_name: str = Field(..., description="Name of the recommended tool")
+    description: Optional[str] = Field(None, description="Tool description")
+    score: float = Field(..., ge=0.0, le=1.0, description="Aggregated recommendation score across all signals")
+    reasons: List[str] = Field(..., description="List of human-readable explanations from contributing signals")
+    signals: Dict[str, float] = Field(..., description="Per-signal score breakdown, e.g. {'conversation': 0.8, 'workflow': 0.6, 'time': 0.0}")
+
+
+class RecommendationResponse(BaseModelWithConfigDict):
+    """Response schema for the context-aware tool recommendation endpoint."""
+
+    recommendations: List[ToolRecommendation] = Field(..., description="Ranked list of recommended tools")
+    user_id: str = Field(..., description="User ID the recommendations were generated for")
+    intent: Optional[str] = Field(None, description="Classified intent extracted from conversation context")
+    total_results: int = Field(..., ge=0, description="Total number of recommendations returned")
+
+
+class RecommendationRequest(BaseModelWithConfigDict):
+    """Request schema for the context-aware tool recommendation endpoint."""
+
+    user_id: str = Field(..., description="User ID to generate recommendations for")
+    recent_tools: List[str] = Field(default_factory=list, description="Names of tools recently used by the user")
+    limit: int = Field(default=10, ge=1, le=50, description="Maximum number of recommendations to return")
+
+
 # --- Dynamic Server Schemas ---
 
 
