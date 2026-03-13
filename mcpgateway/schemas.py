@@ -7856,15 +7856,6 @@ class SemanticSearchResponse(BaseModelWithConfigDict):
 # --- Context-Aware Recommender Schemas ---
 
 
-class ConversationContext(BaseModelWithConfigDict):
-    """Extracted context from a user's recent conversation history."""
-
-    intent: str = Field(..., description="Classified task intent (search, analysis, transformation, visualization, deployment, debugging)")
-    embedding: List[float] = Field(..., description="Embedding vector of concatenated conversation messages")
-    mentioned_tools: List[str] = Field(..., description="Tool names explicitly mentioned in the conversation")
-    confidence: float = Field(..., ge=0.0, le=1.0, description="Confidence score for the intent classification")
-
-
 class WorkflowRecommendation(BaseModelWithConfigDict):
     """A tool recommendation derived from workflow co-occurrence patterns."""
 
@@ -7898,7 +7889,6 @@ class RecommendationResponse(BaseModelWithConfigDict):
 
     recommendations: List[ToolRecommendation] = Field(..., description="Ranked list of recommended tools")
     user_id: str = Field(..., description="User ID the recommendations were generated for")
-    intent: Optional[str] = Field(None, description="Classified intent extracted from conversation context")
     total_results: int = Field(..., ge=0, description="Total number of recommendations returned")
 
 
