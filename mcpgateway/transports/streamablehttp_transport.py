@@ -96,6 +96,8 @@ user_context_var: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVa
 # Meta-server context: stores server_type for the current request
 server_type_var: contextvars.ContextVar[str] = contextvars.ContextVar("server_type", default="standard")
 hide_underlying_tools_var: contextvars.ContextVar[bool] = contextvars.ContextVar("hide_underlying_tools", default=True)
+# OAuth enforcement tracking: caches whether OAuth was checked for the current request
+_oauth_checked_var: contextvars.ContextVar[bool] = contextvars.ContextVar("oauth_checked", default=False)
 
 # ------------------------------ Event store ------------------------------
 

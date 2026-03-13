@@ -1273,6 +1273,39 @@ class EmailAuthService:
             logger.error(f"Error deactivating user {email}: {e}")
             raise
 
+    async def unlock_user_account(self, email: str) -> EmailUser:
+        """Clear account lock state for a user.
+
+        Args:
+            email: User's email address
+
+        Returns:
+            EmailUser: Updated user object
+
+        Raises:
+            ValueError: If user doesn't exist
+        """
+        try:
+            stmt = select(EmailUser).where(EmailUser.email == email)
+            result = self.db.execute(stmt)
+            user = result.scalar_one_or_none()
+
+            if not user:
+                raise ValueError(f"User {email} not found")
+
+            user.reset_failed_attempts()
+            user.updated_at = datetime.now(timezone.utc)
+
+            self.db.commit()
+
+            logger.info(f"User {email} unlocked")
+            return user
+
+        except Exception as e:
+            self.db.rollback()
+            logger.error(f"Error unlocking user {email}: {e}")
+            raise
+
     async def delete_user(self, email: str) -> bool:
         """Delete a user account permanently.
 

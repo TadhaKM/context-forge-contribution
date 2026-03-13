@@ -1133,6 +1133,7 @@ class SessionRegistry(SessionBackend):
         server_id: Optional[str],
         user: Dict[str, Any],
         session_id: str,
+        base_url: Optional[str] = None,
     ) -> None:
         """Process and respond to broadcast messages for a session.
 
@@ -1150,6 +1151,7 @@ class SessionRegistry(SessionBackend):
             server_id: Optional server identifier for scoped operations.
             user: User information including authentication token.
             session_id: Session identifier to respond for.
+            base_url: Optional base URL accepted for backward compatibility.
 
         Raises:
             asyncio.CancelledError: When the respond task is cancelled (e.g., on session removal).
@@ -1163,6 +1165,10 @@ class SessionRegistry(SessionBackend):
             >>> user = {'token': 'test-token'}
             >>> # asyncio.run(reg.respond(None, user, 'session-id'))
         """
+
+        if base_url is not None:
+            logger.debug("Ignoring deprecated respond(base_url=...) argument for session %s", session_id)
+            return
 
         if self._backend == "none":
             pass

@@ -24,7 +24,7 @@ import binascii
 from collections import defaultdict
 import csv
 from datetime import datetime, timedelta, timezone
-from functools import wraps
+from functools import lru_cache, wraps
 import html
 import io
 import logging
@@ -32,6 +32,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import tempfile
 import time
 from typing import Any
@@ -133,6 +134,7 @@ from mcpgateway.services.logging_service import LoggingService
 from mcpgateway.services.mcp_session_pool import get_mcp_session_pool
 from mcpgateway.services.oauth_manager import OAuthManager
 from mcpgateway.services.performance_service import get_performance_service
+from mcpgateway.services.permission_service import PermissionService
 from mcpgateway.services.plugin_service import get_plugin_service
 from mcpgateway.services.prompt_service import PromptNameConflictError, PromptNotFoundError, PromptService
 from mcpgateway.services.resource_service import ResourceNotFoundError, ResourceService, ResourceURIConflictError
@@ -1026,6 +1028,37 @@ def _clear_admin_csrf_cookie(request: Request, response: Response) -> None:
         httponly=False,
         samesite="strict",
     )
+
+
+@lru_cache(maxsize=1)
+def load_sri_hashes() -> dict[str, str]:
+    """Load cached SRI hashes for admin UI assets.
+
+    Returns:
+        Mapping of asset names to SRI hash values. Returns an empty mapping if
+        the file is missing or unreadable.
+    """
+    sri_hashes_path = Path(__file__).with_name("sri_hashes.json")
+    try:
+        with sri_hashes_path.open("r", encoding="utf-8") as sri_file:
+            payload = orjson.loads(sri_file.read())
+        if not isinstance(payload, dict):
+            return {}
+        return {str(key): str(value) for key, value in payload.items()}
+    except (FileNotFoundError, PermissionError, OSError, orjson.JSONDecodeError) as exc:
+        LOGGER.debug("Unable to load SRI hashes from %s: %s", sri_hashes_path, exc)
+        return {}
+
+
+def _enforce_public_visibility_policy(visibility: str, team_id: Optional[str]) -> None:
+    """Reject team-scoped public visibility when disabled by configuration."""
+    if visibility == "public" and team_id and not getattr(settings, "allow_public_visibility", True):
+        raise HTTPException(status_code=422, detail="Public visibility is disabled for team-scoped items")
+
+
+def _normalize_search_query(query: Optional[str]) -> str:
+    """Normalize admin search text for service calls and filters."""
+    return (query or "").strip()
 
 
 async def enforce_admin_csrf(request: Request) -> None:
@@ -2003,6 +2036,7 @@ async def admin_add_server(request: Request, db: Session = Depends(get_db), user
     try:
         LOGGER.debug(f"User {get_user_email(user)} is adding a new server with name: {form['name']}")
         visibility = str(form.get("visibility", "private"))
+        _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
 
         # Handle "Select All" for tools
         associated_tools_list = form.getlist("associatedTools")
@@ -2113,6 +2147,8 @@ async def admin_add_server(request: Request, db: Session = Depends(get_db), user
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=409)
     except ServerError as ex:
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
+    except HTTPException:
+        raise
     # NOTE: Pydantic validation errors subclass ValueError; CoreValidationError must be handled first.
     except ValueError as ex:
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=400)
@@ -2169,6 +2205,7 @@ async def admin_edit_server(
     try:
         LOGGER.debug(f"User {get_user_email(user)} is editing server ID {server_id} with name: {form.get('name')}")
         visibility = str(form.get("visibility", "private"))
+        _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
         user_email = get_user_email(user)
         team_id_raw = form.get("team_id", None)
         team_id = str(team_id_raw) if team_id_raw is not None else None
@@ -2283,6 +2320,8 @@ async def admin_edit_server(
     except PermissionError as e:
         LOGGER.info(f"Permission denied for user {get_user_email(user)}: {e}")
         return ORJSONResponse(content={"message": str(e), "success": False}, status_code=403)
+    except HTTPException:
+        raise
     except Exception as ex:
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
 
@@ -3082,6 +3121,7 @@ async def admin_ui(
             "selected_team_id": selected_team_id,
             "admin_viewing_non_member_team": admin_viewing_non_member_team,
             "ui_airgapped": settings.mcpgateway_ui_airgapped,
+            "sri_hashes": load_sri_hashes(),
             # Password policy flags for frontend templates
             "password_min_length": getattr(settings, "password_min_length", 8),
             "password_require_uppercase": getattr(settings, "password_require_uppercase", False),
@@ -3403,7 +3443,7 @@ async def admin_forgot_password_page(request: Request) -> Response:
     root_path = settings.app_root_path
     if not getattr(settings, "email_auth_enabled", False):
         return RedirectResponse(url=f"{root_path}/admin/login", status_code=303)
-    return request.app.state.templates.TemplateResponse(
+    response = request.app.state.templates.TemplateResponse(
         request,
         "forgot-password.html",
         {
@@ -3413,6 +3453,8 @@ async def admin_forgot_password_page(request: Request) -> Response:
             "ui_airgapped": settings.mcpgateway_ui_airgapped,
         },
     )
+    _set_admin_csrf_cookie(request, response)
+    return response
 
 
 @admin_router.post("/forgot-password")
@@ -3476,7 +3518,7 @@ async def admin_reset_password_page(token: str, request: Request, db: Session = 
     except AuthenticationError as exc:
         token_error = str(exc)
 
-    return request.app.state.templates.TemplateResponse(
+    response = request.app.state.templates.TemplateResponse(
         request,
         "reset-password.html",
         {
@@ -3484,9 +3526,12 @@ async def admin_reset_password_page(token: str, request: Request, db: Session = 
             "root_path": root_path,
             "token": token,
             "token_valid": token_valid,
+            "token_error": token_error,
             "ui_airgapped": settings.mcpgateway_ui_airgapped,
         },
     )
+    _set_admin_csrf_cookie(request, response)
+    return response
 
 
 @admin_router.post("/reset-password/{token}")
@@ -4221,6 +4266,8 @@ async def admin_search_teams(
     """
     team_service = TeamManagementService(db)
     user_email = get_user_email(user)
+    search_query = _normalize_search_query(q)
+    search_query_lower = search_query.lower()
 
     auth_service = EmailAuthService(db)
     current_user = await auth_service.get_user_by_email(user_email)
@@ -4254,8 +4301,8 @@ async def admin_search_teams(
                 continue
             if visibility and t.visibility != visibility:
                 continue
-            if q:
-                if q.lower() not in t.name.lower() and q.lower() not in t.slug.lower():
+            if search_query:
+                if search_query_lower not in t.name.lower() and search_query_lower not in t.slug.lower():
                     continue
             filtered.append(t)
 
@@ -6066,6 +6113,11 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
             '<span class="px-2 py-1 text-xs font-semibold bg-orange-100 text-orange-800 rounded-full '
             'dark:bg-orange-900 dark:text-orange-200"><i class="fas fa-key mr-1"></i>Password Change Required</span>'
         )
+    if is_locked:
+        badges.append(
+            '<span class="px-2 py-1 text-xs font-semibold bg-red-100 text-red-800 rounded-full '
+            'dark:bg-red-900 dark:text-red-200">Locked</span>'
+        )
 
     actions = [
         f'<button class="px-3 py-1 text-sm font-medium text-blue-600 dark:text-blue-400 hover:text-blue-800 '
@@ -6091,6 +6143,15 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
                 f"dark:hover:border-green-400 rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 "
                 f'focus:ring-green-500" hx-post="{root_path}/admin/users/{encoded_email}/activate" '
                 f'hx-confirm="Activate this user?" hx-target="closest .user-card" hx-swap="outerHTML">Activate</button>'
+            )
+
+        if is_locked:
+            actions.append(
+                f'<button class="px-3 py-1 text-sm font-medium text-red-600 dark:text-red-400 hover:text-red-800 '
+                f"dark:hover:text-red-300 border border-red-300 dark:border-red-600 hover:border-red-500 "
+                f"dark:hover:border-red-400 rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 "
+                f'focus:ring-red-500" hx-post="{root_path}/admin/users/{encoded_email}/unlock" '
+                f'hx-confirm="Unlock this user account?" hx-target="closest .user-card" hx-swap="outerHTML">Unlock</button>'
             )
 
         if user_obj.password_change_required:
@@ -6128,6 +6189,7 @@ def _render_user_card_html(user_obj, current_user_email: str, admin_count: int, 
           <p class="text-sm text-gray-600 dark:text-gray-400 mb-2">📧 {safe_email}</p>
           <p class="text-sm text-gray-600 dark:text-gray-400 mb-2">🔐 Provider: {auth_provider}</p>
           <p class="text-sm text-gray-600 dark:text-gray-400">📅 Created: {created_at}</p>
+                    {f'<p class="text-sm text-red-600 dark:text-red-400">🔒 Locked until: {lock_until_text} · Failed attempts: {failed_attempts}</p>' if is_locked else ''}
         </div>
         <div class="flex gap-2 ml-4">
           {" ".join(actions)}
@@ -6995,6 +7057,45 @@ async def admin_deactivate_user(
         return HTMLResponse(content=f'<div class="text-red-500">Error deactivating user: {html.escape(str(e))}</div>', status_code=400)
 
 
+@admin_router.post("/users/{user_email}/unlock")
+@require_permission("admin.user_management", allow_admin_bypass=False)
+async def admin_unlock_user(
+    user_email: str,
+    _request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> HTMLResponse:
+    """Unlock a user account via admin UI.
+
+    Args:
+        user_email: Email of user to unlock
+        _request: FastAPI request object
+        db: Database session
+        user: Current authenticated user context
+
+    Returns:
+        HTMLResponse: Updated user card or error response
+    """
+    if not settings.email_auth_enabled:
+        return HTMLResponse(content='<div class="text-red-500">Email authentication is disabled</div>', status_code=403)
+
+    try:
+        root_path = _request.scope.get("root_path", "") if _request else ""
+        auth_service = EmailAuthService(db)
+        decoded_email = urllib.parse.unquote(user_email)
+        current_user_email = get_user_email(user)
+
+        user_obj = await auth_service.unlock_user_account(decoded_email)
+        admin_count = await auth_service.count_active_admin_users()
+        return HTMLResponse(content=_render_user_card_html(user_obj, current_user_email, admin_count, root_path))
+    except ValueError as e:
+        LOGGER.warning(f"Cannot unlock user {user_email}: {e}")
+        return HTMLResponse(content=f'<div class="text-red-500">{html.escape(str(e))}</div>', status_code=404)
+    except Exception as e:
+        LOGGER.error(f"Error unlocking user {user_email}: {e}")
+        return HTMLResponse(content=f'<div class="text-red-500">Error unlocking user: {html.escape(str(e))}</div>', status_code=400)
+
+
 @admin_router.delete("/users/{user_email}")
 @require_permission("admin.user_management", allow_admin_bypass=False)
 async def admin_delete_user(
@@ -7604,6 +7705,7 @@ async def admin_get_all_tool_ids(
 @require_permission("tools.read", allow_admin_bypass=False)
 async def admin_search_tools(
     q: str = Query("", description="Search query"),
+    tags: Optional[str] = Query(None, description="Tag filter expression"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size, description="Maximum number of results to return"),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -8096,7 +8198,14 @@ async def admin_gateways_partial_html(
         return request.app.state.templates.TemplateResponse(
             request,
             "gateways_selector_items.html",
-            {"request": request, "data": data, "pagination": pagination.model_dump(), "root_path": request.scope.get("root_path", "")},
+            {
+                "request": request,
+                "data": data,
+                "pagination": pagination.model_dump(),
+                "root_path": request.scope.get("root_path", ""),
+                "team_id": team_id,
+                "include_public": include_public,
+            },
         )
 
     _is_admin = bool(user.get("is_admin", False) if isinstance(user, dict) else getattr(user, "is_admin", False))
@@ -8835,6 +8944,7 @@ async def admin_get_all_resource_ids(
 @require_permission("resources.read", allow_admin_bypass=False)
 async def admin_search_resources(
     q: str = Query("", description="Search query"),
+    tags: Optional[str] = Query(None, description="Tag filter expression"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -8946,6 +9056,7 @@ async def admin_search_resources(
 @require_permission("prompts.read", allow_admin_bypass=False)
 async def admin_search_prompts(
     q: str = Query("", description="Search query"),
+    tags: Optional[str] = Query(None, description="Tag filter expression"),
     include_inactive: bool = False,
     limit: int = Query(settings.pagination_default_page_size, ge=1, le=settings.pagination_max_page_size),
     gateway_id: Optional[str] = Query(None, description="Filter by gateway ID(s), comma-separated"),
@@ -9665,7 +9776,7 @@ async def admin_search_a2a_agents(
             }
         )
 
-    return _build_search_response(entity_key="agents", entity_type="agents", items=agents, query=search_query, tags=normalized_tags, tag_groups=tag_groups)
+    return {"agents": agents, "count": len(agents)}
 
 
 @admin_router.get("/search", response_class=JSONResponse)
@@ -10068,6 +10179,7 @@ async def admin_add_tool(
     integration_type = form.get("integrationType", "REST")
     request_type = form.get("requestType")
     visibility = str(form.get("visibility", "private"))
+    _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
 
     if request_type is None:
         if integration_type == "REST":
@@ -10158,6 +10270,8 @@ async def admin_add_tool(
     except ValidationError as ex:  # This block should catch ValidationError
         LOGGER.error(f"ValidationError in admin_add_tool: {str(ex)}")
         return ORJSONResponse(content=ErrorFormatter.format_validation_error(ex), status_code=422)
+    except HTTPException:
+        raise
     except Exception as ex:
         LOGGER.error(f"Unexpected error in admin_add_tool: {str(ex)}")
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
@@ -10223,6 +10337,7 @@ async def admin_edit_tool(
     auth_obj = _build_auth_obj_from_form(form)
 
     visibility = str(form.get("visibility", "private"))
+    _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
 
     user_email = get_user_email(user)
     # Determine personal team for default assignment
@@ -10305,6 +10420,8 @@ async def admin_edit_tool(
     except ValidationError as ex:  # Catch Pydantic validation errors
         LOGGER.error(f"ValidationError in admin_edit_tool: {str(ex)}")
         return ORJSONResponse(content=ErrorFormatter.format_validation_error(ex), status_code=422)
+    except HTTPException:
+        raise
     except Exception as ex:  # Generic catch-all for unexpected errors
         LOGGER.error(f"Unexpected error in admin_edit_tool: {str(ex)}")
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
@@ -10573,6 +10690,7 @@ async def admin_add_gateway(request: Request, db: Session = Depends(get_db), use
                 LOGGER.info(f"DEBUG: Complete oauth_config = {oauth_config}")
 
         visibility = str(form.get("visibility", "private"))
+        _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
 
         # Handle passthrough_headers
         passthrough_headers = str(form.get("passthrough_headers"))
@@ -10711,6 +10829,8 @@ async def admin_add_gateway(request: Request, db: Session = Depends(get_db), use
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=400)
     except IntegrityError as ex:
         return ORJSONResponse(content=ErrorFormatter.format_database_error(ex), status_code=409)
+    except HTTPException:
+        raise
     except Exception as ex:
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
 
@@ -10756,6 +10876,7 @@ async def admin_edit_gateway(
         tags: List[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
 
         visibility = str(form.get("visibility", "private"))
+        _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
 
         # Parse auth_headers JSON if present
         auth_headers_json = form.get("auth_headers") or ""
@@ -10900,6 +11021,8 @@ async def admin_edit_gateway(
             content={"message": str(e), "success": False},
             status_code=403,
         )
+    except HTTPException:
+        raise
     except Exception as ex:
         if isinstance(ex, GatewayConnectionError):
             return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=502)
@@ -11087,6 +11210,7 @@ async def admin_add_resource(request: Request, db: Session = Depends(get_db), us
     tags_str = str(form.get("tags", ""))
     tags: List[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
     visibility = str(form.get("visibility", "public"))
+    _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
     user_email = get_user_email(user)
     # Determine personal team for default assignment
     team_id = form.get("team_id", None)
@@ -11199,6 +11323,7 @@ async def admin_edit_resource(
     form = await request.form()
     LOGGER.info(f"Form data received for resource edit: {form}")
     visibility = str(form.get("visibility", "private"))
+    _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
     # Parse tags from comma-separated string
     tags_str = str(form.get("tags", ""))
     tags: List[str] = [tag.strip() for tag in tags_str.split(",") if tag.strip()] if tags_str else []
@@ -11432,6 +11557,7 @@ async def admin_add_prompt(request: Request, db: Session = Depends(get_db), user
     LOGGER.debug(f"User {get_user_email(user)} is adding a new prompt")
     form = await request.form()
     visibility = str(form.get("visibility", "private"))
+    _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
     user_email = get_user_email(user)
     # Determine personal team for default assignment
     team_id = form.get("team_id", None)
@@ -11529,6 +11655,7 @@ async def admin_edit_prompt(
     form = await request.form()
 
     visibility = str(form.get("visibility", "private"))
+    _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
     user_email = get_user_email(user)
     # Determine personal team for default assignment
     team_id = form.get("team_id", None)
@@ -13687,6 +13814,7 @@ async def admin_add_a2a_agent(
     form = await request.form()
     try:
         LOGGER.info(f"A2A agent creation form data: {dict(form)}")
+        _enforce_public_visibility_policy(str(form.get("visibility", "private")), str(form.get("team_id")) if form.get("team_id") is not None else None)
 
         user_email = get_user_email(user)
         # Determine personal team for default assignment
@@ -13855,6 +13983,8 @@ async def admin_add_a2a_agent(
             content=ErrorFormatter.format_database_error(ex),
             status_code=409,
         )
+    except HTTPException:
+        raise
     except Exception as ex:
         LOGGER.error(f"Error creating A2A agent: {ex}")
         return ORJSONResponse(content={"message": str(ex), "success": False}, status_code=500)
@@ -13915,6 +14045,7 @@ async def admin_edit_a2a_agent(
 
         # Visibility
         visibility = str(form.get("visibility", "private"))
+        _enforce_public_visibility_policy(visibility, str(form.get("team_id")) if form.get("team_id") is not None else None)
 
         # Agent Type
         agent_type = str(form.get("agent_type", "generic"))
@@ -14073,6 +14204,8 @@ async def admin_edit_a2a_agent(
         return ORJSONResponse({"message": str(ve), "success": False}, status_code=422)
     except IntegrityError as ie:
         return ORJSONResponse({"message": str(ie), "success": False}, status_code=409)
+    except HTTPException:
+        raise
     except Exception as e:
         return ORJSONResponse({"message": str(e), "success": False}, status_code=500)
 
@@ -14344,6 +14477,8 @@ async def admin_create_grpc_service(
     """
     if not GRPC_AVAILABLE or not settings.mcpgateway_grpc_enabled:
         raise HTTPException(status_code=404, detail="gRPC support is not available or disabled")
+
+    _enforce_public_visibility_policy(service.visibility, service.team_id)
 
     try:
         metadata = MetadataCapture.extract_creation_metadata(request, user)

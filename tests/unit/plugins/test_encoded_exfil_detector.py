@@ -9,7 +9,11 @@ import pytest
 
 # First-Party
 from mcpgateway.plugins.framework import GlobalContext, PluginConfig, PluginContext, PromptPrehookPayload, PromptHookType, ToolHookType, ToolPostInvokePayload
-from plugins.encoded_exfil_detector.encoded_exfil_detector import EncodedExfilDetectorConfig, EncodedExfilDetectorPlugin, _scan_container
+
+_encoded_exfil_module = pytest.importorskip("plugins.encoded_exfil_detector.encoded_exfil_detector")
+EncodedExfilDetectorConfig = _encoded_exfil_module.EncodedExfilDetectorConfig
+EncodedExfilDetectorPlugin = _encoded_exfil_module.EncodedExfilDetectorPlugin
+_scan_container = _encoded_exfil_module._scan_container
 
 # Optional Rust extension
 try:

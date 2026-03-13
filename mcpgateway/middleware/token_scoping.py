@@ -387,6 +387,33 @@ class TokenScopingMiddleware:
         if not permissions or "*" in permissions:
             return True  # No restrictions or full access
 
+        # /rpc is a transport endpoint multiplexing many MCP methods.
+        # Allow when token can use transport directly (servers.use) or has any
+        # MCP method permission (runtime compensation), otherwise deny.
+        if request_method == "POST" and request_path.startswith("/rpc"):
+            if Permissions.SERVERS_USE in permissions:
+                return True
+            if any(p.startswith(Permissions.MCP_METHOD_PREFIXES) for p in permissions):
+                logger.debug("Runtime servers.use compensation applied for /rpc token with MCP method permissions: %s", permissions)
+                return True
+            return False
+
+        if request_method in {"POST", "GET", "DELETE"} and request_path.startswith("/mcp"):
+            if Permissions.SERVERS_USE in permissions:
+                return True
+            if any(p.startswith(Permissions.MCP_METHOD_PREFIXES) for p in permissions):
+                logger.debug("Runtime servers.use compensation applied for /mcp token with MCP method permissions: %s", permissions)
+                return True
+            return False
+
+        if request_method == "GET" and request_path.startswith("/sse"):
+            if Permissions.SERVERS_USE in permissions:
+                return True
+            if any(p.startswith(Permissions.MCP_METHOD_PREFIXES) for p in permissions):
+                logger.debug("Runtime servers.use compensation applied for /sse token with MCP method permissions: %s", permissions)
+                return True
+            return False
+
         # Check each permission mapping (uses precompiled regex patterns)
         for method, path_pattern, required_permission in _PERMISSION_PATTERNS:
             if request_method == method and path_pattern.match(request_path):

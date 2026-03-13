@@ -492,6 +492,7 @@ class Settings(BaseSettings):
     allow_team_creation: bool = Field(default=True, description="Allow users to create organizational teams. Admins can always create teams.")
     allow_team_join_requests: bool = Field(default=True, description="Allow users to request to join public teams")
     allow_team_invitations: bool = Field(default=True, description="Allow team owners to send invitations")
+    allow_public_visibility: bool = Field(default=True, description="Allow team-scoped entities to be created or edited with public visibility")
 
     # Default Role Configuration
     default_admin_role: str = Field(default="platform_admin", description="Global role assigned to admin users")
@@ -503,6 +504,7 @@ class Settings(BaseSettings):
     mcpgateway_ui_enabled: bool = False
     mcpgateway_admin_api_enabled: bool = False
     mcpgateway_ui_airgapped: bool = Field(default=False, description="Use local CDN assets instead of external CDNs for airgapped deployments")
+    plugins_can_override_rbac: bool = Field(default=True, description="Allow plugin HTTP auth hook grant decisions to override RBAC checks")
     mcpgateway_bulk_import_enabled: bool = True
     mcpgateway_bulk_import_max_tools: int = 200
     mcpgateway_bulk_import_rate_limit: int = 10
