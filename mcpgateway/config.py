@@ -1412,6 +1412,16 @@ class Settings(BaseSettings):
     # Semantic Search Rate Limiting (expensive operations: embedding generation + vector search)
     semantic_search_rate_limit: int = Field(default=10, description="Rate limit for semantic search endpoint (requests per minute per IP)")
 
+    # Context-aware recommender
+    recommendation_conversation_weight: float = Field(default=0.10, description="Weight for conversation context signal in unified recommender")
+    recommendation_workflow_weight: float = Field(default=0.20, description="Weight for workflow co-occurrence signal in unified recommender")
+    recommendation_time_weight: float = Field(default=0.05, description="Weight for time-based usage signal in unified recommender")
+    recommendation_workflow_window_minutes: int = Field(default=5, description="Time window in minutes for tool co-occurrence detection")
+    recommendation_min_history_days: int = Field(default=30, description="Minimum days of history required before time patterns are used")
+    recommendation_context_cache_ttl: int = Field(default=300, description="TTL in seconds for conversation context cache (5 min)")
+    recommendation_pattern_cache_ttl: int = Field(default=86400, description="TTL in seconds for workflow pattern cache (24 hr)")
+    recommendation_min_cooccurrence: int = Field(default=3, description="Minimum co-occurrence count for a workflow pair to be considered")
+
     # MCP Session Pool - reduces per-request latency from ~20ms to ~1-2ms
     # Disabled by default for safety. Enable explicitly in production after testing.
     mcp_session_pool_enabled: bool = False
