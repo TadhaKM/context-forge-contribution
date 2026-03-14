@@ -143,8 +143,9 @@ test:unit:py311:
   stage: test
   image: python:3.11
   extends: .python_job
+  parallel: 4
   script:
-    - uv pip install --system --group dev . 2>&1 | tail -20
+    - uv pip install --system --group dev . pytest-split 2>&1 | tail -20
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.11) with coverage..."
     - |
@@ -159,7 +160,9 @@ test:unit:py311:
         --cov-fail-under=60 \
         -v \
         --tb=short \
-        -n 4
+        -n 4 \
+        --splits $CI_NODE_TOTAL \
+        --group $CI_NODE_INDEX
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     reports:
@@ -177,8 +180,9 @@ test:unit:py312:
   stage: test
   image: python:3.12
   extends: .python_job
+  parallel: 4
   script:
-    - uv pip install --system --group dev . 2>&1 | tail -20
+    - uv pip install --system --group dev . pytest-split 2>&1 | tail -20
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.12) with coverage..."
     - |
@@ -193,7 +197,9 @@ test:unit:py312:
         --cov-fail-under=60 \
         -v \
         --tb=short \
-        -n 4
+        -n 4 \
+        --splits $CI_NODE_TOTAL \
+        --group $CI_NODE_INDEX
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     reports:
@@ -210,8 +216,9 @@ test:unit:py313:
   stage: test
   image: python:3.13
   extends: .python_job
+  parallel: 4
   script:
-    - uv pip install --system --group dev . 2>&1 | tail -20
+    - uv pip install --system --group dev . pytest-split 2>&1 | tail -20
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.13) with coverage..."
     - |
@@ -226,7 +233,9 @@ test:unit:py313:
         --cov-fail-under=60 \
         -v \
         --tb=short \
-        -n 4
+        -n 4 \
+        --splits $CI_NODE_TOTAL \
+        --group $CI_NODE_INDEX
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     reports:
