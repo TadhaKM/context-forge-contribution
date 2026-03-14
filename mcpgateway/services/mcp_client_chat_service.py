@@ -3079,6 +3079,73 @@ class MCPChatService:
 
         logger.info(f"MCPChatService initialized for user: {user_id or 'anonymous'}")
 
+    def _normalize_tool_name(self, name: Optional[str]) -> str:
+        return (name or "").strip().lower()
+
+    def _get_tool_name_candidates(self, tool: Any) -> List[str]:
+        candidates: List[str] = []
+        for attr in ("name", "original_name", "tool_name"):
+            value = getattr(tool, attr, None)
+            if value:
+                candidates.append(str(value))
+        return candidates
+
+    async def _filter_tools_for_prompt(self, prompt: str) -> List[BaseTool]:
+        if not settings.llmchat_auto_tool_filter_enabled:
+            return self._tools
+
+        if not prompt or not prompt.strip():
+            return self._tools
+
+        if not self._tools:
+            return []
+
+        try:
+            # First-Party
+            from mcpgateway.db import fresh_db_session
+            from mcpgateway.services.semantic_search_service import get_semantic_search_service
+
+            with fresh_db_session() as db:
+                search_service = get_semantic_search_service()
+                results = await search_service.search_tools(
+                    query=prompt.strip(),
+                    db=db,
+                    limit=settings.llmchat_auto_tool_filter_k,
+                    threshold=settings.llmchat_auto_tool_filter_threshold,
+                )
+        except Exception as e:
+            logger.warning("Semantic tool filtering failed (%s); using full tool list", e)
+            return self._tools
+
+        if not results:
+            logger.debug("Semantic tool filtering returned no matches")
+            return []
+
+        allowed = {self._normalize_tool_name(r.tool_name) for r in results}
+        filtered: List[BaseTool] = []
+        for tool in self._tools:
+            candidates = {self._normalize_tool_name(name) for name in self._get_tool_name_candidates(tool)}
+            if candidates and candidates & allowed:
+                filtered.append(tool)
+
+        if not filtered:
+            logger.debug("Semantic tool filtering produced no aligned tool names; using empty tool list")
+        else:
+            logger.debug("Semantic tool filtering reduced tools from %d to %d", len(self._tools), len(filtered))
+
+        return filtered
+
+    async def _get_agent_for_prompt(self, prompt: str):
+        if not settings.llmchat_auto_tool_filter_enabled:
+            return self._agent
+
+        filtered_tools = await self._filter_tools_for_prompt(prompt)
+        if filtered_tools is self._tools and self._agent is not None:
+            return self._agent
+
+        llm = self.llm_provider.get_llm()
+        return create_react_agent(llm, filtered_tools)
+
     async def initialize(self) -> None:
         """
         Initialize the chat service.
@@ -3178,8 +3245,9 @@ class MCPChatService:
             user_message = HumanMessage(content=message)
             lc_messages.append(user_message)
 
-            # Invoke agent
-            response = await self._agent.ainvoke({"messages": lc_messages})
+            # Invoke agent (optionally re-scoped tools per prompt)
+            agent = await self._get_agent_for_prompt(message)
+            response = await agent.ainvoke({"messages": lc_messages})
 
             # Extract AI response
             ai_message = response["messages"][-1]
@@ -3299,9 +3367,10 @@ class MCPChatService:
             user_message = HumanMessage(content=message)
             lc_messages.append(user_message)
 
-            # Stream agent response
+            # Stream agent response (optionally re-scoped tools per prompt)
             full_response = ""
-            async for event in self._agent.astream_events({"messages": lc_messages}, version="v2"):
+            agent = await self._get_agent_for_prompt(message)
+            async for event in agent.astream_events({"messages": lc_messages}, version="v2"):
                 kind = event["event"]
 
                 # Stream LLM tokens
@@ -3426,7 +3495,8 @@ class MCPChatService:
                 del pending_tool_ends[rid]
 
         try:
-            async for event in self._agent.astream_events({"messages": lc_messages}, version="v2"):
+            agent = await self._get_agent_for_prompt(message)
+            async for event in agent.astream_events({"messages": lc_messages}, version="v2"):
                 kind = event.get("event")
                 now_iso = datetime.now(timezone.utc).isoformat()
                 now_ts = time.time()

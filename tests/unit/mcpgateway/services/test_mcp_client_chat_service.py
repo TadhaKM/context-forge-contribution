@@ -333,6 +333,111 @@ async def test_mcpchatservice_initialize_success_and_idempotent(monkeypatch, pat
 
 
 @pytest.mark.asyncio
+async def test_filter_tools_disabled_returns_full_list(monkeypatch):
+    cfg = svc.MCPClientConfig(
+        mcp_server=svc.MCPServerConfig(url="https://srv", transport="sse"),
+        llm=svc.LLMConfig(provider="openai", config=svc.OpenAIConfig(api_key="k", model="gpt-4")),
+    )
+    service = svc.MCPChatService(cfg)
+    service._tools = [SimpleNamespace(name="alpha"), SimpleNamespace(name="beta")]
+
+    monkeypatch.setattr(svc.settings, "llmchat_auto_tool_filter_enabled", False)
+
+    result = await service._filter_tools_for_prompt("test prompt")
+    assert result is service._tools
+
+
+@pytest.mark.asyncio
+async def test_filter_tools_enabled_uses_semantic_results(monkeypatch):
+    cfg = svc.MCPClientConfig(
+        mcp_server=svc.MCPServerConfig(url="https://srv", transport="sse"),
+        llm=svc.LLMConfig(provider="openai", config=svc.OpenAIConfig(api_key="k", model="gpt-4")),
+    )
+    service = svc.MCPChatService(cfg)
+    service._tools = [SimpleNamespace(name="alpha"), SimpleNamespace(name="beta")]
+
+    monkeypatch.setattr(svc.settings, "llmchat_auto_tool_filter_enabled", True)
+    monkeypatch.setattr(svc.settings, "llmchat_auto_tool_filter_k", 5)
+    monkeypatch.setattr(svc.settings, "llmchat_auto_tool_filter_threshold", 0.5)
+
+    class DummyCM:
+        def __init__(self, db):
+            self._db = db
+
+        def __enter__(self):
+            return self._db
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+    db = MagicMock()
+    semantic_service = MagicMock()
+    semantic_service.search_tools = AsyncMock(return_value=[SimpleNamespace(tool_name="alpha")])
+
+    import mcpgateway.db as db_mod
+    import mcpgateway.services.semantic_search_service as sem_mod
+
+    monkeypatch.setattr(db_mod, "fresh_db_session", lambda: DummyCM(db))
+    monkeypatch.setattr(sem_mod, "get_semantic_search_service", lambda: semantic_service)
+
+    result = await service._filter_tools_for_prompt("weather report")
+
+    assert [t.name for t in result] == ["alpha"]
+    semantic_service.search_tools.assert_awaited_once_with(
+        query="weather report",
+        db=db,
+        limit=5,
+        threshold=0.5,
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_agent_for_prompt_builds_filtered_agent(monkeypatch):
+    cfg = svc.MCPClientConfig(
+        mcp_server=svc.MCPServerConfig(url="https://srv", transport="sse"),
+        llm=svc.LLMConfig(provider="openai", config=svc.OpenAIConfig(api_key="k", model="gpt-4")),
+    )
+    service = svc.MCPChatService(cfg)
+    service._tools = [SimpleNamespace(name="alpha"), SimpleNamespace(name="beta")]
+    service._agent = None
+    service.llm_provider = MagicMock()
+    service.llm_provider.get_llm.return_value = "llm"
+
+    monkeypatch.setattr(svc.settings, "llmchat_auto_tool_filter_enabled", True)
+    monkeypatch.setattr(svc.settings, "llmchat_auto_tool_filter_k", 5)
+    monkeypatch.setattr(svc.settings, "llmchat_auto_tool_filter_threshold", None)
+
+    class DummyCM:
+        def __init__(self, db):
+            self._db = db
+
+        def __enter__(self):
+            return self._db
+
+        def __exit__(self, _exc_type, _exc, _tb):
+            return False
+
+    db = MagicMock()
+    semantic_service = MagicMock()
+    semantic_service.search_tools = AsyncMock(return_value=[SimpleNamespace(tool_name="beta")])
+
+    import mcpgateway.db as db_mod
+    import mcpgateway.services.semantic_search_service as sem_mod
+
+    monkeypatch.setattr(db_mod, "fresh_db_session", lambda: DummyCM(db))
+    monkeypatch.setattr(sem_mod, "get_semantic_search_service", lambda: semantic_service)
+
+    agent_obj = object()
+    create_agent = MagicMock(return_value=agent_obj)
+    monkeypatch.setattr(svc, "create_react_agent", create_agent)
+
+    agent = await service._get_agent_for_prompt("file upload")
+
+    assert agent is agent_obj
+    create_agent.assert_called_once_with("llm", [service._tools[1]])
+
+
+@pytest.mark.asyncio
 async def test_mcpchatservice_initialize_and_chat(monkeypatch):
     monkeypatch.setattr(svc, "MultiServerMCPClient", MagicMock())
     mcpcfg = svc.MCPClientConfig(

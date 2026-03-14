@@ -650,6 +650,22 @@ class Settings(BaseSettings):
     llmchat_session_lock_wait: float = Field(default=0.2, description="Seconds between polls")
     llmchat_chat_history_ttl: int = Field(default=3600, description="Seconds for chat history expiry")
     llmchat_chat_history_max_messages: int = Field(default=50, description="Maximum message history to store per user")
+    llmchat_auto_tool_filter_enabled: bool = Field(
+        default=False,
+        description="Enable semantic auto-filtering of tools for LLM Chat requests",
+    )
+    llmchat_auto_tool_filter_k: int = Field(
+        default=10,
+        ge=1,
+        le=200,
+        description="Top-K tools to include when semantic auto-filtering is enabled",
+    )
+    llmchat_auto_tool_filter_threshold: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Optional similarity threshold for semantic auto-filtering (0-1)",
+    )
 
     # LLM Settings (Internal API for LLM Chat)
     llm_api_prefix: str = Field(default="/v1", description="API prefix for internal LLM endpoints")
