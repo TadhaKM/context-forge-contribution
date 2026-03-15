@@ -149,7 +149,7 @@ test:unit:py311:
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.11) with coverage..."
     - |
-      uv run pytest \
+      uv run --group dev pytest \
         --ignore=tests/fuzz \
         --cov=mcpgateway \
         --cov=plugins \
@@ -186,7 +186,7 @@ test:unit:py312:
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.12) with coverage..."
     - |
-      uv run pytest \
+      uv run --group dev pytest \
         --ignore=tests/fuzz \
         --cov=mcpgateway \
         --cov=plugins \
@@ -222,7 +222,7 @@ test:unit:py313:
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.13) with coverage..."
     - |
-      uv run pytest \
+      uv run --group dev pytest \
         --ignore=tests/fuzz \
         --cov=mcpgateway \
         --cov=plugins \
