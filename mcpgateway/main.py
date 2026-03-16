@@ -1001,6 +1001,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await metrics_rollup_service.start()
             logger.info("Metrics rollup service initialized (interval: %dh)", settings.metrics_rollup_interval_hours)
 
+        # First-Party
+        from mcpgateway.services.workflow_pattern_service import get_workflow_pattern_service  # pylint: disable=import-outside-toplevel
+
+        await get_workflow_pattern_service().initialize()
+        logger.info("Workflow pattern service initialized")
+
         refresh_slugs_on_startup()
 
         # Bootstrap SSO providers from environment configuration
@@ -4090,6 +4096,50 @@ async def semantic_tool_search(
         # Unexpected errors during search
         logger.error(f"Semantic search failed: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Semantic search failed: {str(e)}")
+
+
+@tool_router.post("/recommend", response_model=schemas.RecommendationResponse)
+@require_permission("tools.read")
+async def recommend_tools(
+    request: Request,
+    body: schemas.RecommendationRequest,
+    user=Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+) -> schemas.RecommendationResponse:
+    """Context-aware tool recommendations combining conversation, workflow, and time signals.
+
+    Analyses the user's recent chat history, historical tool co-occurrence patterns, and
+    time-of-day usage to surface the most relevant tools. Each signal is weighted and
+    aggregated; individual signal failures degrade gracefully without affecting the result.
+
+    Args:
+        body: RecommendationRequest with user_id, recent_tools, and limit
+        user: Authenticated user context
+        db: Database session
+
+    Returns:
+        RecommendationResponse with ranked tools and per-signal score breakdown
+
+    Raises:
+        HTTPException 400: Invalid request parameters
+        HTTPException 500: Unexpected recommendation failure
+    """
+    # First-Party
+    from mcpgateway.services.context_aware_recommender_service import get_context_aware_recommender_service  # pylint: disable=import-outside-toplevel
+
+    try:
+        svc = get_context_aware_recommender_service()
+        return await svc.recommend(
+            user_id=body.user_id,
+            recent_tool_names=body.recent_tools,
+            db=db,
+            limit=body.limit,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        logger.error(f"Recommendation failed: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Recommendation failed: {str(e)}")
 
 
 @tool_router.post("", response_model=ToolRead)
