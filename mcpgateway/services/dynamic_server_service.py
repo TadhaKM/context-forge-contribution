@@ -107,7 +107,15 @@ class DynamicServerService:
             >>> svc = DynamicServerService()
             >>> now = datetime(2024, 1, 1, tzinfo=timezone.utc)
             >>> rule = MagicMock(id="r1", rule_type="tag", entity_type="tool", value="finance", created_at=now)
-            >>> server = MagicMock(id="s1", name="finance", description=None, refresh_interval=None, visibility="public", created_at=now, created_by="admin@example.com", rules=[rule])
+            >>> server = MagicMock()
+            >>> server.id = "s1"
+            >>> server.name = "finance"
+            >>> server.description = None
+            >>> server.refresh_interval = None
+            >>> server.visibility = "public"
+            >>> server.created_at = now
+            >>> server.created_by = "admin@example.com"
+            >>> server.rules = [rule]
             >>> result = svc._convert_to_read(server)
             >>> result.id
             's1'
