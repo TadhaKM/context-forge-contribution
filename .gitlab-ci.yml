@@ -145,6 +145,7 @@ test:unit:py311:
   extends: .python_job
   parallel: 4
   script:
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.11) with coverage..."
     - |
@@ -180,6 +181,7 @@ test:unit:py312:
   extends: .python_job
   parallel: 4
   script:
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.12) with coverage..."
     - |
@@ -214,6 +216,7 @@ test:unit:py313:
   extends: .python_job
   parallel: 4
   script:
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.13) with coverage..."
     - |
