@@ -36,47 +36,51 @@ async def test_chat_completions_denies_without_llm_invoke_permission(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_streaming_disabled(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_streaming_disabled(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", False)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")], stream=True)
 
     with pytest.raises(HTTPException) as excinfo:
-        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert excinfo.value.status_code == 400
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_success(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_success(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")])
     response = SimpleNamespace(id="resp")
 
     monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion", AsyncMock(return_value=response))
 
-    result = await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+    result = await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert result.id == "resp"
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_model_not_found(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_model_not_found(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")])
     monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion", AsyncMock(side_effect=LLMModelNotFoundError("missing")))
 
     with pytest.raises(HTTPException) as excinfo:
-        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert excinfo.value.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_streaming_success(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_streaming_success(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")], stream=True)
 
@@ -85,66 +89,70 @@ async def test_chat_completions_streaming_success(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion_stream", fake_stream)
 
-    result = await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+    result = await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert isinstance(result, StreamingResponse)
     assert result.media_type == "text/event-stream"
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_provider_not_found(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_provider_not_found(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     from mcpgateway.services.llm_provider_service import LLMProviderNotFoundError
 
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")])
     monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion", AsyncMock(side_effect=LLMProviderNotFoundError("no provider")))
 
     with pytest.raises(HTTPException) as excinfo:
-        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert excinfo.value.status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_auth_error(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_auth_error(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     from mcpgateway.services.llm_proxy_service import LLMProxyAuthError
 
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")])
     monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion", AsyncMock(side_effect=LLMProxyAuthError("bad auth")))
 
     with pytest.raises(HTTPException) as excinfo:
-        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert excinfo.value.status_code == 401
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_request_error(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_request_error(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     from mcpgateway.services.llm_proxy_service import LLMProxyRequestError
 
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")])
     monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion", AsyncMock(side_effect=LLMProxyRequestError("upstream error")))
 
     with pytest.raises(HTTPException) as excinfo:
-        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert excinfo.value.status_code == 502
 
 
 @pytest.mark.asyncio
-async def test_chat_completions_unexpected_error(monkeypatch: pytest.MonkeyPatch):
+async def test_chat_completions_unexpected_error(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     monkeypatch.setattr(llm_proxy_router.settings, "llm_streaming_enabled", True)
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     request = ChatCompletionRequest(model="gpt-4", messages=[ChatMessage(role="user", content="hi")])
     monkeypatch.setattr(llm_proxy_router.llm_proxy_service, "chat_completion", AsyncMock(side_effect=RuntimeError("boom")))
 
     with pytest.raises(HTTPException) as excinfo:
-        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user={})
+        await llm_proxy_router.chat_completions(request, db=MagicMock(), current_user=USER_CTX)
 
     assert excinfo.value.status_code == 500
     assert "Internal error" in excinfo.value.detail
@@ -170,6 +178,7 @@ async def test_list_models_denies_without_llm_read_permission(monkeypatch: pytes
 @pytest.mark.asyncio
 async def test_list_models(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     models = [GatewayModelInfo(id="m1", model_id="gpt-4", model_name="GPT", provider_id="p1", provider_name="Provider", provider_type="openai", supports_streaming=True, supports_function_calling=False, supports_vision=False)]
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
     class DummyService:
         def get_gateway_models(self, db):
@@ -177,21 +186,22 @@ async def test_list_models(monkeypatch: pytest.MonkeyPatch, mock_permission_serv
 
     monkeypatch.setattr("mcpgateway.services.llm_provider_service.LLMProviderService", lambda: DummyService())
 
-    response = await llm_proxy_router.list_models(db=MagicMock(), current_user={})
+    response = await llm_proxy_router.list_models(db=MagicMock(), current_user=USER_CTX)
 
     assert response["object"] == "list"
     assert response["data"][0]["id"] == "gpt-4"
 
 
 @pytest.mark.asyncio
-async def test_list_models_empty(monkeypatch: pytest.MonkeyPatch):
+async def test_list_models_empty(monkeypatch: pytest.MonkeyPatch, mock_permission_service):
     class DummyService:
         def get_gateway_models(self, db):
             return []
 
     monkeypatch.setattr("mcpgateway.services.llm_provider_service.LLMProviderService", lambda: DummyService())
+    mock_permission_service.check_permission = AsyncMock(return_value=True)
 
-    response = await llm_proxy_router.list_models(db=MagicMock(), current_user={})
+    response = await llm_proxy_router.list_models(db=MagicMock(), current_user=USER_CTX)
 
     assert response["object"] == "list"
     assert response["data"] == []

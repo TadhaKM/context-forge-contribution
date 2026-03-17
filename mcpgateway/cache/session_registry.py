@@ -296,6 +296,7 @@ class SessionRegistry(SessionBackend):
         """
         super().__init__(backend=backend, redis_url=redis_url, database_url=database_url, session_ttl=session_ttl, message_ttl=message_ttl)
         self._sessions: Dict[str, Any] = {}  # Local transport cache
+        self._session_owners: Dict[str, str] = {}  # Local session owner tracking
         self._client_capabilities: Dict[str, Dict[str, Any]] = {}  # Client capabilities by session_id
         self._respond_tasks: Dict[str, asyncio.Task] = {}  # Track respond tasks for cancellation
         self._stuck_tasks: Dict[str, asyncio.Task] = {}  # Tasks that couldn't be cancelled (for monitoring)
@@ -787,6 +788,161 @@ class SessionRegistry(SessionBackend):
                 return None
 
         return None
+
+    async def session_exists(self, session_id: str) -> bool:
+        """Check whether a session exists locally or in the configured backend."""
+        if self._backend == "none":
+            return False
+
+        async with self._lock:
+            if session_id in self._sessions:
+                return True
+
+        if self._backend == "redis":
+            if not self._redis:
+                return False
+            try:
+                exists = await self._redis.exists(f"mcp:session:{session_id}")
+                return bool(exists)
+            except Exception as e:
+                logger.error("Redis error checking session %s: %s", session_id, e)
+                return False
+
+        if self._backend == "database":
+            try:
+
+                def _db_exists() -> bool:
+                    db_session = next(get_db())
+                    try:
+                        record = db_session.query(SessionRecord).filter(SessionRecord.session_id == session_id).first()
+                        return record is not None
+                    finally:
+                        db_session.close()
+
+                return await asyncio.to_thread(_db_exists)
+            except Exception as e:
+                logger.error("Database error checking session %s: %s", session_id, e)
+                return False
+
+        return False
+
+    async def get_session_owner(self, session_id: str) -> Optional[str]:
+        """Return the owner email for a session when available."""
+        if self._backend == "none":
+            return None
+
+        async with self._lock:
+            owner = self._session_owners.get(session_id)
+        if owner:
+            return owner
+
+        if self._backend == "redis":
+            if not self._redis:
+                return None
+            try:
+                value = await self._redis.get(f"mcp:session_owner:{session_id}")
+                if value is None:
+                    return None
+                if isinstance(value, (bytes, bytearray)):
+                    return value.decode("utf-8")
+                return str(value)
+            except Exception as e:
+                logger.error("Redis error fetching session owner for %s: %s", session_id, e)
+                return None
+
+        if self._backend == "database":
+            try:
+
+                def _db_get() -> Optional[str]:
+                    db_session = next(get_db())
+                    try:
+                        record = db_session.query(SessionRecord).filter(SessionRecord.session_id == session_id).first()
+                        if record and record.data:
+                            try:
+                                payload = orjson.loads(record.data)
+                                return payload.get("owner_email") if isinstance(payload, dict) else None
+                            except Exception:
+                                return None
+                        return None
+                    finally:
+                        db_session.close()
+
+                return await asyncio.to_thread(_db_get)
+            except Exception as e:
+                logger.error("Database error fetching session owner for %s: %s", session_id, e)
+                return None
+
+        return None
+
+    async def claim_session_owner(self, session_id: str, requester_email: Optional[str]) -> Optional[str]:
+        """Claim or return the owner for a session.
+
+        If the session is unclaimed, assigns it to requester_email. If already
+        claimed, returns the existing owner. Returns None when the claim
+        cannot be established.
+        """
+        if not session_id or not requester_email or self._backend == "none":
+            return None
+
+        async with self._lock:
+            owner = self._session_owners.get(session_id)
+            if owner:
+                return owner
+
+            if self._backend == "memory":
+                self._session_owners[session_id] = requester_email
+                return requester_email
+
+        if self._backend == "redis":
+            if not self._redis:
+                return None
+            try:
+                was_set = await self._redis.set(f"mcp:session_owner:{session_id}", requester_email, nx=True, ex=self._session_ttl)
+                if was_set:
+                    return requester_email
+                existing = await self._redis.get(f"mcp:session_owner:{session_id}")
+                if existing is None:
+                    return None
+                if isinstance(existing, (bytes, bytearray)):
+                    return existing.decode("utf-8")
+                return str(existing)
+            except Exception as e:
+                logger.error("Redis error claiming session owner for %s: %s", session_id, e)
+                return None
+
+        if self._backend == "database":
+            try:
+
+                def _db_claim() -> Optional[str]:
+                    db_session = next(get_db())
+                    try:
+                        record = db_session.query(SessionRecord).filter(SessionRecord.session_id == session_id).first()
+                        if record and record.data:
+                            try:
+                                payload = orjson.loads(record.data)
+                                if isinstance(payload, dict) and payload.get("owner_email"):
+                                    return payload.get("owner_email")
+                            except Exception:
+                                pass
+                        if record:
+                            data = {"owner_email": requester_email}
+                            record.data = orjson.dumps(data).decode("utf-8")
+                            db_session.commit()
+                            return requester_email
+                        return None
+                    finally:
+                        db_session.close()
+
+                owner = await asyncio.to_thread(_db_claim)
+                if owner:
+                    return owner
+            except Exception as e:
+                logger.error("Database error claiming session owner for %s: %s", session_id, e)
+                return None
+
+        async with self._lock:
+            self._session_owners[session_id] = requester_email
+        return requester_email
 
     async def remove_session(self, session_id: str) -> None:
         """Remove a session from the registry.

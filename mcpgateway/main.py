@@ -49,6 +49,7 @@ from fastapi.exception_handlers import request_validation_exception_handler as f
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
@@ -155,7 +156,7 @@ from mcpgateway.utils.passthrough_headers import set_global_passthrough_headers
 from mcpgateway.utils.redis_client import close_redis_client, get_redis_client
 from mcpgateway.utils.redis_isready import wait_for_redis_ready
 from mcpgateway.utils.retry_manager import ResilientHttpClient
-from mcpgateway.utils.verify_credentials import require_admin_auth, require_docs_auth_override, verify_jwt_token
+from mcpgateway.utils.verify_credentials import extract_websocket_bearer_token, is_proxy_auth_trust_active, require_admin_auth, require_docs_auth_override, verify_jwt_token
 from mcpgateway.validation.jsonrpc import JSONRPCError
 
 # Import the admin routes from the new module
@@ -5944,6 +5945,11 @@ async def subscribe_roots_changes(
     """
     logger.debug(f"User '{user}' subscribed to root changes stream")
 
+    if isinstance(user, dict) and not user.get("is_admin", False):
+        async def generate_events():
+            yield f"data: {orjson.dumps({'type': 'access_limited'}).decode()}\n\n"
+        return StreamingResponse(generate_events(), media_type="text/event-stream")
+
     async def generate_events():
         """Generate SSE-formatted events from root service changes.
 
@@ -6365,11 +6371,18 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             uri = params.get("uri")
             if not uri:
                 raise JSONRPCError(-32602, "Missing resource URI in parameters", params)
+            # Get authorization context (same as resources/list)
+            auth_user_email, auth_token_teams, auth_is_admin = _get_rpc_filter_context(request, user)
+            if auth_is_admin and auth_token_teams is None:
+                auth_user_email = None
+                # auth_token_teams stays None (unrestricted)
+            elif auth_token_teams is None:
+                auth_token_teams = []  # Non-admin without teams = public-only
             # Get user email for subscriber ID
             user_email = get_user_email(user)
             subscription = ResourceSubscription(uri=uri, subscriber_id=user_email)
             try:
-                await resource_service.subscribe_resource(db, subscription, user_email=access_user_email, token_teams=access_token_teams)
+                await resource_service.subscribe_resource(db, subscription, user_email=auth_user_email, token_teams=auth_token_teams)
             except PermissionError:
                 raise JSONRPCError(-32003, _ACCESS_DENIED_MSG, {"method": method})
             db.commit()

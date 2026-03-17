@@ -325,6 +325,10 @@ class Settings(BaseSettings):
         default=False,
         description="Trust proxy authentication headers (required when mcp_client_auth_enabled=false)",
     )
+    trust_proxy_auth_dangerously: bool = Field(
+        default=False,
+        description="Explicitly allow proxy auth trust in unsafe environments (tests/dev only).",
+    )
     proxy_user_header: str = Field(default="X-Authenticated-User", description="Header containing authenticated username from proxy")
 
     #  Encryption key phrase for auth storage

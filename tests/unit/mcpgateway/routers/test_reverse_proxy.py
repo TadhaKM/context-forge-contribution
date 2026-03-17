@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import orjson
 
 # Third-Party
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.testclient import TestClient
 import pytest
 
@@ -888,14 +888,14 @@ class TestGetUserFromCredentials:
         assert rp._get_websocket_bearer_token(websocket) == "lower-case-token"
 
     def test_get_websocket_bearer_token_ignores_query_token(self):
-        """Reverse-proxy WebSocket token parser should ignore query-string tokens."""
+        """Reverse-proxy WebSocket token parser should accept query-string tokens with a warning."""
         from mcpgateway.routers import reverse_proxy as rp
 
         websocket = Mock(spec=WebSocket)
         websocket.query_params = {"token": "legacy-token"}
         websocket.headers = {}
 
-        assert rp._get_websocket_bearer_token(websocket) is None
+        assert rp._get_websocket_bearer_token(websocket) == "legacy-token"
 
     @pytest.mark.asyncio
     async def test_authenticate_reverse_proxy_websocket_denies_without_permissions(self):

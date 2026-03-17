@@ -36,12 +36,14 @@ import asyncio
 from contextlib import asynccontextmanager, AsyncExitStack
 import contextvars
 from dataclasses import dataclass
+import json
 import re
 from typing import Any, AsyncGenerator, Dict, List, Optional, Pattern, Tuple, Union
 from uuid import uuid4
 
 # Third-Party
 import anyio
+from fastapi import HTTPException, Request
 from fastapi.security.utils import get_authorization_scheme_param
 import httpx
 from mcp import ClientSession, types
@@ -51,9 +53,10 @@ from mcp.server.streamable_http import EventCallback, EventId, EventMessage, Eve
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import JSONRPCMessage, PaginatedRequestParams, ReadResourceRequest, ReadResourceRequestParams
 import orjson
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
-from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_403_FORBIDDEN
+from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND, HTTP_503_SERVICE_UNAVAILABLE
 from starlette.types import Receive, Scope, Send
 
 # First-Party
@@ -62,6 +65,7 @@ from mcpgateway.config import settings
 from mcpgateway.db import SessionLocal
 from mcpgateway.meta_server.service import get_meta_server_service
 from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG
+from mcpgateway.services.permission_service import PermissionService
 from mcpgateway.services.completion_service import CompletionService
 from mcpgateway.services.logging_service import LoggingService
 from mcpgateway.services.prompt_service import PromptService
@@ -70,11 +74,27 @@ from mcpgateway.services.tool_service import ToolService
 from mcpgateway.transports.redis_event_store import RedisEventStore
 from mcpgateway.utils.gateway_access import build_gateway_auth_headers, check_gateway_access, extract_gateway_id_from_headers, GATEWAY_ID_HEADER
 from mcpgateway.utils.orjson_response import ORJSONResponse
-from mcpgateway.utils.verify_credentials import verify_credentials
+from mcpgateway.utils.verify_credentials import verify_credentials, verify_credentials_cached
 
 # Initialize logging service first
 logging_service = LoggingService()
 logger = logging_service.get_logger(__name__)
+
+
+class OAuthRequiredError(Exception):
+    """Raised when a server requires OAuth and the caller is unauthenticated."""
+
+    def __init__(self, message: str, server_id: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.server_id = server_id
+
+
+class OAuthEnforcementUnavailableError(Exception):
+    """Raised when OAuth enforcement checks cannot run (fail-closed)."""
+
+    def __init__(self, message: str, server_id: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.server_id = server_id
 
 # Precompiled regex for server ID extraction from path
 _SERVER_ID_RE: Pattern[str] = re.compile(r"/servers/(?P<server_id>[a-fA-F0-9\-]+)/mcp")
@@ -972,8 +992,7 @@ async def call_tool(name: str, arguments: dict) -> Union[
         return [types.TextContent(type="text", text=json.dumps(result_data, default=str))]
 
     request_headers = request_headers_var.get()
-    server_id = server_id_var.get()
-    user_context = user_context_var.get()
+    server_id, _, user_context = await _get_request_context_or_default()
 
     meta_data = None
     # Extract _meta from request context if available
@@ -1004,7 +1023,7 @@ async def call_tool(name: str, arguments: dict) -> Union[
     # the middleware (streamable_http_auth) catches it and returns 503.  If the
     # middleware is somehow bypassed, an uncaught 500 is acceptable and will be
     # logged by the ASGI server.
-    if not settings.mcp_require_auth:
+    if not settings.mcp_require_auth and _should_enforce_streamable_rbac(user_context):
         await _check_server_oauth_enforcement(server_id, user_context)
 
     if _should_enforce_streamable_rbac(user_context):
@@ -1061,7 +1080,7 @@ async def call_tool(name: str, arguments: dict) -> Union[
             return types.CallToolResult(content=[types.TextContent(type="text", text="Direct proxy tool invocation failed")], isError=True)
 
     # Normal mode: use standard tool invocation with normalization
-    app_user_email = get_user_email_from_context()  # Keep for OAuth token selection
+    app_user_email = user_context.get("email") or user_context.get("sub") or "unknown"
 
     # Multi-worker session affinity: check if we should forward to another worker
     # Check both x-mcp-session-id (internal/forwarded) and mcp-session-id (client protocol header)
@@ -1116,6 +1135,14 @@ async def call_tool(name: str, arguments: dict) -> Union[
                     Returns:
                         List of validated MCP content type instances.
                     """
+                    def _as_json_text(value: Any) -> str:
+                        if isinstance(value, (dict, list)):
+                            try:
+                                return orjson.dumps(value).decode("utf-8")
+                            except Exception:
+                                return json.dumps(value, default=str)
+                        return str(value)
+
                     if not isinstance(items, list):
                         return []
                     converted: list[types.TextContent | types.ImageContent | types.AudioContent | types.ResourceLink | types.EmbeddedResource] = []
@@ -1135,9 +1162,9 @@ async def call_tool(name: str, arguments: dict) -> Union[
                             elif item_type == "resource":
                                 converted.append(types.EmbeddedResource.model_validate(item))
                             else:
-                                converted.append(types.TextContent(type="text", text=str(item)))
+                                converted.append(types.TextContent(type="text", text=_as_json_text(item)))
                         except Exception:
-                            converted.append(types.TextContent(type="text", text=str(item)))
+                            converted.append(types.TextContent(type="text", text=_as_json_text(item)))
                     return converted
 
                 unstructured = _rehydrate_content_items(result_data.get("content", []))
@@ -1251,8 +1278,13 @@ async def call_tool(name: str, arguments: dict) -> Union[
                     # EmbeddedResource - pass through the model dump as the MCP SDK type requires complex nested structure
                     unstructured.append(types.EmbeddedResource.model_validate(content.model_dump(by_alias=True, mode="json")))
                 else:
-                    # Unknown content type - convert to text representation
-                    unstructured.append(types.TextContent(type="text", text=str(content.model_dump(by_alias=True, mode="json"))))
+                    # Unknown content type - convert to JSON text representation
+                    try:
+                        dumped = content.model_dump(by_alias=True, mode="json")
+                        text = orjson.dumps(dumped).decode("utf-8")
+                    except Exception:
+                        text = json.dumps(getattr(content, "model_dump", lambda **_: {})(), default=str)
+                    unstructured.append(types.TextContent(type="text", text=text))
 
             # If the tool produced structured content (ToolResult.structured_content / structuredContent),
             # return a combination (unstructured, structured) so the server can validate against outputSchema.
@@ -1384,6 +1416,88 @@ async def _get_request_context_or_default() -> Tuple[str, dict[str, Any], dict[s
         return s_id, request_headers_var.get(), user_context_var.get()
 
 
+async def require_auth_header_first(
+    *,
+    auth_header: str | None,
+    jwt_token: str | None,
+    request: Request | None = None,
+) -> dict | str:
+    """Authenticate using header-first precedence (Bearer header beats cookie)."""
+    token = None
+    if auth_header:
+        scheme, credentials = get_authorization_scheme_param(auth_header)
+        if scheme.lower() == "bearer" and credentials:
+            token = credentials
+
+    if not token and jwt_token:
+        token = jwt_token
+
+    if settings.auth_required and not token:
+        raise HTTPException(
+            status_code=HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not token:
+        return "anonymous"
+
+    # Import lazily to allow unit tests to monkeypatch verify_credentials_cached
+    # via mcpgateway.utils.verify_credentials.
+    # First-Party
+    from mcpgateway.utils import verify_credentials as vc  # pylint: disable=import-outside-toplevel
+
+    return await vc.verify_credentials_cached(token, request)
+
+
+class _StreamableHttpAuthHandler:
+    """Internal helper for streamable HTTP auth unit tests."""
+
+    def __init__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        self.scope = scope
+        self.receive = receive
+        self.send = send
+
+    async def _auth_jwt(self, token: str) -> bool:
+        payload = await verify_credentials(token)
+        if not isinstance(payload, dict):
+            return False
+
+        token_use = payload.get("token_use")
+        user_email = payload.get("sub") or payload.get("email")
+        is_admin = payload.get("is_admin", False) or payload.get("user", {}).get("is_admin", False)
+
+        if token_use == "session":  # nosec B105 - Not a password; token_use is a JWT claim type
+            if is_admin:
+                final_teams = None
+            elif user_email:
+                from mcpgateway.auth import _resolve_teams_from_db_sync  # pylint: disable=import-outside-toplevel
+
+                final_teams = _resolve_teams_from_db_sync(user_email, is_admin=False)
+            else:
+                final_teams = []
+        else:
+            from mcpgateway.auth import normalize_token_teams  # pylint: disable=import-outside-toplevel
+
+            final_teams = normalize_token_teams(payload)
+
+        auth_user_ctx: dict[str, Any] = {
+            "email": user_email,
+            "teams": final_teams,
+            "is_authenticated": True,
+            "is_admin": is_admin,
+            "token_use": token_use,
+        }
+
+        scopes = payload.get("scopes") or {}
+        scoped_perms = scopes.get("permissions") or [] if isinstance(scopes, dict) else []
+        if scoped_perms:
+            auth_user_ctx["scoped_permissions"] = scoped_perms
+
+        user_context_var.set(auth_user_ctx)
+        return True
+
+
 def _normalize_jwt_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize a raw JWT payload to the canonical user context shape.
 
@@ -1463,9 +1577,7 @@ async def list_tools() -> List[types.Tool]:
         >>> sig.return_annotation
         typing.List[mcp.types.Tool]
     """
-    server_id = server_id_var.get()
-    request_headers = request_headers_var.get()
-    user_context = user_context_var.get()
+    server_id, request_headers, user_context = await _get_request_context_or_default()
 
     # Check if this is a meta-server that should expose meta-tools instead
     current_server_type = server_type_var.get()
@@ -1476,6 +1588,10 @@ async def list_tools() -> List[types.Tool]:
         # Return meta-tools instead of underlying real tools
         meta_tool_defs = meta_service.get_meta_tool_definitions()
         return [types.Tool(name=td["name"], description=td["description"], inputSchema=td["inputSchema"]) for td in meta_tool_defs]
+
+    # Enforce per-server OAuth requirement in permissive mode when authenticated.
+    if not settings.mcp_require_auth and _should_enforce_streamable_rbac(user_context):
+        await _check_server_oauth_enforcement(server_id, user_context)
 
     # Token scope cap: deny early if scoped permissions exclude tools.read
     if _should_enforce_streamable_rbac(user_context):
@@ -1581,8 +1697,11 @@ async def list_prompts() -> List[types.Prompt]:
         >>> sig.return_annotation
         typing.List[mcp.types.Prompt]
     """
-    server_id = server_id_var.get()
-    user_context = user_context_var.get()
+    server_id, _request_headers, user_context = await _get_request_context_or_default()
+
+    # Enforce per-server OAuth requirement in permissive mode when authenticated.
+    if not settings.mcp_require_auth and _should_enforce_streamable_rbac(user_context):
+        await _check_server_oauth_enforcement(server_id, user_context)
 
     # Token scope cap: deny early if scoped permissions exclude prompts.read
     if _should_enforce_streamable_rbac(user_context):
@@ -1647,8 +1766,11 @@ async def get_prompt(prompt_id: str, arguments: dict[str, str] | None = None) ->
         >>> sig.return_annotation.__name__
         'GetPromptResult'
     """
-    server_id = server_id_var.get()
-    user_context = user_context_var.get()
+    server_id, _request_headers, user_context = await _get_request_context_or_default()
+
+    # Enforce per-server OAuth requirement in permissive mode when authenticated.
+    if not settings.mcp_require_auth and _should_enforce_streamable_rbac(user_context):
+        await _check_server_oauth_enforcement(server_id, user_context)
 
     # Token scope cap: deny early if scoped permissions exclude prompts.read
     if _should_enforce_streamable_rbac(user_context):
@@ -1722,8 +1844,11 @@ async def list_resources() -> List[types.Resource]:
         >>> sig.return_annotation
         typing.List[mcp.types.Resource]
     """
-    server_id = server_id_var.get()
-    user_context = user_context_var.get()
+    server_id, request_headers, user_context = await _get_request_context_or_default()
+
+    # Enforce per-server OAuth requirement in permissive mode when authenticated.
+    if not settings.mcp_require_auth and _should_enforce_streamable_rbac(user_context):
+        await _check_server_oauth_enforcement(server_id, user_context)
 
     # Token scope cap: deny early if scoped permissions exclude resources.read
     if _should_enforce_streamable_rbac(user_context):
@@ -1824,8 +1949,11 @@ async def read_resource(resource_uri: str) -> Union[str, bytes]:
         >>> sig.return_annotation
         typing.Union[str, bytes]
     """
-    server_id = server_id_var.get()
-    user_context = user_context_var.get()
+    server_id, request_headers, user_context = await _get_request_context_or_default()
+
+    # Enforce per-server OAuth requirement in permissive mode when authenticated.
+    if not settings.mcp_require_auth and _should_enforce_streamable_rbac(user_context):
+        await _check_server_oauth_enforcement(server_id, user_context)
 
     # Token scope cap: deny early if scoped permissions exclude resources.read
     if _should_enforce_streamable_rbac(user_context):
@@ -1950,7 +2078,11 @@ async def list_resource_templates() -> List[Dict[str, Any]]:
         'list'
     """
     # Extract filtering parameters from user context (same pattern as list_resources)
-    user_context = user_context_var.get()
+    server_id, _request_headers, user_context = await _get_request_context_or_default()
+
+    # Enforce per-server OAuth requirement in permissive mode when authenticated.
+    if not settings.mcp_require_auth and _should_enforce_streamable_rbac(user_context):
+        await _check_server_oauth_enforcement(server_id, user_context)
 
     # Token scope cap: deny early if scoped permissions exclude resources.read
     if _should_enforce_streamable_rbac(user_context):
@@ -2503,6 +2635,15 @@ class SessionManagerWrapper:
                         rpc_method = json_body.get("method", "")
                         logger.debug(f"[HTTP_AFFINITY_LOCAL] Routing to /rpc | Method: {rpc_method}")
 
+                        if match and match.group("server_id"):
+                            params = json_body.get("params")
+                            if not isinstance(params, dict):
+                                params = {}
+                                json_body["params"] = params
+                            params.setdefault("server_id", match.group("server_id"))
+
+                        body = orjson.dumps(json_body)
+
                         # Notifications don't need /rpc routing
                         if rpc_method.startswith("notifications/"):
                             logger.debug("[HTTP_AFFINITY_LOCAL] Notification, returning 202 Accepted")
@@ -2563,11 +2704,8 @@ class SessionManagerWrapper:
         # Retrieve user context from context variable (set by auth middleware)
         user_context = user_context_var.get()
 
-        if match:
-            server_id = match.group("server_id")
-            server_id_var.set(server_id)
-        else:
-            server_id_var.set(None)
+        server_id = match.group("server_id") if match else None
+        server_id_var.set(server_id)
 
         # For session affinity: wrap send to capture session ID from response headers
         # This allows us to register ownership for new sessions created by the SDK
@@ -2724,9 +2862,13 @@ async def streamable_http_auth(scope: Any, receive: Any, send: Any) -> bool:
         ['scope', 'receive', 'send']
     """
     path = scope.get("path", "")
+    if path.startswith("/.well-known/oauth-protected-resource/"):
+        return True
     if not path.endswith("/mcp") and not path.endswith("/mcp/"):
         # No auth needed for other paths in this middleware usage
         return True
+
+    _oauth_checked_var.set(False)
 
     headers = Headers(scope=scope)
 
@@ -2739,6 +2881,8 @@ async def streamable_http_auth(scope: Any, receive: Any, send: Any) -> bool:
 
     authorization = headers.get("authorization")
     proxy_user = headers.get(settings.proxy_user_header) if settings.trust_proxy_auth else None
+    server_match = _SERVER_ID_RE.search(path)
+    server_id = server_match.group("server_id") if server_match else None
 
     # Determine authentication strategy based on settings
     if not settings.mcp_client_auth_enabled and settings.trust_proxy_auth:
@@ -2754,6 +2898,18 @@ async def streamable_http_auth(scope: Any, receive: Any, send: Any) -> bool:
                 }
             )
             return True  # Trusted proxy supplied user
+
+        if not settings.mcp_require_auth:
+            # Permissive mode: allow unauthenticated access with public-only scope
+            user_context_var.set(
+                {
+                    "email": None,
+                    "teams": [],
+                    "is_authenticated": False,
+                    "is_admin": False,
+                }
+            )
+            return True
 
     # --- Standard JWT authentication flow (client auth enabled) ---
     token: str | None = None
@@ -2875,6 +3031,8 @@ async def streamable_http_auth(scope: Any, receive: Any, send: Any) -> bool:
             if jwt_scoped_perms:
                 auth_user_ctx["scoped_permissions"] = jwt_scoped_perms
             user_context_var.set(auth_user_ctx)
+            if not settings.mcp_require_auth and server_id:
+                await _check_server_oauth_enforcement(server_id, auth_user_ctx)
         elif proxy_user:
             # If using proxy auth, store the proxy user
             user_context_var.set(
@@ -2885,6 +3043,73 @@ async def streamable_http_auth(scope: Any, receive: Any, send: Any) -> bool:
                     "is_admin": False,
                 }
             )
+    except OAuthEnforcementUnavailableError as exc:
+        cause_text = str(exc).lower()
+        if exc.__cause__ is not None:
+            cause_text = f"{cause_text} {exc.__cause__}".lower()
+        if not settings.mcp_require_auth and token is None and not proxy_user:
+            if "no such table" in cause_text:
+                user_context_var.set(
+                    {
+                        "email": None,
+                        "teams": [],
+                        "is_authenticated": False,
+                        "is_admin": False,
+                    }
+                )
+                return True
+            user_context_var.set(
+                {
+                    "email": None,
+                    "teams": [],
+                    "is_authenticated": False,
+                    "is_admin": False,
+                }
+            )
+            return True
+        response = ORJSONResponse(
+            {"detail": "OAuth enforcement unavailable"},
+            status_code=HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        await response(scope, receive, send)
+        return False
+    except OAuthRequiredError:
+        resource_metadata = _build_resource_metadata_url(scope, server_id or "")
+        if not resource_metadata and server_id:
+            resource_metadata = f"/.well-known/oauth-protected-resource/servers/{server_id}/mcp"
+        headers = {"WWW-Authenticate": f'Bearer resource_metadata="{resource_metadata}"'} if resource_metadata else {"WWW-Authenticate": "Bearer"}
+        response = ORJSONResponse(
+            {"detail": "OAuth authentication required"},
+            status_code=HTTP_401_UNAUTHORIZED,
+            headers=headers,
+        )
+        await response(scope, receive, send)
+        return False
+    except SQLAlchemyError:
+        response = ORJSONResponse(
+            {"detail": "Authentication service unavailable"},
+            status_code=HTTP_503_SERVICE_UNAVAILABLE,
+        )
+        await response(scope, receive, send)
+        return False
+    except HTTPException as exc:
+        if settings.trust_proxy_auth and proxy_user:
+            user_context_var.set(
+                {
+                    "email": proxy_user,
+                    "teams": [],
+                    "is_authenticated": True,
+                    "is_admin": False,
+                }
+            )
+            return True
+        response = ORJSONResponse(
+            {"detail": exc.detail or "Authentication failed"},
+            status_code=HTTP_401_UNAUTHORIZED,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+        await response(scope, receive, send)
+        return False
     except Exception:
         # If JWT auth fails but we have a trusted proxy user, use that
         if settings.trust_proxy_auth and proxy_user:
@@ -2908,6 +3133,42 @@ async def streamable_http_auth(scope: Any, receive: Any, send: Any) -> bool:
             )
             await response(scope, receive, send)
             return False
+
+        if server_id:
+            try:
+                await _check_server_oauth_enforcement(server_id, {"is_authenticated": False})
+            except OAuthEnforcementUnavailableError as exc:
+                cause_text = str(exc).lower()
+                if exc.__cause__ is not None:
+                    cause_text = f"{cause_text} {exc.__cause__}".lower()
+                if "no such table" in cause_text:
+                    user_context_var.set(
+                        {
+                            "email": None,
+                            "teams": [],
+                            "is_authenticated": False,
+                            "is_admin": False,
+                        }
+                    )
+                    return True
+                response = ORJSONResponse(
+                    {"detail": "OAuth enforcement unavailable"},
+                    status_code=HTTP_503_SERVICE_UNAVAILABLE,
+                )
+                await response(scope, receive, send)
+                return False
+            except OAuthRequiredError:
+                resource_metadata = _build_resource_metadata_url(scope, server_id)
+                if not resource_metadata and server_id:
+                    resource_metadata = f"/.well-known/oauth-protected-resource/servers/{server_id}/mcp"
+                headers = {"WWW-Authenticate": f'Bearer resource_metadata="{resource_metadata}"'} if resource_metadata else {"WWW-Authenticate": "Bearer"}
+                response = ORJSONResponse(
+                    {"detail": "OAuth authentication required"},
+                    status_code=HTTP_401_UNAUTHORIZED,
+                    headers=headers,
+                )
+                await response(scope, receive, send)
+                return False
 
         # Permissive mode (default): allow unauthenticated access with public-only scope
         # Set context indicating unauthenticated user with public-only access (teams=[])

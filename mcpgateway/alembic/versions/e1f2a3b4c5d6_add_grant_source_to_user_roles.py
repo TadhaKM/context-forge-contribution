@@ -2,7 +2,7 @@
 """add grant_source to user_roles
 
 Revision ID: e1f2a3b4c5d6
-Revises: d9e0f1a2b3c4
+Revises: ba202ac1665f
 Create Date: 2026-03-05
 
 Adds a grant_source column to user_roles to track the origin of role
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = "e1f2a3b4c5d6"
-down_revision: Union[str, Sequence[str], None] = "d9e0f1a2b3c4"
+down_revision: Union[str, Sequence[str], None] = "ba202ac1665f"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

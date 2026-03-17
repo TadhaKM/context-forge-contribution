@@ -5495,11 +5495,14 @@ class EmailUserResponse(BaseModel):
         full_name: User's full name
         is_admin: Whether user has admin privileges
         is_active: Whether account is active
+        is_locked: Whether account is locked
         auth_provider: Authentication provider used
         created_at: Account creation timestamp
         last_login: Last successful login timestamp
         email_verified: Whether email is verified
         password_change_required: Whether user must change password on next login
+        failed_login_attempts: Number of failed login attempts
+        locked_until: Account lock expiration timestamp
 
     Examples:
         >>> user = EmailUserResponse(
@@ -5524,11 +5527,14 @@ class EmailUserResponse(BaseModel):
     full_name: Optional[str] = Field(None, description="User's full name")
     is_admin: bool = Field(..., description="Whether user has admin privileges")
     is_active: bool = Field(..., description="Whether account is active")
+    is_locked: bool = Field(False, description="Whether account is locked")
     auth_provider: str = Field(..., description="Authentication provider")
     created_at: datetime = Field(..., description="Account creation timestamp")
     last_login: Optional[datetime] = Field(None, description="Last successful login")
     email_verified: bool = Field(False, description="Whether email is verified")
     password_change_required: bool = Field(False, description="Whether user must change password on next login")
+    failed_login_attempts: int = Field(0, description="Number of failed login attempts")
+    locked_until: Optional[datetime] = Field(None, description="Account lock expiration")
 
     @classmethod
     def from_email_user(cls, user) -> "EmailUserResponse":

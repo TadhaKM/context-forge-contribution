@@ -22,6 +22,7 @@ from fastapi.security import HTTPBearer
 
 # First-Party
 from mcpgateway.auth import normalize_token_teams
+from mcpgateway.config import settings
 from mcpgateway.db import Permissions
 from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG
 from mcpgateway.services.logging_service import LoggingService
@@ -107,6 +108,38 @@ _PERMISSION_PATTERNS: List[Tuple[str, Pattern[str], str]] = [
     ("DELETE", re.compile(r"^/tokens/[^/]+(?:$|/)"), Permissions.TOKENS_REVOKE),
 ]
 
+_ADMIN_PERMISSIONS = {
+    Permissions.ADMIN_SYSTEM_CONFIG,
+    Permissions.ADMIN_USER_MANAGEMENT,
+    Permissions.ADMIN_SECURITY_AUDIT,
+    Permissions.ADMIN_OVERVIEW,
+    Permissions.ADMIN_DASHBOARD,
+    Permissions.ADMIN_EVENTS,
+    Permissions.ADMIN_GRPC,
+    Permissions.ADMIN_PLUGINS,
+    Permissions.ADMIN_METRICS,
+}
+
+
+def _normalize_scope_path(scope: object, fallback_path: str) -> str:
+    """Normalize the request path based on ASGI scope root_path.
+
+    Args:
+        scope: ASGI scope object (dict expected).
+        fallback_path: Path to use when scope is missing or invalid.
+
+    Returns:
+        Normalized path with root_path stripped when applicable.
+    """
+    if not isinstance(scope, dict):
+        return fallback_path
+
+    path = scope.get("path") or fallback_path
+    root_path = scope.get("root_path") or ""
+    if root_path and path.startswith(root_path):
+        path = path[len(root_path) :] or "/"
+    return path
+
 
 class TokenScopingMiddleware:
     """Middleware to enforce token scoping restrictions.
@@ -151,6 +184,46 @@ class TokenScopingMiddleware:
             elif isinstance(team, str):
                 normalized.append(team)
         return normalized
+
+    def _normalize_path_for_matching(self, request_path: str, scope: Optional[dict] = None) -> str:
+        """Normalize request paths before permission matching."""
+        path = _normalize_scope_path(scope, request_path)
+
+        app_root_path = settings.app_root_path or ""
+        if app_root_path and path.startswith(app_root_path):
+            path = path[len(app_root_path) :] or "/"
+
+        if not path.startswith("/"):
+            path = f"/{path}"
+
+        return path
+
+    def _get_normalized_request_path(self, request: Request) -> str:
+        """Return the normalized path for the current request."""
+        return self._normalize_path_for_matching(request.url.path, getattr(request, "scope", None))
+
+    def _check_llm_proxy_permissions(self, request_path: str, request_method: str, permissions: list) -> Optional[bool]:
+        """Evaluate LLM proxy permissions for /v1-style endpoints.
+
+        Returns:
+            True/False if path matches LLM proxy routes, otherwise None.
+        """
+        llm_prefix = settings.llm_api_prefix or "/v1"
+        if not llm_prefix.startswith("/"):
+            llm_prefix = f"/{llm_prefix}"
+
+        if not request_path.startswith(llm_prefix):
+            return None
+
+        models_path = f"{llm_prefix}/models"
+        chat_path = f"{llm_prefix}/chat/completions"
+
+        if request_method == "GET" and request_path == models_path:
+            return Permissions.LLM_READ in permissions
+        if request_method == "POST" and request_path == chat_path:
+            return Permissions.LLM_INVOKE in permissions
+
+        return False
 
     async def _extract_token_scopes(self, request: Request) -> Optional[dict]:
         """Extract token scopes from JWT in request.
@@ -384,8 +457,17 @@ class TokenScopingMiddleware:
             >>> m._check_permission_restrictions('/tools', 'POST', ['tools.read'])
             False
         """
+        request_path = self._normalize_path_for_matching(request_path)
+
         if not permissions or "*" in permissions:
             return True  # No restrictions or full access
+
+        if request_path.startswith("/admin"):
+            return any(permission in _ADMIN_PERMISSIONS for permission in permissions)
+
+        llm_proxy_result = self._check_llm_proxy_permissions(request_path, request_method, permissions)
+        if llm_proxy_result is not None:
+            return llm_proxy_result
 
         # /rpc is a transport endpoint multiplexing many MCP methods.
         # Allow when token can use transport directly (servers.use) or has any
@@ -430,8 +512,8 @@ class TokenScopingMiddleware:
                     return False
                 return False
 
-        # Default allow for unmatched paths
-        return True
+        # Default deny for unmatched paths when permissions are restricted
+        return False
 
     def _check_team_membership(self, payload: dict, db=None) -> bool:
         """
@@ -907,6 +989,8 @@ class TokenScopingMiddleware:
             # This reduces connection pool overhead from 2 sessions to 1 for resource endpoints
             user_email = payload.get("sub") or payload.get("email")  # Extract user email for ownership check
 
+            normalized_path = self._get_normalized_request_path(request)
+
             # Resolve teams based on token_use claim
             token_use = payload.get("token_use")
             if token_use == "session":  # nosec B105 - Not a password; token_use is a JWT claim type
@@ -942,7 +1026,7 @@ class TokenScopingMiddleware:
                         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Token is invalid: User is no longer a member of the associated team")
 
                     # Check resource team ownership with shared session
-                    if not self._check_resource_team_ownership(request.url.path, token_teams, db=db, _user_email=user_email):
+                    if not self._check_resource_team_ownership(normalized_path, token_teams, db=db, _user_email=user_email):
                         logger.warning(f"Access denied: Resource does not belong to token's teams {token_teams}")
                         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_ACCESS_DENIED_MSG)
                 finally:
@@ -957,7 +1041,7 @@ class TokenScopingMiddleware:
                     logger.warning("Token rejected: User no longer member of associated team(s)")
                     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Token is invalid: User is no longer a member of the associated team")
 
-                if not self._check_resource_team_ownership(request.url.path, token_teams, _user_email=user_email):
+                if not self._check_resource_team_ownership(normalized_path, token_teams, _user_email=user_email):
                     logger.warning(f"Access denied: Resource does not belong to token's teams {token_teams}")
                     raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_ACCESS_DENIED_MSG)
 
@@ -966,7 +1050,7 @@ class TokenScopingMiddleware:
 
             # Check server ID restriction
             server_id = scopes.get("server_id")
-            if not self._check_server_restriction(request.url.path, server_id):
+            if not self._check_server_restriction(normalized_path, server_id):
                 logger.warning(f"Token not authorized for this server. Required: {server_id}")
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_ACCESS_DENIED_MSG)
 
@@ -986,7 +1070,7 @@ class TokenScopingMiddleware:
 
             # Check permission restrictions
             permissions = scopes.get("permissions", [])
-            if not self._check_permission_restrictions(request.url.path, request.method, permissions):
+            if not self._check_permission_restrictions(normalized_path, request.method, permissions):
                 logger.warning("Insufficient permissions for this operation")
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_ACCESS_DENIED_MSG)
 

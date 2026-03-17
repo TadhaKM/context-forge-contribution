@@ -1058,7 +1058,14 @@ def _enforce_public_visibility_policy(visibility: str, team_id: Optional[str]) -
 
 def _normalize_search_query(query: Optional[str]) -> str:
     """Normalize admin search text for service calls and filters."""
-    return (query or "").strip()
+    if query is None:
+        return ""
+    if isinstance(query, str):
+        return query.strip()
+    try:
+        return str(query).strip()
+    except Exception:
+        return ""
 
 
 async def enforce_admin_csrf(request: Request) -> None:

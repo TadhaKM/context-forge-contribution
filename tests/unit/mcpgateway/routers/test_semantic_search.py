@@ -17,6 +17,7 @@ These tests verify the /tools/semantic endpoint behavior including:
 # Standard
 from typing import List, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY
 
 # Third-Party
 from fastapi.testclient import TestClient
@@ -161,9 +162,9 @@ class TestSemanticSearchEndpoint:
 
             # Assert
             assert response.status_code == 200
-            mock_search_service.search_tools.assert_awaited_once_with(query="test", limit=5, threshold=None)
+            mock_search_service.search_tools.assert_awaited_once_with(query="test", db=ANY, limit=5, threshold=None)
 
-    def test_semantic_search_threshold_below_minimum(self, client):
+    def test_semantic_search_threshold_below_minimum(self, client, mock_search_service):
         """Test request with threshold < 0.0 returns 422."""
         # Act
         response = client.get("/tools/semantic?query=test&threshold=-0.1")
@@ -190,7 +191,7 @@ class TestSemanticSearchEndpoint:
 
             # Assert
             assert response.status_code == 200
-            mock_search_service.search_tools.assert_awaited_once_with(query="test", limit=10, threshold=0.7)
+            mock_search_service.search_tools.assert_awaited_once_with(query="test", db=ANY, limit=10, threshold=0.7)
 
     def test_semantic_search_empty_results(self, client, mock_search_service):
         """Test request that returns no results."""
@@ -219,7 +220,7 @@ class TestSemanticSearchEndpoint:
 
             # Assert
             assert response.status_code == 200
-            mock_search_service.search_tools.assert_awaited_once_with(query="test", limit=10, threshold=None)
+            mock_search_service.search_tools.assert_awaited_once_with(query="test", db=ANY, limit=10, threshold=None)
 
     def test_semantic_search_service_error(self, client, mock_search_service):
         """Test handling of unexpected service errors."""
@@ -257,7 +258,7 @@ class TestSemanticSearchEndpoint:
             data = response.json()
             assert data["query"] == "database query"
             assert data["totalResults"] == 1
-            mock_search_service.search_tools.assert_awaited_once_with(query="database query", limit=20, threshold=0.8)
+            mock_search_service.search_tools.assert_awaited_once_with(query="database query", db=ANY, limit=20, threshold=0.8)
 
     def test_semantic_search_special_characters_in_query(self, client, mock_search_service):
         """Test query with special characters."""

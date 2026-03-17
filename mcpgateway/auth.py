@@ -15,12 +15,15 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import logging
+import threading
+import time
 from typing import Any, Dict, Generator, List, Never, Optional
 import uuid
 
 # Third-Party
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 # First-Party
@@ -32,6 +35,111 @@ from mcpgateway.utils.verify_credentials import verify_jwt_token_cached
 
 # Security scheme
 security = HTTPBearer(auto_error=False)
+
+# Sync Redis client cache for rate-limited token updates
+_SYNC_REDIS_CLIENT = None
+_SYNC_REDIS_FAILURE_TIME: Optional[float] = None
+_SYNC_REDIS_LOCK = threading.Lock()
+
+# In-memory fallback for last_used updates (jti -> last_update_ts)
+_LAST_USED_CACHE: Dict[str, float] = {}
+
+
+def _get_sync_redis_client():
+    """Get a cached sync Redis client for last_used updates.
+
+    Returns:
+        Redis client instance or None when disabled/unavailable.
+    """
+    global _SYNC_REDIS_CLIENT  # pylint: disable=global-statement
+    global _SYNC_REDIS_FAILURE_TIME  # pylint: disable=global-statement
+
+    if _SYNC_REDIS_CLIENT is not None:
+        return _SYNC_REDIS_CLIENT
+
+    if settings.cache_type != "redis" or not settings.redis_url:
+        return None
+
+    now = time.time()
+    if _SYNC_REDIS_FAILURE_TIME and now - _SYNC_REDIS_FAILURE_TIME < 30:
+        return None
+
+    with _SYNC_REDIS_LOCK:
+        if _SYNC_REDIS_CLIENT is not None:
+            return _SYNC_REDIS_CLIENT
+        if _SYNC_REDIS_FAILURE_TIME and time.time() - _SYNC_REDIS_FAILURE_TIME < 30:
+            return None
+
+        try:
+            # Third-Party
+            import redis  # pylint: disable=import-outside-toplevel
+
+            _SYNC_REDIS_CLIENT = redis.from_url(settings.redis_url, decode_responses=True)
+            _SYNC_REDIS_CLIENT.ping()
+            _SYNC_REDIS_FAILURE_TIME = None
+            return _SYNC_REDIS_CLIENT
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Sync Redis client init failed: %s", exc)
+            _SYNC_REDIS_CLIENT = None
+            _SYNC_REDIS_FAILURE_TIME = time.time()
+            return None
+
+
+def _update_api_token_last_used_sync(jti: str) -> None:
+    """Update API token last_used timestamp with rate limiting.
+
+    Uses Redis if available, otherwise falls back to in-memory cache.
+    """
+    if not jti:
+        return
+
+    interval_minutes = getattr(settings, "token_last_used_update_interval_minutes", 5)
+    interval_seconds = max(0, int(interval_minutes * 60))
+    now = time.time()
+    cache_key = f"api_token_last_used:{jti}"
+
+    redis_client = _get_sync_redis_client()
+    if redis_client is not None and interval_seconds > 0:
+        try:
+            last_update_raw = redis_client.get(cache_key)
+            if last_update_raw is not None:
+                last_update = float(last_update_raw)
+                if now - last_update < interval_seconds:
+                    return
+        except Exception:
+            redis_client = None
+
+    if redis_client is None and interval_seconds > 0:
+        last_update = _LAST_USED_CACHE.get(jti)
+        if last_update is not None and now - last_update < interval_seconds:
+            return
+
+    # Update DB
+    with fresh_db_session() as db:
+        # Third-Party
+        from sqlalchemy import select  # pylint: disable=import-outside-toplevel
+
+        # First-Party
+        from mcpgateway.db import EmailApiToken, utc_now  # pylint: disable=import-outside-toplevel
+
+        result = db.execute(select(EmailApiToken).where(EmailApiToken.jti == jti))
+        api_token = result.scalar_one_or_none()
+        if not api_token:
+            return
+        api_token.last_used = utc_now()
+        db.commit()
+
+    if interval_seconds <= 0:
+        return
+
+    if redis_client is not None:
+        try:
+            redis_client.setex(cache_key, interval_seconds, str(now))
+            return
+        except Exception:
+            pass
+
+    _LAST_USED_CACHE[jti] = now
 
 
 def _log_auth_event(
@@ -410,15 +518,19 @@ def _check_token_revoked_sync(jti: str) -> bool:
     Returns:
         True if the token is revoked, False otherwise.
     """
-    with fresh_db_session() as db:
-        # Third-Party
-        from sqlalchemy import select  # pylint: disable=import-outside-toplevel
+    try:
+        with fresh_db_session() as db:
+            # Third-Party
+            from sqlalchemy import select  # pylint: disable=import-outside-toplevel
 
-        # First-Party
-        from mcpgateway.db import TokenRevocation  # pylint: disable=import-outside-toplevel
+            # First-Party
+            from mcpgateway.db import TokenRevocation  # pylint: disable=import-outside-toplevel
 
-        result = db.execute(select(TokenRevocation).where(TokenRevocation.jti == jti))
-        return result.scalar_one_or_none() is not None
+            result = db.execute(select(TokenRevocation).where(TokenRevocation.jti == jti))
+            return result.scalar_one_or_none() is not None
+    except OperationalError as exc:
+        logging.getLogger(__name__).warning("Token revocation table unavailable: %s", exc)
+        return False
 
 
 def _lookup_api_token_sync(token_hash: str) -> Optional[Dict[str, Any]]:
@@ -615,8 +727,12 @@ def _get_auth_context_batched_sync(email: str, jti: Optional[str] = None) -> Dic
 
         # Query 3: Check token revocation (if JTI provided)
         if jti:
-            revoke_result = db.execute(select(TokenRevocation).where(TokenRevocation.jti == jti))
-            result["is_token_revoked"] = revoke_result.scalar_one_or_none() is not None
+            try:
+                revoke_result = db.execute(select(TokenRevocation).where(TokenRevocation.jti == jti))
+                result["is_token_revoked"] = revoke_result.scalar_one_or_none() is not None
+            except OperationalError as exc:
+                logging.getLogger(__name__).warning("Token revocation table unavailable: %s", exc)
+                result["is_token_revoked"] = False
 
         return result
 
@@ -664,7 +780,7 @@ async def get_current_user(
     """
     logger = logging.getLogger(__name__)
 
-    async def _set_auth_method_from_payload(payload: dict) -> None:
+    async def _set_auth_method_from_payload(payload: dict, jti_value: Optional[str] = None) -> None:
         """Set request.state.auth_method based on JWT payload.
 
         Args:
@@ -680,6 +796,11 @@ async def get_current_user(
 
         if auth_provider == "api_token":
             request.state.auth_method = "api_token"
+            if jti_value:
+                try:
+                    await asyncio.to_thread(_update_api_token_last_used_sync, jti_value)
+                except Exception as exc:
+                    logger.warning("API token last_used update failed: %s", exc)
             return
 
         if auth_provider:
@@ -694,6 +815,11 @@ async def get_current_user(
             is_legacy_api_token = await asyncio.to_thread(_is_api_token_jti_sync, jti_for_check)
             if is_legacy_api_token:
                 request.state.auth_method = "api_token"
+                if jti_value:
+                    try:
+                        await asyncio.to_thread(_update_api_token_last_used_sync, jti_value)
+                    except Exception as exc:
+                        logger.warning("Legacy API token last_used update failed: %s", exc)
                 logger.debug(f"Legacy API token detected via DB lookup (JTI: ...{jti_for_check[-8:]})")
             else:
                 request.state.auth_method = "jwt"
@@ -855,6 +981,8 @@ async def get_current_user(
 
         # Extract JTI for revocation check
         jti = payload.get("jti")
+        if request and jti:
+            request.state.jti = jti
 
         # === AUTH CACHING: Check cache before DB queries ===
         if settings.auth_cache_enabled:
@@ -905,7 +1033,7 @@ async def get_current_user(
                         else:
                             request.state.team_id = None
 
-                        await _set_auth_method_from_payload(payload)
+                        await _set_auth_method_from_payload(payload, jti)
 
                     # Return user from cache
                     if cached_ctx.user:
@@ -976,7 +1104,7 @@ async def get_current_user(
                     request.state.token_teams = teams
                     request.state.team_id = team_id
                     request.state.token_use = token_use
-                    await _set_auth_method_from_payload(payload)
+                    await _set_auth_method_from_payload(payload, jti)
 
                 # Store in cache for future requests
                 if settings.auth_cache_enabled:
@@ -1109,7 +1237,7 @@ async def get_current_user(
             request.state.token_teams = normalized_teams
             request.state.team_id = team_id
             request.state.token_use = token_use
-            await _set_auth_method_from_payload(payload)
+            await _set_auth_method_from_payload(payload, jti)
 
     except HTTPException:
         # Re-raise HTTPException from verify_jwt_token (handles expired/invalid tokens)
@@ -1149,6 +1277,8 @@ async def get_current_user(
                 # Set auth_method for database API tokens
                 if request:
                     request.state.auth_method = "api_token"
+                    if api_token_info.get("jti"):
+                        request.state.jti = api_token_info.get("jti")
             else:
                 logger.debug("API token not found in database")
                 logger.debug("No valid authentication method found")

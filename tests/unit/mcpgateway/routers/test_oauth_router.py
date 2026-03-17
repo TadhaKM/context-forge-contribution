@@ -431,6 +431,7 @@ class TestOAuthRouter:
         signature = b"x" * 32  # Mock 32-byte signature
         state = base64.urlsafe_b64encode(payload + signature).decode()
 
+        mock_gateway.oauth_config["resource"] = "https://mcp.example.com"
         mock_db.execute.return_value.scalar_one_or_none.return_value = mock_gateway
 
         token_result = {"user_id": "oauth_user_123", "app_user_email": "test@example.com", "expires_at": "2024-01-01T12:00:00"}
@@ -445,7 +446,14 @@ class TestOAuthRouter:
                 from mcpgateway.routers.oauth_router import oauth_callback
 
                 # Execute
-                result = await oauth_callback(code="auth_code_123", state=state, request=mock_request, db=mock_db)
+                result = await oauth_callback(
+                    code="auth_code_123",
+                    state=state,
+                    error=None,
+                    error_description=None,
+                    request=mock_request,
+                    db=mock_db,
+                )
 
                 # Assert
                 assert isinstance(result, HTMLResponse)
@@ -493,7 +501,14 @@ class TestOAuthRouter:
             with patch("mcpgateway.routers.oauth_router.TokenStorageService"):
                 from mcpgateway.routers.oauth_router import oauth_callback
 
-                result = await oauth_callback(code="auth_code_123", state=state, request=mock_request, db=mock_db)
+                result = await oauth_callback(
+                    code="auth_code_123",
+                    state=state,
+                    error=None,
+                    error_description=None,
+                    request=mock_request,
+                    db=mock_db,
+                )
 
         assert isinstance(result, HTMLResponse)
         oauth_config_passed = mock_oauth_manager.complete_authorization_code_flow.call_args[0][3]
@@ -504,6 +519,7 @@ class TestOAuthRouter:
         """Test OAuth callback handling with legacy state format."""
         # Setup - legacy state format
         state = "gateway123_abc123"
+        mock_gateway.oauth_config["resource"] = "https://mcp.example.com"
         mock_db.execute.return_value.scalar_one_or_none.return_value = mock_gateway
 
         token_result = {"user_id": "oauth_user_123", "app_user_email": "test@example.com", "expires_at": "2024-01-01T12:00:00"}
@@ -518,7 +534,14 @@ class TestOAuthRouter:
                 from mcpgateway.routers.oauth_router import oauth_callback
 
                 # Execute
-                result = await oauth_callback(code="auth_code_123", state=state, request=mock_request, db=mock_db)
+                result = await oauth_callback(
+                    code="auth_code_123",
+                    state=state,
+                    error=None,
+                    error_description=None,
+                    request=mock_request,
+                    db=mock_db,
+                )
 
                 # Assert
                 assert isinstance(result, HTMLResponse)
@@ -531,7 +554,14 @@ class TestOAuthRouter:
         from mcpgateway.routers.oauth_router import oauth_callback
 
         # Execute
-        result = await oauth_callback(code="auth_code_123", state="invalid", request=mock_request, db=mock_db)
+        result = await oauth_callback(
+            code="auth_code_123",
+            state="invalid",
+            error=None,
+            error_description=None,
+            request=mock_request,
+            db=mock_db,
+        )
 
         # Assert
         assert isinstance(result, HTMLResponse)
@@ -552,7 +582,14 @@ class TestOAuthRouter:
         from mcpgateway.routers.oauth_router import oauth_callback
 
         # Execute
-        result = await oauth_callback(code="auth_code_123", state=state, request=mock_request, db=mock_db)
+        result = await oauth_callback(
+            code="auth_code_123",
+            state=state,
+            error=None,
+            error_description=None,
+            request=mock_request,
+            db=mock_db,
+        )
 
         # Assert
         assert isinstance(result, HTMLResponse)
@@ -578,7 +615,14 @@ class TestOAuthRouter:
         from mcpgateway.routers.oauth_router import oauth_callback
 
         # Execute
-        result = await oauth_callback(code="auth_code_123", state=state, request=mock_request, db=mock_db)
+        result = await oauth_callback(
+            code="auth_code_123",
+            state=state,
+            error=None,
+            error_description=None,
+            request=mock_request,
+            db=mock_db,
+        )
 
         # Assert
         assert isinstance(result, HTMLResponse)
@@ -607,7 +651,14 @@ class TestOAuthRouter:
         from mcpgateway.routers.oauth_router import oauth_callback
 
         # Execute
-        result = await oauth_callback(code="auth_code_123", state=state, request=mock_request, db=mock_db)
+        result = await oauth_callback(
+            code="auth_code_123",
+            state=state,
+            error=None,
+            error_description=None,
+            request=mock_request,
+            db=mock_db,
+        )
 
         # Assert
         assert isinstance(result, HTMLResponse)
@@ -639,7 +690,14 @@ class TestOAuthRouter:
                 from mcpgateway.routers.oauth_router import oauth_callback
 
                 # Execute
-                result = await oauth_callback(code="invalid_code", state=state, request=mock_request, db=mock_db)
+                result = await oauth_callback(
+                    code="invalid_code",
+                    state=state,
+                    error=None,
+                    error_description=None,
+                    request=mock_request,
+                    db=mock_db,
+                )
 
                 # Assert
                 assert isinstance(result, HTMLResponse)
@@ -668,7 +726,14 @@ class TestOAuthRouter:
             with patch("mcpgateway.routers.oauth_router.TokenStorageService"):
                 from mcpgateway.routers.oauth_router import oauth_callback
 
-                result = await oauth_callback(code="auth_code_123", state=state, request=mock_request, db=mock_db)
+                result = await oauth_callback(
+                    code="auth_code_123",
+                    state=state,
+                    error=None,
+                    error_description=None,
+                    request=mock_request,
+                    db=mock_db,
+                )
 
         assert isinstance(result, HTMLResponse)
         assert result.status_code == 500
@@ -1109,7 +1174,14 @@ class TestOAuthRouterAdditionalCoverage:
 
         from mcpgateway.routers.oauth_router import oauth_callback
 
-        response = await oauth_callback(code="code", state=state, request=mock_request, db=mock_db)
+        response = await oauth_callback(
+            code="code",
+            state=state,
+            error=None,
+            error_description=None,
+            request=mock_request,
+            db=mock_db,
+        )
 
         assert response.status_code == 400
 
@@ -1124,7 +1196,14 @@ class TestOAuthRouterAdditionalCoverage:
 
         from mcpgateway.routers.oauth_router import oauth_callback
 
-        response = await oauth_callback(code="code", state=state, request=mock_request, db=mock_db)
+        response = await oauth_callback(
+            code="code",
+            state=state,
+            error=None,
+            error_description=None,
+            request=mock_request,
+            db=mock_db,
+        )
 
         assert response.status_code == 400
 
@@ -1159,7 +1238,14 @@ class TestOAuthRouterAdditionalCoverage:
                 from mcpgateway.routers.oauth_router import oauth_callback
 
                 with patch("mcpgateway.routers.oauth_router.logger") as mock_logger:
-                    response = await oauth_callback(code="code", state=state, request=mock_request, db=mock_db)
+                    response = await oauth_callback(
+                        code="code",
+                        state=state,
+                        error=None,
+                        error_description=None,
+                        request=mock_request,
+                        db=mock_db,
+                    )
 
         assert response.status_code == 200
         mock_logger.warning.assert_called()

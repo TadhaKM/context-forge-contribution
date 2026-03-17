@@ -21,13 +21,14 @@ the subscriber is fully set up before we emit the first log event.
 import asyncio
 from datetime import datetime
 import logging
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # Third-Party
 import pytest
 
 # First-Party
 from mcpgateway.common.models import LogLevel
-from mcpgateway.services.logging_service import LoggingService
+from mcpgateway.services.logging_service import CorrelationIdJsonFormatter, LoggingService, StorageHandler
 
 
 @pytest.fixture(autouse=True)

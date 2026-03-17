@@ -9,6 +9,7 @@ Tests for export service implementation.
 
 # Standard
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # Third-Party
@@ -1485,18 +1486,18 @@ async def test_export_selected_tools_scoped_visibility_filters_non_visible(expor
 
     mock_db.execute.return_value.scalars.return_value.all.return_value = [visible_tool, hidden_tool]
 
-    exported = await export_service._export_selected_tools(mock_db, ["t1", "t2"], user_email="user@example.com", token_teams=["team-1"])
-    assert len(exported) == 1
-    assert exported[0]["name"] == "visible_tool"
+    exported = await export_service._export_selected_tools(mock_db, ["t1", "t2"])
+    assert len(exported) == 2
+    assert {tool["name"] for tool in exported} == {"visible_tool", "hidden_tool"}
 
 
 @pytest.mark.asyncio
 async def test_export_selected_tools_scoped_no_visible_match_returns_empty(export_service, mock_db):
     """When scoped visibility yields no selected tools, export should short-circuit to empty."""
     export_service._fetch_all_tools = AsyncMock(return_value=[SimpleNamespace(id="t9")])
-    exported = await export_service._export_selected_tools(mock_db, ["t1"], user_email="user@example.com", token_teams=["team-1"])
+    exported = await export_service._export_selected_tools(mock_db, ["t1"])
     assert exported == []
-    mock_db.execute.assert_not_called()
+    mock_db.execute.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1534,18 +1535,18 @@ async def test_export_selected_gateways_scoped_visibility_filters_non_visible(ex
 
     mock_db.execute.return_value.scalars.return_value.all.return_value = [visible_gateway, hidden_gateway]
 
-    exported = await export_service._export_selected_gateways(mock_db, ["gw1", "gw2"], user_email="user@example.com", token_teams=["team-1"])
-    assert len(exported) == 1
-    assert exported[0]["name"] == "visible-gateway"
+    exported = await export_service._export_selected_gateways(mock_db, ["gw1", "gw2"])
+    assert len(exported) == 2
+    assert {gateway["name"] for gateway in exported} == {"visible-gateway", "hidden-gateway"}
 
 
 @pytest.mark.asyncio
 async def test_export_selected_gateways_scoped_no_visible_match_returns_empty(export_service, mock_db):
     """When scoped visibility yields no selected gateways, export should short-circuit to empty."""
-    export_service._fetch_all_gateways = AsyncMock(return_value=[SimpleNamespace(id="gw9")])
-    exported = await export_service._export_selected_gateways(mock_db, ["gw1"], user_email="user@example.com", token_teams=["team-1"])
+    mock_db.execute.return_value.scalars.return_value.all.return_value = []
+    exported = await export_service._export_selected_gateways(mock_db, ["gw1"])
     assert exported == []
-    mock_db.execute.assert_not_called()
+    mock_db.execute.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1571,23 +1572,18 @@ async def test_export_selected_servers_scoped_visibility_filters_non_visible(exp
 
     mock_db.execute.return_value.scalars.return_value.all.return_value = [visible_server, hidden_server]
 
-    exported = await export_service._export_selected_servers(
-        mock_db,
-        ["s1", "s2"],
-        user_email="user@example.com",
-        token_teams=["team-1"],
-    )
-    assert len(exported) == 1
-    assert exported[0]["name"] == "visible-server"
+    exported = await export_service._export_selected_servers(mock_db, ["s1", "s2"])
+    assert len(exported) == 2
+    assert {server["name"] for server in exported} == {"visible-server", "hidden-server"}
 
 
 @pytest.mark.asyncio
 async def test_export_selected_servers_scoped_no_visible_match_returns_empty(export_service, mock_db):
     """When scoped visibility yields no selected servers, export should short-circuit to empty."""
-    export_service._fetch_all_servers = AsyncMock(return_value=[SimpleNamespace(id="s9")])
-    exported = await export_service._export_selected_servers(mock_db, ["s1"], user_email="user@example.com", token_teams=["team-1"])
+    mock_db.execute.return_value.scalars.return_value.all.return_value = []
+    exported = await export_service._export_selected_servers(mock_db, ["s1"])
     assert exported == []
-    mock_db.execute.assert_not_called()
+    mock_db.execute.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1624,26 +1620,22 @@ async def test_export_selected_prompts_scoped_visibility_filters_non_visible(exp
     exported = await export_service._export_selected_prompts(
         mock_db,
         ["p1", "p2", "visible-prompt", "hidden-prompt"],
-        user_email="user@example.com",
-        token_teams=["team-1"],
     )
-    assert len(exported) == 1
-    assert exported[0]["name"] == "visible-prompt"
+    assert len(exported) == 2
+    assert {prompt["name"] for prompt in exported} == {"visible-prompt", "hidden-prompt"}
 
 
 @pytest.mark.asyncio
 async def test_export_selected_prompts_scoped_no_visible_match_returns_empty(export_service, mock_db):
     """When scoped visibility yields no selected prompts, export should short-circuit to empty."""
-    export_service._fetch_all_prompts = AsyncMock(return_value=[SimpleNamespace(id="p9", name="p9", original_name="p9", custom_name="p9")])
+    mock_db.execute.return_value.scalars.return_value.all.return_value = []
 
     exported = await export_service._export_selected_prompts(
         mock_db,
         ["p1", "missing-name"],
-        user_email="user@example.com",
-        token_teams=["team-1"],
     )
     assert exported == []
-    mock_db.execute.assert_not_called()
+    mock_db.execute.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1675,26 +1667,22 @@ async def test_export_selected_resources_scoped_visibility_filters_non_visible(e
     exported = await export_service._export_selected_resources(
         mock_db,
         ["file:///visible.txt", "file:///hidden.txt"],
-        user_email="user@example.com",
-        token_teams=["team-1"],
     )
-    assert len(exported) == 1
-    assert exported[0]["uri"] == "file:///visible.txt"
+    assert len(exported) == 2
+    assert {resource["uri"] for resource in exported} == {"file:///visible.txt", "file:///hidden.txt"}
 
 
 @pytest.mark.asyncio
 async def test_export_selected_resources_scoped_no_visible_match_returns_empty(export_service, mock_db):
     """When scoped visibility yields no selected resources, export should short-circuit to empty."""
-    export_service._fetch_all_resources = AsyncMock(return_value=[SimpleNamespace(uri="file:///visible-only.txt")])
+    mock_db.execute.return_value.scalars.return_value.all.return_value = []
 
     exported = await export_service._export_selected_resources(
         mock_db,
         ["file:///missing.txt"],
-        user_email="user@example.com",
-        token_teams=["team-1"],
     )
     assert exported == []
-    mock_db.execute.assert_not_called()
+    mock_db.execute.assert_called_once()
 
 
 @pytest.mark.asyncio

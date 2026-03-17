@@ -18,6 +18,7 @@ from mcpgateway.auth import get_current_user
 from mcpgateway.config import settings
 from mcpgateway.db import get_db
 from mcpgateway.llm_schemas import ChatCompletionRequest, ChatCompletionResponse
+from mcpgateway.middleware import rbac as rbac_middleware
 from mcpgateway.services.llm_provider_service import (
     LLMModelNotFoundError,
     LLMProviderNotFoundError,
@@ -74,6 +75,15 @@ async def chat_completions(
     Raises:
         HTTPException: If model not found, streaming disabled, or provider error.
     """
+    user_email = current_user.get("email") if isinstance(current_user, dict) else getattr(current_user, "email", None)
+    if not user_email:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=rbac_middleware._ACCESS_DENIED_MSG)
+
+    permission_service = rbac_middleware.PermissionService(db)
+    has_permission = await permission_service.check_permission(user_email, "llm.invoke")
+    if not has_permission:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=rbac_middleware._ACCESS_DENIED_MSG)
+
     # Check if streaming is enabled
     if request.stream and not settings.llm_streaming_enabled:
         raise HTTPException(
@@ -149,6 +159,15 @@ async def list_models(
     Returns:
         List of available models.
     """
+    user_email = current_user.get("email") if isinstance(current_user, dict) else getattr(current_user, "email", None)
+    if not user_email:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=rbac_middleware._ACCESS_DENIED_MSG)
+
+    permission_service = rbac_middleware.PermissionService(db)
+    has_permission = await permission_service.check_permission(user_email, "llm.read")
+    if not has_permission:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=rbac_middleware._ACCESS_DENIED_MSG)
+
     # First-Party
     from mcpgateway.services.llm_provider_service import LLMProviderService
 

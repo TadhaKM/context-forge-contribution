@@ -19,15 +19,17 @@ import uuid
 # Third-Party
 from fastapi import APIRouter, Depends, HTTPException, Request, status, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 import orjson
 from sqlalchemy.orm import Session
 
 # First-Party
+from mcpgateway.auth import get_current_user
 from mcpgateway.config import settings
 from mcpgateway.db import get_db
 from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG, PermissionChecker
 from mcpgateway.services.logging_service import LoggingService
-from mcpgateway.utils.verify_credentials import require_auth, verify_jwt_token
+from mcpgateway.utils.verify_credentials import extract_websocket_bearer_token, is_proxy_auth_trust_active, require_auth, verify_jwt_token
 
 # Initialize logging
 logging_service = LoggingService()

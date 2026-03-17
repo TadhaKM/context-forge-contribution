@@ -6,9 +6,11 @@ Tests will FAIL until implementation is complete.
 """
 
 # Standard
-from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 # Third-Party
+import httpx
 import pytest
 
 # First-Party
@@ -1123,7 +1125,13 @@ class TestDeleteClientRegistration:
         mock_client = AsyncMock()
         mock_client.delete = AsyncMock(return_value=mock_response)
 
-        with patch.object(dcr_service, "_get_client", return_value=mock_client):
+        mock_encryption = Mock()
+        mock_encryption.decrypt_secret_async = AsyncMock(return_value="decrypted-token")
+
+        with patch.object(dcr_service, "_get_client", return_value=mock_client), patch(
+            "mcpgateway.services.dcr_service.get_encryption_service",
+            return_value=mock_encryption,
+        ):
             result = await dcr_service.delete_client_registration(client_record, test_db)
 
             assert result is True
@@ -1154,14 +1162,20 @@ class TestDeleteClientRegistration:
         mock_client = AsyncMock()
         mock_client.delete = AsyncMock(return_value=mock_response)
 
-        with patch.object(dcr_service, "_get_client", return_value=mock_client):
+        mock_encryption = Mock()
+        mock_encryption.decrypt_secret_async = AsyncMock(return_value="decrypted-token")
+
+        with patch.object(dcr_service, "_get_client", return_value=mock_client), patch(
+            "mcpgateway.services.dcr_service.get_encryption_service",
+            return_value=mock_encryption,
+        ):
             # Should still return True (client is gone)
             result = await dcr_service.delete_client_registration(client_record, test_db)
 
             assert result is True
 
     @pytest.mark.asyncio
-    async def test_delete_client_registration_missing_registration_uri_is_best_effort(self):
+    async def test_delete_client_registration_missing_registration_uri_is_best_effort(self, test_db):
         dcr_service = DcrService()
         client_record = MagicMock()
         client_record.client_id = "client-1"
@@ -1187,7 +1201,7 @@ class TestDeleteClientRegistration:
         assert result is False
 
     @pytest.mark.asyncio
-    async def test_delete_client_registration_missing_access_token_is_best_effort(self):
+    async def test_delete_client_registration_missing_access_token_is_best_effort(self, test_db):
         dcr_service = DcrService()
         client_record = MagicMock()
         client_record.client_id = "client-1"
@@ -1213,7 +1227,7 @@ class TestDeleteClientRegistration:
         assert result is False
 
     @pytest.mark.asyncio
-    async def test_delete_client_registration_unexpected_status_is_best_effort(self):
+    async def test_delete_client_registration_unexpected_status_is_best_effort(self, test_db):
         dcr_service = DcrService()
         client_record = MagicMock()
         client_record.client_id = "client-1"
@@ -1264,6 +1278,9 @@ class TestDeleteClientRegistration:
         mock_response = MagicMock()
         mock_response.status_code = 500
 
+        encryption = MagicMock()
+        encryption.decrypt_secret_async = AsyncMock(return_value="access-token")
+
         mock_client = AsyncMock()
         mock_client.delete = AsyncMock(return_value=mock_response)
 
@@ -1300,6 +1317,9 @@ class TestDeleteClientRegistration:
 
         mock_client = AsyncMock()
         mock_client.delete = AsyncMock(side_effect=httpx.RequestError("boom", request=httpx.Request("DELETE", "https://as.example.com/register/client")))
+
+        encryption = MagicMock()
+        encryption.decrypt_secret_async = AsyncMock(return_value="access-token")
 
         with patch("mcpgateway.services.dcr_service.get_encryption_service", return_value=encryption), patch.object(dcr_service, "_get_client", return_value=mock_client):
             result = await dcr_service.delete_client_registration(client_record, MagicMock())
