@@ -7926,6 +7926,17 @@ if settings.toolops_enabled:
     except ImportError:
         logger.debug("Toolops router not available")
 
+# Include Natural Language execution router
+if settings.nl_execution_enabled:
+    try:
+        # First-Party
+        from mcpgateway.routers.nl_router import router as nl_router
+
+        app.include_router(nl_router)
+        logger.info("Natural language execution router included")
+    except ImportError:
+        logger.debug("Natural language execution router not available")
+
 # Cancellation router (tool cancellation endpoints)
 if settings.mcpgateway_tool_cancellation_enabled:
     try:

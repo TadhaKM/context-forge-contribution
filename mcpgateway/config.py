@@ -636,6 +636,28 @@ class Settings(BaseSettings):
     llmchat_enabled: bool = Field(default=False, description="Enable LLM Chat feature")
     toolops_enabled: bool = Field(default=False, description="Enable ToolOps feature")
 
+    # Natural language tool execution settings
+    nl_execution_enabled: bool = Field(default=False, description="Enable natural language tool execution endpoints")
+    nl_execution_model: str = Field(default="", description="LLM model ID for NL execution")
+    nl_execution_temperature: float = Field(default=0.3, ge=0.0, le=2.0, description="Default temperature for NL execution")
+    nl_execution_max_tokens: int = Field(default=1000, ge=1, description="Maximum tokens for NL execution prompts")
+    nl_execution_min_confidence: float = Field(default=0.6, ge=0.0, le=1.0, description="Minimum tool match confidence threshold")
+    nl_execution_max_tool_candidates: int = Field(default=5, ge=1, le=50, description="Maximum tool candidates for NL matching")
+    nl_execution_semantic_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Optional semantic similarity threshold")
+    nl_execution_allow_inference: bool = Field(default=True, description="Allow inferred parameters during slot filling")
+    nl_execution_max_clarification_rounds: int = Field(default=3, ge=1, description="Maximum clarification turns per session")
+    nl_execution_confirm_high_risk: bool = Field(default=True, description="Require confirmation for high-risk tools")
+    nl_execution_confirm_destructive: bool = Field(default=True, description="Require confirmation for destructive tools")
+    nl_execution_sensitive_param_patterns: List[str] = Field(
+        default_factory=lambda: ["password", "secret", "token", "production"],
+        description="Regex patterns for sensitive parameters",
+    )
+    nl_execution_followups_enabled: bool = Field(default=True, description="Include follow-up suggestions in NL responses")
+    nl_execution_max_followups: int = Field(default=3, ge=1, description="Maximum follow-up suggestions")
+    nl_execution_context_ttl: int = Field(default=3600, description="TTL in seconds for NL conversation context")
+    nl_execution_rate_limit: int = Field(default=30, ge=0, description="Requests per minute limit for NL endpoints")
+    nl_execution_max_context_messages: int = Field(default=20, ge=1, description="Maximum messages retained in NL context")
+
     # Embedding auto-indexing settings
     embedding_auto_index_enabled: bool = Field(
         default=False,
