@@ -43,11 +43,11 @@ from sqlalchemy.orm.attributes import get_history
 from sqlalchemy.pool import NullPool, QueuePool
 
 # First-Party
-from mcpgateway.utils.pgvector import HAS_PGVECTOR, Vector
 from mcpgateway.common.validators import SecurityValidator
 from mcpgateway.config import settings
 from mcpgateway.utils.create_slug import slugify
 from mcpgateway.utils.db_isready import wait_for_db_ready
+from mcpgateway.utils.pgvector import HAS_PGVECTOR, Vector
 
 logger = logging.getLogger(__name__)
 
@@ -4975,6 +4975,83 @@ class SessionMessageRecord(Base):
     session: Mapped["SessionRecord"] = relationship("SessionRecord", back_populates="messages")
 
 
+class ConversationSession(Base):
+    """ORM model representing a persisted conversation session.
+
+    This model stores metadata about a user's conversation session and
+    maintains a relationship to all associated conversation turns.
+
+    Attributes:
+        session_id (str): Unique identifier for the session (UUID string).
+        user_email (str): Email address of the user owning the session.
+        created_at (datetime): Timestamp when the session was created.
+        last_accessed (datetime): Timestamp of the most recent access.
+        expires_at (datetime): Expiration timestamp for the session.
+        turns (List[ConversationTurn]): Ordered list of conversation turns.
+
+    Examples:
+        >>> session = ConversationSession(
+        ...     user_email="user@example.com",
+        ...     expires_at=utc_now()
+        ... )
+        >>> isinstance(session.session_id, str)
+        True
+    """
+
+    __tablename__ = "discovery_conversation_sessions"
+
+    session_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    last_accessed: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    turns: Mapped[List["ConversationTurn"]] = relationship("ConversationTurn", back_populates="session", cascade="all, delete-orphan", order_by="ConversationTurn.created_at")
+
+    def __repr__(self) -> str:
+        return f"<ConversationSession(session_id='{self.session_id}', user_email='{self.user_email}')>"
+
+
+class ConversationTurn(Base):
+    """ORM model representing a single turn in a conversation session.
+
+    Each turn corresponds to either a user or assistant message and may
+    include metadata about resolved tools used during processing.
+
+    Attributes:
+        id (int): Primary key identifier for the turn.
+        session_id (str): Foreign key linking to the parent session.
+        role (str): Role of the speaker ("user" or "assistant").
+        message (str): Message content.
+        resolved_tool_names (Optional[str]): JSON-encoded list of tool names.
+        created_at (datetime): Timestamp when the turn was created.
+        session (ConversationSession): Parent session relationship.
+
+    Examples:
+        >>> turn = ConversationTurn(
+        ...     session_id="uuid",
+        ...     role="user",
+        ...     message="Hello"
+        ... )
+        >>> turn.role
+        'user'
+    """
+
+    __tablename__ = "discovery_conversation_turns"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(String(36), ForeignKey("discovery_conversation_sessions.session_id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(10), nullable=False)  # "user" or "assistant"
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    resolved_tool_names: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON-encoded list
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    session: Mapped["ConversationSession"] = relationship("ConversationSession", back_populates="turns")
+
+    def __repr__(self) -> str:
+        return f"<ConversationTurn(id={self.id}, session_id='{self.session_id}', role='{self.role}')>"
+
+
 class OAuthToken(Base):
     """ORM model for OAuth access and refresh tokens with user association."""
 
@@ -6333,6 +6410,7 @@ class AuditTrail(Base):
         Index("idx_audit_review", "requires_review", "timestamp"),
     )
 
+
 # ---------------------------------------------------------------------------
 # Dynamic Server models
 # ---------------------------------------------------------------------------
@@ -6459,6 +6537,7 @@ class DynamicServer(Base):
         UniqueConstraint("team_id", "owner_email", "name", name="uq_dynamic_servers_team_owner_name"),
         Index("idx_dynamic_servers_created_at_id", "created_at", "id"),
     )
+
 
 if __name__ == "__main__":
     # Wait for database to be ready before initializing
