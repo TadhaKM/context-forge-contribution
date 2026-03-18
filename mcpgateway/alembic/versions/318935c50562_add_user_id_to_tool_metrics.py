@@ -1,7 +1,7 @@
 """add_user_id_to_tool_metrics
 
 Revision ID: 318935c50562
-Revises: d4e5f6a7b8c9
+Revises: f2a3b4c5d6e7
 Create Date: 2026-03-13
 
 """
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "318935c50562"
-down_revision: Union[str, Sequence[str], None] = "d4e5f6a7b8c9"
+down_revision: Union[str, Sequence[str], None] = "f2a3b4c5d6e7"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
