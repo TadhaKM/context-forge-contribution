@@ -2137,6 +2137,7 @@ class ToolMetric(Base):
     response_time: Mapped[float] = mapped_column(Float, nullable=False)
     is_success: Mapped[bool] = mapped_column(Boolean, nullable=False)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    user_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
 
     # Relationship back to the Tool model.
     tool: Mapped["Tool"] = relationship("Tool", back_populates="metrics")

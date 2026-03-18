@@ -325,6 +325,10 @@ class Settings(BaseSettings):
         default=False,
         description="Trust proxy authentication headers (required when mcp_client_auth_enabled=false)",
     )
+    trust_proxy_auth_dangerously: bool = Field(
+        default=False,
+        description="Explicitly allow proxy auth trust in unsafe environments (tests/dev only).",
+    )
     proxy_user_header: str = Field(default="X-Authenticated-User", description="Header containing authenticated username from proxy")
 
     #  Encryption key phrase for auth storage
@@ -492,6 +496,7 @@ class Settings(BaseSettings):
     allow_team_creation: bool = Field(default=True, description="Allow users to create organizational teams. Admins can always create teams.")
     allow_team_join_requests: bool = Field(default=True, description="Allow users to request to join public teams")
     allow_team_invitations: bool = Field(default=True, description="Allow team owners to send invitations")
+    allow_public_visibility: bool = Field(default=True, description="Allow team-scoped entities to be created or edited with public visibility")
 
     # Default Role Configuration
     default_admin_role: str = Field(default="platform_admin", description="Global role assigned to admin users")
@@ -503,6 +508,7 @@ class Settings(BaseSettings):
     mcpgateway_ui_enabled: bool = False
     mcpgateway_admin_api_enabled: bool = False
     mcpgateway_ui_airgapped: bool = Field(default=False, description="Use local CDN assets instead of external CDNs for airgapped deployments")
+    plugins_can_override_rbac: bool = Field(default=True, description="Allow plugin HTTP auth hook grant decisions to override RBAC checks")
     mcpgateway_bulk_import_enabled: bool = True
     mcpgateway_bulk_import_max_tools: int = 200
     mcpgateway_bulk_import_rate_limit: int = 10
@@ -648,6 +654,22 @@ class Settings(BaseSettings):
     llmchat_session_lock_wait: float = Field(default=0.2, description="Seconds between polls")
     llmchat_chat_history_ttl: int = Field(default=3600, description="Seconds for chat history expiry")
     llmchat_chat_history_max_messages: int = Field(default=50, description="Maximum message history to store per user")
+    llmchat_auto_tool_filter_enabled: bool = Field(
+        default=False,
+        description="Enable semantic auto-filtering of tools for LLM Chat requests",
+    )
+    llmchat_auto_tool_filter_k: int = Field(
+        default=10,
+        ge=1,
+        le=200,
+        description="Top-K tools to include when semantic auto-filtering is enabled",
+    )
+    llmchat_auto_tool_filter_threshold: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Optional similarity threshold for semantic auto-filtering (0-1)",
+    )
 
     # LLM Settings (Internal API for LLM Chat)
     llm_api_prefix: str = Field(default="/v1", description="API prefix for internal LLM endpoints")
@@ -1416,6 +1438,16 @@ class Settings(BaseSettings):
 
     # Semantic Search Rate Limiting (expensive operations: embedding generation + vector search)
     semantic_search_rate_limit: int = Field(default=10, description="Rate limit for semantic search endpoint (requests per minute per IP)")
+
+    # Context-aware recommender
+    recommendation_conversation_weight: float = Field(default=0.10, description="Weight for conversation context signal in unified recommender")
+    recommendation_workflow_weight: float = Field(default=0.20, description="Weight for workflow co-occurrence signal in unified recommender")
+    recommendation_time_weight: float = Field(default=0.05, description="Weight for time-based usage signal in unified recommender")
+    recommendation_workflow_window_minutes: int = Field(default=5, description="Time window in minutes for tool co-occurrence detection")
+    recommendation_min_history_days: int = Field(default=30, description="Minimum days of history required before time patterns are used")
+    recommendation_context_cache_ttl: int = Field(default=300, description="TTL in seconds for conversation context cache (5 min)")
+    recommendation_pattern_cache_ttl: int = Field(default=86400, description="TTL in seconds for workflow pattern cache (24 hr)")
+    recommendation_min_cooccurrence: int = Field(default=3, description="Minimum co-occurrence count for a workflow pair to be considered")
 
     # MCP Session Pool - reduces per-request latency from ~20ms to ~1-2ms
     # Disabled by default for safety. Enable explicitly in production after testing.

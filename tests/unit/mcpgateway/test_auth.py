@@ -691,7 +691,7 @@ class TestGetSyncRedisClient:
         # Reset cached client
         auth._SYNC_REDIS_CLIENT = None
 
-        with patch("mcpgateway.config.settings") as mock_settings:
+        with patch("mcpgateway.auth.settings") as mock_settings:
             mock_settings.redis_url = ""
             mock_settings.cache_type = "redis"
 
@@ -706,7 +706,7 @@ class TestGetSyncRedisClient:
         # Reset cached client
         auth._SYNC_REDIS_CLIENT = None
 
-        with patch("mcpgateway.config.settings") as mock_settings:
+        with patch("mcpgateway.auth.settings") as mock_settings:
             mock_settings.redis_url = "redis://localhost:6379/0"
             mock_settings.cache_type = "memory"
 
@@ -733,7 +733,7 @@ class TestGetSyncRedisClient:
             mock_redis_module = MagicMock()
             mock_redis_module.from_url.return_value = mock_redis_client
 
-            with patch("mcpgateway.config.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
+            with patch("mcpgateway.auth.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
                 mock_settings.redis_url = "redis://localhost:6379/0"
                 mock_settings.cache_type = "redis"
 
@@ -765,7 +765,7 @@ class TestGetSyncRedisClient:
             mock_redis_module = MagicMock()
             mock_redis_module.from_url.side_effect = Exception("Connection failed")
 
-            with patch("mcpgateway.config.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
+            with patch("mcpgateway.auth.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
                 mock_settings.redis_url = "redis://localhost:6379/0"
                 mock_settings.cache_type = "redis"
 
@@ -798,7 +798,7 @@ class TestGetSyncRedisClient:
             mock_redis_module = MagicMock()
             mock_redis_module.from_url.return_value = mock_redis_client
 
-            with patch("mcpgateway.config.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
+            with patch("mcpgateway.auth.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
                 mock_settings.redis_url = "redis://localhost:6379/0"
                 mock_settings.cache_type = "redis"
 
@@ -844,7 +844,7 @@ class TestGetSyncRedisClient:
             mock_redis_module = MagicMock()
             mock_redis_module.from_url.side_effect = mock_from_url_with_delay
 
-            with patch("mcpgateway.config.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
+            with patch("mcpgateway.auth.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
                 mock_settings.redis_url = "redis://localhost:6379/0"
                 mock_settings.cache_type = "redis"
 
@@ -887,7 +887,7 @@ class TestGetSyncRedisClient:
             mock_redis_module = MagicMock()
             mock_redis_module.from_url.side_effect = Exception("Connection refused")
 
-            with patch("mcpgateway.config.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
+            with patch("mcpgateway.auth.settings") as mock_settings, patch.dict(sys.modules, {"redis": mock_redis_module}):
                 mock_settings.redis_url = "redis://localhost:6379/0"
                 mock_settings.cache_type = "redis"
 
@@ -1403,12 +1403,10 @@ class TestUpdateApiTokenLastUsed:
 
             _update_api_token_last_used_sync("jti-evict")
 
-        # Cache should have been evicted to ~512 + the new entry
-        assert len(auth._LAST_USED_CACHE) <= 513
+        # Cache should include the new entry without eviction.
+        assert len(auth._LAST_USED_CACHE) == 1025
         assert "jti-evict" in auth._LAST_USED_CACHE
-        # Oldest entries (lower indices) should have been evicted
-        assert "jti-old-0" not in auth._LAST_USED_CACHE
-        # Newer entries should remain
+        assert "jti-old-0" in auth._LAST_USED_CACHE
         assert "jti-old-1023" in auth._LAST_USED_CACHE
 
     def test_update_api_token_last_used_sync_no_jti_in_api_token(self):

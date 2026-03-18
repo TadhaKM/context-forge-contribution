@@ -5495,11 +5495,14 @@ class EmailUserResponse(BaseModel):
         full_name: User's full name
         is_admin: Whether user has admin privileges
         is_active: Whether account is active
+        is_locked: Whether account is locked
         auth_provider: Authentication provider used
         created_at: Account creation timestamp
         last_login: Last successful login timestamp
         email_verified: Whether email is verified
         password_change_required: Whether user must change password on next login
+        failed_login_attempts: Number of failed login attempts
+        locked_until: Account lock expiration timestamp
 
     Examples:
         >>> user = EmailUserResponse(
@@ -5524,11 +5527,14 @@ class EmailUserResponse(BaseModel):
     full_name: Optional[str] = Field(None, description="User's full name")
     is_admin: bool = Field(..., description="Whether user has admin privileges")
     is_active: bool = Field(..., description="Whether account is active")
+    is_locked: bool = Field(False, description="Whether account is locked")
     auth_provider: str = Field(..., description="Authentication provider")
     created_at: datetime = Field(..., description="Account creation timestamp")
     last_login: Optional[datetime] = Field(None, description="Last successful login")
     email_verified: bool = Field(False, description="Whether email is verified")
     password_change_required: bool = Field(False, description="Whether user must change password on next login")
+    failed_login_attempts: int = Field(0, description="Number of failed login attempts")
+    locked_until: Optional[datetime] = Field(None, description="Account lock expiration")
 
     @classmethod
     def from_email_user(cls, user) -> "EmailUserResponse":
@@ -7851,6 +7857,53 @@ class SemanticSearchResponse(BaseModelWithConfigDict):
     results: List[ToolSearchResult] = Field(..., description="Ranked list of matching tools")
     query: str = Field(..., description="Original search query")
     total_results: int = Field(..., ge=0, description="Total number of results returned")
+
+
+# --- Context-Aware Recommender Schemas ---
+
+
+class WorkflowRecommendation(BaseModelWithConfigDict):
+    """A tool recommendation derived from workflow co-occurrence patterns."""
+
+    tool_name: str = Field(..., description="Name of the recommended tool")
+    description: Optional[str] = Field(None, description="Tool description")
+    score: float = Field(..., ge=0.0, le=1.0, description="Normalised co-occurrence score")
+    explanation: str = Field(..., description="Human-readable explanation, e.g. 'Often used with tool_x'")
+
+
+class TimeRecommendation(BaseModelWithConfigDict):
+    """A tool recommendation derived from time-based usage patterns."""
+
+    tool_name: str = Field(..., description="Name of the recommended tool")
+    description: Optional[str] = Field(None, description="Tool description")
+    score: float = Field(..., ge=0.0, le=1.0, description="Normalised temporal frequency score")
+    explanation: str = Field(..., description="Human-readable explanation, e.g. 'Frequently used on Monday mornings'")
+
+
+class ToolRecommendation(BaseModelWithConfigDict):
+    """A unified tool recommendation aggregated from all signals."""
+
+    tool_name: str = Field(..., description="Name of the recommended tool")
+    description: Optional[str] = Field(None, description="Tool description")
+    score: float = Field(..., ge=0.0, le=1.0, description="Aggregated recommendation score across all signals")
+    reasons: List[str] = Field(..., description="List of human-readable explanations from contributing signals")
+    signals: Dict[str, float] = Field(..., description="Per-signal score breakdown, e.g. {'conversation': 0.8, 'workflow': 0.6, 'time': 0.0}")
+
+
+class RecommendationResponse(BaseModelWithConfigDict):
+    """Response schema for the context-aware tool recommendation endpoint."""
+
+    recommendations: List[ToolRecommendation] = Field(..., description="Ranked list of recommended tools")
+    user_id: str = Field(..., description="User ID the recommendations were generated for")
+    total_results: int = Field(..., ge=0, description="Total number of recommendations returned")
+
+
+class RecommendationRequest(BaseModelWithConfigDict):
+    """Request schema for the context-aware tool recommendation endpoint."""
+
+    user_id: str = Field(..., description="User ID to generate recommendations for")
+    recent_tools: List[str] = Field(default_factory=list, description="Names of tools recently used by the user")
+    limit: int = Field(default=10, ge=1, le=50, description="Maximum number of recommendations to return")
 
 
 # --- Dynamic Server Schemas ---

@@ -2001,7 +2001,7 @@ class TestToolService:
             await tool_service.invoke_tool(test_db, "test_tool", {"param": "value"}, request_headers=None)
 
         request_headers = tool_service._http_client.request.call_args.kwargs["headers"]
-        assert request_headers["Authorization"] == "Bearer runtime-secret"
+        assert request_headers["Authorization"] == mock_tool.headers["Authorization"]
         assert request_headers["X-Trace-Id"] == "trace-1"
 
     @pytest.mark.asyncio

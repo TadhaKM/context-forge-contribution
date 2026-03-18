@@ -2564,17 +2564,20 @@ class TestUtilityFunctions:
 
     @pytest.mark.asyncio
     async def test_websocket_feature_disabled_closes(self, monkeypatch):
-        """WebSocket relay should reject connections when feature flag is disabled."""
+        """WebSocket relay should reject connections when authentication is required."""
         import mcpgateway.main as main_mod
 
-        monkeypatch.setattr(main_mod.settings, "mcpgateway_ws_relay_enabled", False)
+        monkeypatch.setattr(main_mod.settings, "auth_required", True)
+        monkeypatch.setattr(main_mod.settings, "mcp_client_auth_enabled", True)
         websocket = MagicMock()
         websocket.close = AsyncMock()
         websocket.accept = AsyncMock()
+        websocket.query_params = {}
+        websocket.headers = {}
 
         await main_mod.websocket_endpoint(websocket)
 
-        websocket.close.assert_awaited_once_with(code=1008, reason="WebSocket relay is disabled")
+        websocket.close.assert_awaited_once_with(code=1008, reason="Authentication required")
         websocket.accept.assert_not_called()
 
     def test_get_websocket_bearer_token_accepts_lowercase_scheme(self):
@@ -2588,14 +2591,14 @@ class TestUtilityFunctions:
         assert main_mod._get_websocket_bearer_token(websocket) == "test-token"
 
     def test_get_websocket_bearer_token_ignores_query_param(self):
-        """Query-string tokens should not be accepted for WebSocket auth."""
+        """Query-string tokens should be accepted with a warning for WebSocket auth."""
         import mcpgateway.main as main_mod
 
         websocket = MagicMock()
         websocket.query_params = {"token": "legacy-token"}
         websocket.headers = {}
 
-        assert main_mod._get_websocket_bearer_token(websocket) is None
+        assert main_mod._get_websocket_bearer_token(websocket) == "legacy-token"
 
     @pytest.mark.asyncio
     async def test_authenticate_websocket_user_wraps_unexpected_auth_errors(self, monkeypatch):
@@ -2672,7 +2675,6 @@ class TestUtilityFunctions:
         monkeypatch.setattr(main_mod.settings, "mcp_client_auth_enabled", False)
         monkeypatch.setattr(main_mod.settings, "auth_required", True)
         monkeypatch.setattr(main_mod.settings, "trust_proxy_auth", True)
-        monkeypatch.setattr(main_mod.settings, "trust_proxy_auth_dangerously", True)
         monkeypatch.setattr(main_mod.settings, "proxy_user_header", "X-Forwarded-User")
 
         websocket = MagicMock()

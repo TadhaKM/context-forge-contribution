@@ -74,6 +74,43 @@ logging_service = LoggingService()
 logger = logging_service.get_logger(__name__)
 
 
+def extract_websocket_bearer_token(query_params, headers, query_param_warning: str | None = None) -> Optional[str]:
+    """Extract bearer token from WebSocket query params or headers.
+
+    Args:
+        query_params: WebSocket query parameters mapping.
+        headers: WebSocket headers mapping.
+        query_param_warning: Optional warning message when token found in query params.
+
+    Returns:
+        Bearer token string when present, otherwise None.
+    """
+    token = None
+    if query_params is not None:
+        token = query_params.get("token")
+        if token and query_param_warning:
+            logger.warning(query_param_warning)
+    if token:
+        return token
+
+    auth_header = None
+    if headers is not None:
+        auth_header = headers.get("authorization") or headers.get("Authorization")
+
+    if not auth_header:
+        return None
+
+    scheme, credentials = get_authorization_scheme_param(auth_header)
+    if scheme.lower() == "bearer" and credentials:
+        return credentials
+    return None
+
+
+def is_proxy_auth_trust_active(cfg) -> bool:
+    """Return True when proxy auth is enabled and MCP client auth is disabled."""
+    return bool(getattr(cfg, "trust_proxy_auth", False) and not getattr(cfg, "mcp_client_auth_enabled", True))
+
+
 async def verify_jwt_token(token: str) -> dict:
     """Verify and decode a JWT token in a single pass.
 

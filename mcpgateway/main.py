@@ -31,7 +31,7 @@ import asyncio
 from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, wraps
 import hashlib
 import html
 import os as _os  # local alias to avoid collisions
@@ -49,6 +49,7 @@ from fastapi.exception_handlers import request_validation_exception_handler as f
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader
@@ -81,13 +82,14 @@ from mcpgateway.middleware.compression import SSEAwareCompressMiddleware
 from mcpgateway.middleware.correlation_id import CorrelationIDMiddleware
 from mcpgateway.middleware.http_auth_middleware import HttpAuthMiddleware
 from mcpgateway.middleware.protocol_version import MCPProtocolVersionMiddleware
-from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG, get_current_user_with_permissions, require_permission
+from mcpgateway.middleware.rbac import _ACCESS_DENIED_MSG, get_current_user_with_permissions, PermissionChecker, require_permission
 from mcpgateway.middleware.request_logging_middleware import RequestLoggingMiddleware
 from mcpgateway.middleware.security_headers import SecurityHeadersMiddleware
 from mcpgateway.middleware.token_scoping import token_scoping_middleware
 from mcpgateway.middleware.validation_middleware import ValidationMiddleware
 from mcpgateway.observability import init_telemetry
 from mcpgateway.plugins.framework import PluginError, PluginManager, PluginViolationError
+from mcpgateway.routers.dynamic_router import dynamic_router
 from mcpgateway.routers.meta_router import router as meta_router
 from mcpgateway.routers.server_well_known import router as server_well_known_router
 from mcpgateway.routers.well_known import router as well_known_router
@@ -154,7 +156,7 @@ from mcpgateway.utils.passthrough_headers import set_global_passthrough_headers
 from mcpgateway.utils.redis_client import close_redis_client, get_redis_client
 from mcpgateway.utils.redis_isready import wait_for_redis_ready
 from mcpgateway.utils.retry_manager import ResilientHttpClient
-from mcpgateway.utils.verify_credentials import require_admin_auth, require_docs_auth_override, verify_jwt_token
+from mcpgateway.utils.verify_credentials import extract_websocket_bearer_token, is_proxy_auth_trust_active, require_admin_auth, require_docs_auth_override, verify_jwt_token
 from mcpgateway.validation.jsonrpc import JSONRPCError
 
 # Import the admin routes from the new module
@@ -1015,6 +1017,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             metrics_rollup_service = get_metrics_rollup_service()
             await metrics_rollup_service.start()
             logger.info("Metrics rollup service initialized (interval: %dh)", settings.metrics_rollup_interval_hours)
+
+        # First-Party
+        from mcpgateway.services.workflow_pattern_service import get_workflow_pattern_service  # pylint: disable=import-outside-toplevel
+
+        await get_workflow_pattern_service().initialize()
+        logger.info("Workflow pattern service initialized")
 
         refresh_slugs_on_startup()
 
@@ -4118,6 +4126,50 @@ async def semantic_tool_search(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Semantic search failed: {str(e)}")
 
 
+@tool_router.post("/recommend", response_model=schemas.RecommendationResponse)
+@require_permission("tools.read")
+async def recommend_tools(
+    request: Request,
+    body: schemas.RecommendationRequest,
+    user=Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+) -> schemas.RecommendationResponse:
+    """Context-aware tool recommendations combining conversation, workflow, and time signals.
+
+    Analyses the user's recent chat history, historical tool co-occurrence patterns, and
+    time-of-day usage to surface the most relevant tools. Each signal is weighted and
+    aggregated; individual signal failures degrade gracefully without affecting the result.
+
+    Args:
+        body: RecommendationRequest with user_id, recent_tools, and limit
+        user: Authenticated user context
+        db: Database session
+
+    Returns:
+        RecommendationResponse with ranked tools and per-signal score breakdown
+
+    Raises:
+        HTTPException 400: Invalid request parameters
+        HTTPException 500: Unexpected recommendation failure
+    """
+    # First-Party
+    from mcpgateway.services.context_aware_recommender_service import get_context_aware_recommender_service  # pylint: disable=import-outside-toplevel
+
+    try:
+        svc = get_context_aware_recommender_service()
+        return await svc.recommend(
+            user_id=body.user_id,
+            recent_tool_names=body.recent_tools,
+            db=db,
+            limit=body.limit,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception as e:
+        logger.error(f"Recommendation failed: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Recommendation failed: {str(e)}")
+
+
 @tool_router.post("", response_model=ToolRead)
 @tool_router.post("/", response_model=ToolRead)
 @require_permission("tools.create")
@@ -5970,6 +6022,11 @@ async def subscribe_roots_changes(
     """
     logger.debug(f"User '{user}' subscribed to root changes stream")
 
+    if isinstance(user, dict) and not user.get("is_admin", False):
+        async def generate_events():
+            yield f"data: {orjson.dumps({'type': 'access_limited'}).decode()}\n\n"
+        return StreamingResponse(generate_events(), media_type="text/event-stream")
+
     async def generate_events():
         """Generate SSE-formatted events from root service changes.
 
@@ -6391,11 +6448,18 @@ async def handle_rpc(request: Request, db: Session = Depends(get_db), user=Depen
             uri = params.get("uri")
             if not uri:
                 raise JSONRPCError(-32602, "Missing resource URI in parameters", params)
+            # Get authorization context (same as resources/list)
+            auth_user_email, auth_token_teams, auth_is_admin = _get_rpc_filter_context(request, user)
+            if auth_is_admin and auth_token_teams is None:
+                auth_user_email = None
+                # auth_token_teams stays None (unrestricted)
+            elif auth_token_teams is None:
+                auth_token_teams = []  # Non-admin without teams = public-only
             # Get user email for subscriber ID
             user_email = get_user_email(user)
             subscription = ResourceSubscription(uri=uri, subscriber_id=user_email)
             try:
-                await resource_service.subscribe_resource(db, subscription, user_email=access_user_email, token_teams=access_token_teams)
+                await resource_service.subscribe_resource(db, subscription, user_email=auth_user_email, token_teams=auth_token_teams)
             except PermissionError:
                 raise JSONRPCError(-32003, _ACCESS_DENIED_MSG, {"method": method})
             db.commit()
@@ -7774,6 +7838,7 @@ app.include_router(metrics_router)
 app.include_router(tag_router)
 app.include_router(export_import_router)
 app.include_router(meta_router)
+app.include_router(dynamic_router, prefix="/dynamic-servers", tags=["Dynamic Servers"])
 
 # Include trending analytics router if enabled
 if settings.trending_enabled:
@@ -7825,6 +7890,16 @@ else:
     logger.info("A2A router not included - A2A features disabled")
 
 app.include_router(well_known_router)
+
+# Include Personalized Recommendations router
+try:
+    # First-Party
+    from mcpgateway.routers.recommendations_router import router as recommendations_router
+
+    app.include_router(recommendations_router)
+    logger.info("Personalized recommendations router included")
+except ImportError as e:
+    logger.warning(f"Recommendations router not available: {e}")
 
 # Include Email Authentication router if enabled
 if settings.email_auth_enabled:

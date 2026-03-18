@@ -601,6 +601,12 @@ def require_permission(permission: str, resource_type: Optional[str] = None, all
 
                 # If a plugin made a decision, respect it
                 if result and result.modified_payload:
+                    decision_plugin = (
+                        getattr(result.modified_payload, "plugin_name", None)
+                        or getattr(result, "plugin_name", None)
+                        or "unknown"
+                    )
+                    decision_reason = getattr(result.modified_payload, "reason", None) or "n/a"
                     if result.modified_payload.granted:
                         if settings.plugins_can_override_rbac:
                             logger.warning(
@@ -935,6 +941,7 @@ class PermissionChecker:
                 resource_type=resource_type,
                 resource_id=resource_id,
                 team_id=team_id,
+                token_teams=self.user_context.get("token_teams"),
                 ip_address=self.user_context.get("ip_address"),
                 user_agent=self.user_context.get("user_agent"),
                 check_any_team=check_any_team,
@@ -948,6 +955,7 @@ class PermissionChecker:
                 resource_type=resource_type,
                 resource_id=resource_id,
                 team_id=team_id,
+                token_teams=self.user_context.get("token_teams"),
                 ip_address=self.user_context.get("ip_address"),
                 user_agent=self.user_context.get("user_agent"),
                 check_any_team=check_any_team,

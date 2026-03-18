@@ -23,10 +23,12 @@ from __future__ import annotations
 
 # Standard
 from contextlib import asynccontextmanager
+import json
 from typing import List
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # Third-Party
+from fastapi import HTTPException
 import pytest
 from starlette.types import Scope
 
@@ -35,7 +37,7 @@ from starlette.types import Scope
 # Import module under test - we only need the specific classes / functions
 # ---------------------------------------------------------------------------
 from mcpgateway.transports import streamablehttp_transport as tr  # noqa: E402
-from mcpgateway.transports.streamablehttp_transport import _MCPGATEWAY_CONTEXT_KEY
+from mcpgateway.transports.streamablehttp_transport import _MCPGATEWAY_CONTEXT_KEY, OAuthEnforcementUnavailableError, OAuthRequiredError
 
 InMemoryEventStore = tr.InMemoryEventStore  # alias
 streamable_http_auth = tr.streamable_http_auth

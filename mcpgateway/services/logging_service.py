@@ -14,10 +14,12 @@ import asyncio
 from asyncio.events import AbstractEventLoop
 from datetime import datetime, timezone
 import logging
+import re
 from logging.handlers import RotatingFileHandler
 import os
 import socket
 from typing import Any, AsyncGenerator, Dict, List, NotRequired, Optional, TextIO, TypedDict
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 # Third-Party
 from pythonjsonlogger import json as jsonlogger  # You may need to install python-json-logger package
@@ -388,6 +390,58 @@ class LoggingService:
         # Clear subscribers
         self._subscribers.clear()
         logging.info("Logging service shutdown")
+
+    @staticmethod
+    def _install_httpx_url_sanitize_filter() -> None:
+        """Install a filter to redact sensitive query params in httpx/httpcore logs."""
+
+        class _HttpxUrlSanitizeFilter(logging.Filter):
+            _sensitive_keys = {"api_key", "token"}
+
+            def _sanitize_message(self, message: str) -> str:
+                match = re.search(r"https?://[^\s\"']+", message)
+                if not match:
+                    return message
+
+                url = match.group(0)
+                parsed = urlsplit(url)
+                if not parsed.query:
+                    return message
+
+                pairs = parse_qsl(parsed.query, keep_blank_values=True)
+                redacted = []
+                changed = False
+                for key, value in pairs:
+                    if key.lower() in self._sensitive_keys:
+                        redacted.append((key, "REDACTED"))
+                        changed = True
+                    else:
+                        redacted.append((key, value))
+
+                if not changed:
+                    return message
+
+                new_query = urlencode(redacted, doseq=True)
+                new_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment))
+                return message.replace(url, new_url)
+
+            def filter(self, record: logging.LogRecord) -> bool:
+                try:
+                    message = record.getMessage()
+                except Exception:
+                    return True
+
+                sanitized = self._sanitize_message(message)
+                if sanitized != message:
+                    record.msg = sanitized
+                    record.args = ()
+                return True
+
+        for logger_name in ("httpx", "httpcore"):
+            target_logger = logging.getLogger(logger_name)
+            if any(f.__class__.__name__ == "_HttpxUrlSanitizeFilter" for f in target_logger.filters):
+                continue
+            target_logger.addFilter(_HttpxUrlSanitizeFilter())
 
     def _install_closedresourceerror_filter(self) -> None:
         """Install a filter to drop benign ClosedResourceError logs from upstream MCP.

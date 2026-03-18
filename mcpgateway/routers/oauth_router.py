@@ -13,6 +13,8 @@ This module handles OAuth 2.0 Authorization Code flow endpoints including:
 """
 
 # Standard
+import base64
+from html import escape
 import logging
 from typing import Any, Dict
 from urllib.parse import urlparse, urlunparse
@@ -250,6 +252,8 @@ async def initiate_oauth_flow(
 async def oauth_callback(
     code: str = Query(..., description="Authorization code from OAuth provider"),
     state: str = Query(..., description="State parameter for CSRF protection"),
+    error: str | None = Query(None, description="OAuth error code"),
+    error_description: str | None = Query(None, description="OAuth error description"),
     # Remove the gateway_id parameter requirement
     request: Request = None,
     db: Session = Depends(get_db),
@@ -281,6 +285,7 @@ async def oauth_callback(
     try:
         # Get root path for URL construction
         root_path = request.scope.get("root_path", "") if request else ""
+        safe_root_path = escape(root_path)
 
         # RFC 6749 Section 4.1.2.1: provider may return error instead of code
         if error:
@@ -339,14 +344,14 @@ async def oauth_callback(
 
         if not gateway:
             return HTMLResponse(
-                content="""
+                content=f"""
                 <!DOCTYPE html>
                 <html>
                 <head><title>OAuth Authorization Failed</title></head>
                 <body>
                     <h1>❌ OAuth Authorization Failed</h1>
                     <p>Error: Gateway not found</p>
-                    <a href="{root_path}/admin#gateways">Return to Admin Panel</a>
+                    <a href="{safe_root_path}/admin#gateways">Return to Admin Panel</a>
                 </body>
                 </html>
                 """,
@@ -355,14 +360,14 @@ async def oauth_callback(
 
         if not gateway.oauth_config:
             return HTMLResponse(
-                content="""
+                content=f"""
                 <!DOCTYPE html>
                 <html>
                 <head><title>OAuth Authorization Failed</title></head>
                 <body>
                     <h1>❌ OAuth Authorization Failed</h1>
                     <p>Error: Gateway has no OAuth configuration</p>
-                    <a href="{root_path}/admin#gateways">Return to Admin Panel</a>
+                    <a href="{safe_root_path}/admin#gateways">Return to Admin Panel</a>
                 </body>
                 </html>
                 """,

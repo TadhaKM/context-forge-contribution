@@ -73,6 +73,7 @@ class PermissionService:
         resource_type: Optional[str] = None,
         resource_id: Optional[str] = None,
         team_id: Optional[str] = None,
+        token_teams: Optional[List[str]] = None,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
         allow_admin_bypass: bool = True,
@@ -89,6 +90,7 @@ class PermissionService:
             resource_type: Type of resource being accessed
             resource_id: Specific resource ID if applicable
             team_id: Team context for the permission check
+            token_teams: Optional normalized teams claim from token (accepted for compatibility)
             ip_address: IP address for audit logging
             user_agent: User agent for audit logging
             allow_admin_bypass: If True, admin users bypass all permission checks.

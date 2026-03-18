@@ -49,6 +49,7 @@ cache:
     - .venv/
     - .ruff_cache/
     - .mypy_cache/
+    - .pytest-split
 
 .python_job:
   before_script:
@@ -143,12 +144,15 @@ test:unit:py311:
   stage: test
   image: python:3.11
   extends: .python_job
+  parallel: 4
+  timeout: 2h
   script:
-    - uv pip install --system --group dev . 2>&1 | tail -20
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.11) with coverage..."
     - |
-      uv run pytest \
+      export COVERAGE_FILE=".coverage.${CI_NODE_INDEX}"
+      uv run --group dev pytest \
         --ignore=tests/fuzz \
         --cov=mcpgateway \
         --cov=plugins \
@@ -156,17 +160,17 @@ test:unit:py311:
         --cov-report=html \
         --cov-report=term \
         --cov-branch \
-        --cov-fail-under=60 \
+        --cov-fail-under=0 \
         -v \
         --tb=short \
-        -n 4
+        -n 4 \
+        --splits $CI_NODE_TOTAL \
+        --group $CI_NODE_INDEX
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     reports:
-      coverage_report:
-        coverage_format: cobertura
-        path: coverage.xml
     paths:
+      - .coverage*
       - coverage.xml
       - htmlcov/
     expire_in: 30 days
@@ -177,12 +181,15 @@ test:unit:py312:
   stage: test
   image: python:3.12
   extends: .python_job
+  parallel: 4
+  timeout: 2h
   script:
-    - uv pip install --system --group dev . 2>&1 | tail -20
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.12) with coverage..."
     - |
-      uv run pytest \
+      export COVERAGE_FILE=".coverage.${CI_NODE_INDEX}"
+      uv run --group dev pytest \
         --ignore=tests/fuzz \
         --cov=mcpgateway \
         --cov=plugins \
@@ -190,17 +197,17 @@ test:unit:py312:
         --cov-report=html \
         --cov-report=term \
         --cov-branch \
-        --cov-fail-under=60 \
+        --cov-fail-under=0 \
         -v \
         --tb=short \
-        -n 4
+        -n 4 \
+        --splits $CI_NODE_TOTAL \
+        --group $CI_NODE_INDEX
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     reports:
-      coverage_report:
-        coverage_format: cobertura
-        path: coverage.xml
     paths:
+      - .coverage*
       - coverage.xml
       - htmlcov/
     expire_in: 30 days
@@ -210,12 +217,15 @@ test:unit:py313:
   stage: test
   image: python:3.13
   extends: .python_job
+  parallel: 4
+  timeout: 2h
   script:
-    - uv pip install --system --group dev . 2>&1 | tail -20
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.13) with coverage..."
     - |
-      uv run pytest \
+      export COVERAGE_FILE=".coverage.${CI_NODE_INDEX}"
+      uv run --group dev pytest \
         --ignore=tests/fuzz \
         --cov=mcpgateway \
         --cov=plugins \
@@ -223,10 +233,37 @@ test:unit:py313:
         --cov-report=html \
         --cov-report=term \
         --cov-branch \
-        --cov-fail-under=60 \
+        --cov-fail-under=0 \
         -v \
         --tb=short \
-        -n 4
+        -n 4 \
+        --splits $CI_NODE_TOTAL \
+        --group $CI_NODE_INDEX
+  coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
+  artifacts:
+    reports:
+    paths:
+      - .coverage*
+      - coverage.xml
+      - htmlcov/
+    expire_in: 30 days
+  allow_failure: true  # Python 3.13 is optional
+
+# Coverage: Combine py311 shard results
+test:coverage:combine:
+  stage: test
+  image: python:3.11
+  extends: .python_job
+  needs:
+    - job: test:unit:py311
+      artifacts: true
+  script:
+    - uv pip install --system --group dev . 2>&1 | tail -20
+    - echo "Combining coverage from unit test shards..."
+    - |
+      uv run --group dev coverage combine
+      uv run --group dev coverage xml
+      uv run --group dev coverage report --fail-under=60
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     reports:
@@ -235,9 +272,8 @@ test:unit:py313:
         path: coverage.xml
     paths:
       - coverage.xml
-      - htmlcov/
     expire_in: 30 days
-  allow_failure: true  # Python 3.13 is optional
+  allow_failure: false
 
 # Test: Type checking with mypy
 test:mypy:
@@ -259,6 +295,7 @@ test:doctest:
   stage: test
   image: python:3.12
   extends: .python_job
+  timeout: 2h
   script:
     - uv pip install --system --group dev . 2>&1 | tail -20
     - echo "Running doctest..."

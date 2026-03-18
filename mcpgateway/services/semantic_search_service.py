@@ -22,6 +22,10 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 # First-Party
+from sqlalchemy.orm import Session
+
+# First-Party
+from mcpgateway.db import fresh_db_session
 from mcpgateway.schemas import ToolSearchResult
 from mcpgateway.utils.redis_client import get_redis_client
 
@@ -137,7 +141,7 @@ class SemanticSearchService:
     async def search_tools(
         self,
         query: str,
-        db,
+        db: Optional[Session] = None,
         limit: int = 10,
         threshold: Optional[float] = None,
     ) -> List[ToolSearchResult]:
@@ -187,12 +191,28 @@ class SemanticSearchService:
         embedding = await self.embedding_service.embed_query(normalized_query)
 
         # Perform vector search using provided database session
-        results = await self.vector_search_service.search_similar_tools(
-            embedding=embedding,
-            limit=limit,
-            threshold=threshold,
-            db=db,
-        )
+        if db is None:
+            if isinstance(self.vector_search_service, VectorSearchService):
+                with fresh_db_session() as session:
+                    results = await self.vector_search_service.search_similar_tools(
+                        embedding=embedding,
+                        limit=limit,
+                        threshold=threshold,
+                        db=session,
+                    )
+            else:
+                results = await self.vector_search_service.search_similar_tools(
+                    embedding=embedding,
+                    limit=limit,
+                    threshold=threshold,
+                )
+        else:
+            results = await self.vector_search_service.search_similar_tools(
+                embedding=embedding,
+                limit=limit,
+                threshold=threshold,
+                db=db,
+            )
 
         # 4. Store cache
         await self._set_redis_cache(cache_key, results)

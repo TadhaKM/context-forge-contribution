@@ -327,6 +327,8 @@ class DcrService:
         # Decrypt registration access token
         encryption = get_encryption_service(self.settings.auth_encryption_secret)
         registration_access_token = await encryption.decrypt_secret_async(client_record.registration_access_token_encrypted)
+        if not registration_access_token:
+            raise DcrError("Failed to decrypt registration access token for update operation")
 
         # Build update request
         update_request = {"client_id": client_record.client_id, "redirect_uris": orjson.loads(client_record.redirect_uris), "grant_types": orjson.loads(client_record.grant_types)}
@@ -369,15 +371,18 @@ class DcrService:
         """
         if not client_record.registration_client_uri:
             logger.warning("Cannot delete client at AS: no registration_client_uri")
-            return True  # Consider it deleted locally
+            return False
 
         if not client_record.registration_access_token_encrypted:
             logger.warning("Cannot delete client at AS: no registration_access_token")
-            return True  # Consider it deleted locally
+            return False
 
         # Decrypt registration access token
         encryption = get_encryption_service(self.settings.auth_encryption_secret)
         registration_access_token = await encryption.decrypt_secret_async(client_record.registration_access_token_encrypted)
+        if not registration_access_token:
+            logger.warning("Cannot delete client at AS: failed to decrypt registration_access_token")
+            return False
 
         # Send delete request
         try:
