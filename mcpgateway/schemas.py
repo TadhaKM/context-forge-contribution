@@ -24,6 +24,7 @@ import base64
 from datetime import datetime, timezone
 from enum import Enum
 import logging
+from pyclbr import Class
 import re
 from typing import Any, Dict, List, Literal, Optional, Pattern, Self, Union
 from urllib.parse import urlparse
@@ -8198,4 +8199,181 @@ class DynamicCatalogResponse(BaseModelWithConfigDict):
     evaluated_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         description="UTC timestamp when the catalog evaluation was performed",
+    )
+
+# --- Conversational Discovery Schemas ---
+
+class ConversationMessageRequest(BaseModelWithConfigDict) :
+    """
+    Request model for conversational tool discovery.
+
+    Represents a single user message sent to the discovery system. If session_id is omitted, a new session will be created.
+
+    Examples:
+        >>> ConversationMessageRequest(
+        ...     message = "Find tools for JWT validation"
+        ... )
+        >>> ConversationMessageRequest (
+        ... session_id = "abc123",
+        ... message = "Show similar tools",
+        ... include_suggestions = True,
+        ... max_resultes = 5
+        ... )
+    """
+
+    session_id: Optional[str] = Field(
+        default = None,
+        description = "Session identifier. Omit to start a new session",
+    )
+
+    message: str = Field(
+        ...,
+        description = "The user's natural-language query",
+    )
+    
+    include_suggestions: bool = Field(
+        default = Ture,
+        description = "Whether to return follow-up suggestions",
+    )
+
+    max_results: int = Field(
+        default = 10,
+        ge = 1,
+        le = 50,
+        description = "Maximum number of tools to return",
+    )
+
+class ConversationTurnOut(BaseModelWithConfigDict):
+    """
+    Represents a single turn in the conversation.
+
+    Used for conversation history tracking.
+
+    Examples:
+        >>> ConversationTurnOut(
+        ...     role = "assistant",
+        ...     message = "Here are JWT tools",
+        ...     resolved_tool_names = ["jwt_validator"],
+        ...     timestamp = datetime.utcnow()
+        ... )
+    """
+
+    role: Literal["user", "assistant"] = Field(
+        ...,
+        description = "Role of the message sender",
+    )
+
+    message: str = Field(
+        ..., 
+        description = "Message content",
+    )
+
+    resolved_tool_names: List[str] = Field(
+        ...
+        description = "Tool names surfaced in this turn (empty for user turns)",
+    )
+
+    timestamp: datetime = Field(
+        ...,
+        description = "Tool names surfaced in this turn (empty for user turns)",
+    )
+
+    timestamp: datetime = Field(
+        ...,
+        description = "Timestamp when this turn was created",
+    )
+
+class ConversationMessageResponse(BaseModelWithConfigDict):
+    """
+    Response model fro conversational tool discovery/
+
+    Returned after processing a user message.
+
+    Examples:
+        >>> ConversationMessageResponse(
+        ...     session_id = "abc123",
+        ...     tools = [{"name": "jwt_validator"}],
+        ...     suggestions = ["Show similar tools"],
+        ...     refined_query = "JWT validation tools",
+        ...     turn_number = 1
+        ... )
+    """
+
+    session_id: str = Field(
+        ...,
+        description = "Session identifier (new or existing)",
+    )
+
+    tools: List[Dict[str, Any]] = Field(
+        ...,
+        description = "List of tool objects (name, description, tags)",
+    )
+
+    suggestions: List[str] = Field(
+        ...,
+        description = "Follow-up prompts for the user",
+    )
+
+    refined_query: str = Field(
+        ...,
+        description = "Resolved query used for tool search",
+    )
+
+    turn_number: int = Field(
+        ...,
+        description = "Number of turns completed in this session",
+    )
+
+class ConversationHistoryResponse(BaseModelWithConfigDict):
+    """
+    Response model for retrieving conversation history
+
+    Examples:
+        >>> ConversationHistoryResponse(
+        ...     session_id = "abc123",
+        ...     turns = [],
+        ...     created_at = datetime.utcnow(),
+        ...     last_accessed = datetime.utcnow()
+        ... )
+    """
+
+    session_id: str = Field(
+        ...,
+        description = "Session identifier",
+    )
+
+    turns: List[ConversationTurnOut] = Field(
+        ...,
+        description = "Chronological list of conversation turns",
+    )
+
+    created_at: datetime = Field(
+        ...,
+        description = "Timestamp when the session was created",
+    )
+
+    last_accessed: datetime = Field(
+        ...,
+        description="Timestamp of last session access",
+    )
+
+class ConversationDeleteResponse(BaseModelWithConfigDict):
+    """
+    Response model for deleting a conversation session.
+
+    Examples:
+        >>> ConversationDeleteResponse(
+        ...     session_id="abc123",
+        ...     deleted=True
+        ... )
+    """
+
+    session_id: str = Field(
+        ...,
+        description="Session identifier",
+    )
+
+    deleted: bool = Field(
+        ...,
+        description="Indicates whether the session was successfully deleted",
     )
