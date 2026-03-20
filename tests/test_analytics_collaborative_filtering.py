@@ -82,11 +82,11 @@ class TestUsageAnalyticsService:
         # Flush and verify
         await usage_analytics_service._flush_event_buffer()
 
-        async with fresh_db_session() as session:
+        with fresh_db_session() as session:
             from sqlalchemy import select
 
             stmt = select(ToolUsageEvent).where(ToolUsageEvent.user_email == "test@example.com")
-            result = await session.execute(stmt)
+            result = session.execute(stmt)
             events = result.scalars().all()
 
             assert len(events) == 1
@@ -106,11 +106,11 @@ class TestUsageAnalyticsService:
         await usage_analytics_service._flush_event_buffer()
 
         # Verify no events recorded
-        async with fresh_db_session() as session:
+        with fresh_db_session() as session:
             from sqlalchemy import select
 
             stmt = select(ToolUsageEvent).where(ToolUsageEvent.user_email == user_email)
-            result = await session.execute(stmt)
+            result = session.execute(stmt)
             events = result.scalars().all()
 
             assert len(events) == 0
@@ -333,9 +333,9 @@ async def large_scale_events(initialized_services) -> None:
             )
 
     # Bulk insert in a single transaction for speed
-    async with fresh_db_session() as session:
+    with fresh_db_session() as session:
         session.add_all(events)
-        await session.commit()
+        session.commit()
 
 
 class TestLargeScaleCollaborativeFiltering:
@@ -380,7 +380,7 @@ class TestLargeScaleCollaborativeFiltering:
     async def test_fallback_triggered_for_isolated_user(self, initialized_services) -> None:
         """A user with no similar peers receives popular-tool fallback recommendations."""
         # Seed a globally popular tool first so the fallback has data to return
-        async with fresh_db_session() as session:
+        with fresh_db_session() as session:
             for i in range(50):
                 session.add(
                     ToolUsageEvent(
@@ -404,7 +404,7 @@ class TestLargeScaleCollaborativeFiltering:
                         interaction_type="invoke",
                     )
                 )
-            await session.commit()
+            session.commit()
 
         recs = await collaborative_recommender.recommend_tools(
             user_email="isolated@example.com",

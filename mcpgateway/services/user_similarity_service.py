@@ -243,14 +243,14 @@ class UserSimilarityService:
 
         # Query database
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 # Get tool usage counts (successful executions only)
                 stmt = (
                     select(ToolUsageEvent.tool_id, func.count(ToolUsageEvent.id).label("count"))
                     .where(ToolUsageEvent.user_email == user_email, ToolUsageEvent.success == True)
                     .group_by(ToolUsageEvent.tool_id)
                 )
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 rows = result.all()
 
                 tool_counts = Counter({row.tool_id: row.count for row in rows})
@@ -280,7 +280,7 @@ class UserSimilarityService:
             List of candidate user emails
         """
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 # Get users who have used target tools
                 tool_ids = list(target_tools.keys())
                 stmt = (
@@ -289,7 +289,7 @@ class UserSimilarityService:
                     .group_by(ToolUsageEvent.user_email)
                     .having(func.count(func.distinct(ToolUsageEvent.tool_id)) >= min_common_tools)
                 )
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 rows = result.all()
 
                 return [row.user_email for row in rows]
@@ -397,7 +397,7 @@ class UserSimilarityService:
             Team ID string, or None if the user has no team-tagged events
         """
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 stmt = (
                     select(ToolUsageEvent.user_team_id, func.count(ToolUsageEvent.id).label("cnt"))
                     .where(ToolUsageEvent.user_email == user_email, ToolUsageEvent.user_team_id.isnot(None))
@@ -405,7 +405,7 @@ class UserSimilarityService:
                     .order_by(func.count(ToolUsageEvent.id).desc())
                     .limit(1)
                 )
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 row = result.first()
                 return row.user_team_id if row else None
         except Exception as e:
@@ -481,7 +481,7 @@ class UserSimilarityService:
             # Get active users (users with usage in last 30 days)
             cutoff_date = utc_now() - timedelta(days=30)
 
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 stmt = (
                     select(ToolUsageEvent.user_email, func.count(ToolUsageEvent.id).label("count"))
                     .where(ToolUsageEvent.timestamp >= cutoff_date, ToolUsageEvent.success == True)
@@ -489,7 +489,7 @@ class UserSimilarityService:
                     .order_by(func.count(ToolUsageEvent.id).desc())
                     .limit(100)  # Top 100 active users
                 )
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 active_users = [row.user_email for row in result.all()]
 
             logger.info(f"Precomputing similarities for {len(active_users)} active users")
