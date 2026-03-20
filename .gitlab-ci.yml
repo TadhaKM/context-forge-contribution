@@ -147,7 +147,7 @@ test:unit:py311:
   parallel: 4
   timeout: 2h
   script:
-    - uv pip install --system -e ".[dev]"
+    - uv pip install --system --group dev .
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.11) with coverage..."
     - |
@@ -184,7 +184,7 @@ test:unit:py312:
   parallel: 4
   timeout: 2h
   script:
-    - uv pip install --system -e ".[dev]"
+    - uv pip install --system --group dev .
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.12) with coverage..."
     - |
@@ -220,7 +220,7 @@ test:unit:py313:
   parallel: 4
   timeout: 2h
   script:
-    - uv pip install --system -e ".[dev]"
+    - uv pip install --system --group dev .
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.13) with coverage..."
     - |
