@@ -3474,6 +3474,106 @@ class ToolEmbedding(Base):
             return scored[:limit]
 
 
+class AgentEmbedding(Base):
+    """ORM model for A2A agent embedding vectors used in semantic discovery.
+
+    Stores description and capability embeddings for each registered A2A agent,
+    enabling semantic search over agent capabilities using pgvector (PostgreSQL)
+    or JSON fallback (SQLite).
+    """
+
+    __tablename__ = "agent_embeddings"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+        nullable=False,
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("a2a_agents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    agent_name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    if HAS_PGVECTOR:
+        description_embedding: Mapped[list[float]] = mapped_column(
+            Vector(settings.embedding_dim),
+            nullable=False,
+        )
+        capability_embedding: Mapped[Optional[list[float]]] = mapped_column(
+            Vector(settings.embedding_dim),
+            nullable=True,
+        )
+    else:
+        description_embedding: Mapped[list[float]] = mapped_column(
+            JSON,
+            nullable=False,
+        )
+        capability_embedding: Mapped[Optional[list[float]]] = mapped_column(
+            JSON,
+            nullable=True,
+        )
+
+    capabilities: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    skills: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    model_name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="text-embedding-3-small",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    agent: Mapped["A2AAgent"] = relationship(
+        "A2AAgent",
+        back_populates="embeddings",
+        passive_deletes=True,
+    )
+
+    if HAS_PGVECTOR:
+        __table_args__ = (
+            Index(
+                "idx_agent_embeddings_desc_hnsw",
+                "description_embedding",
+                postgresql_using="hnsw",
+                postgresql_with={"m": settings.hnsw_m, "ef_construction": settings.hnsw_ef_construction},
+                postgresql_ops={"description_embedding": "vector_cosine_ops"},
+            ),
+            Index(
+                "idx_agent_embeddings_cap_hnsw",
+                "capability_embedding",
+                postgresql_using="hnsw",
+                postgresql_with={"m": settings.hnsw_m, "ef_construction": settings.hnsw_ef_construction},
+                postgresql_ops={"capability_embedding": "vector_cosine_ops"},
+            ),
+            Index("idx_agent_embeddings_agentid_model", "agent_id", "model_name"),
+            Index("idx_agent_embeddings_agentid_created", "agent_id", "created_at"),
+        )
+    else:
+        __table_args__ = (
+            Index("idx_agent_embeddings_agentid_model", "agent_id", "model_name"),
+            Index("idx_agent_embeddings_agentid_created", "agent_id", "created_at"),
+        )
+
+    def __repr__(self) -> str:
+        return f"<AgentEmbedding(id={self.id}, agent_id={self.agent_id}, agent_name={self.agent_name})>"
+
+
 class Resource(Base):
     """
     ORM model for a registered Resource.
@@ -4867,6 +4967,7 @@ class A2AAgent(Base):
     servers: Mapped[List["Server"]] = relationship("Server", secondary=server_a2a_association, back_populates="a2a_agents")
     tool: Mapped[Optional["Tool"]] = relationship("Tool", foreign_keys=[tool_id])
     metrics: Mapped[List["A2AAgentMetric"]] = relationship("A2AAgentMetric", back_populates="a2a_agent", cascade="all, delete-orphan")
+    embeddings: Mapped[List["AgentEmbedding"]] = relationship("AgentEmbedding", back_populates="agent", cascade="all, delete-orphan")
     __table_args__ = (
         UniqueConstraint("team_id", "owner_email", "slug", name="uq_team_owner_slug_a2a_agent"),
         Index("idx_a2a_agents_created_at_id", "created_at", "id"),
