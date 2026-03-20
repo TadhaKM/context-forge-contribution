@@ -49,6 +49,7 @@ cache:
     - .venv/
     - .ruff_cache/
     - .mypy_cache/
+    - .pytest-split
 
 .python_job:
   before_script:
@@ -144,8 +145,9 @@ test:unit:py311:
   image: python:3.11
   extends: .python_job
   parallel: 4
+  timeout: 2h
   script:
-    - uv pip install --system --group dev -e .
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.11) with coverage..."
     - |
@@ -180,8 +182,9 @@ test:unit:py312:
   image: python:3.12
   extends: .python_job
   parallel: 4
+  timeout: 2h
   script:
-    - uv pip install --system --group dev -e .
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.12) with coverage..."
     - |
@@ -215,8 +218,9 @@ test:unit:py313:
   image: python:3.13
   extends: .python_job
   parallel: 4
+  timeout: 2h
   script:
-    - uv pip install --system --group dev -e .
+    - uv pip install --system -e ".[dev]"
     - python -c "import xdist; print('pytest-xdist OK')" || (echo "pytest-xdist missing"; exit 1)
     - echo "Running unit tests (Python 3.13) with coverage..."
     - |
@@ -291,6 +295,7 @@ test:doctest:
   stage: test
   image: python:3.12
   extends: .python_job
+  timeout: 2h
   script:
     - uv pip install --system --group dev . 2>&1 | tail -20
     - echo "Running doctest..."

@@ -929,6 +929,29 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await prompt_service.initialize()
         await gateway_service.initialize()
 
+        # Initialize analytics and collaborative filtering services (after gateway_service)
+        if settings.analytics_enabled:
+            # First-Party
+            from mcpgateway.services.usage_analytics_service import usage_analytics_service  # pylint: disable=import-outside-toplevel
+            from mcpgateway.services.user_similarity_service import user_similarity_service  # pylint: disable=import-outside-toplevel
+            from mcpgateway.services.collaborative_recommender import collaborative_recommender  # pylint: disable=import-outside-toplevel
+
+            await usage_analytics_service.initialize()
+            logger.info("Usage analytics service initialized (retention: %d days)", settings.analytics_retention_days)
+            
+            if settings.collaborative_filtering_enabled:
+                await user_similarity_service.initialize()
+                await collaborative_recommender.initialize()
+                logger.info(
+                    "Collaborative filtering enabled (algorithm: %s, boost weight: %.2f)",
+                    settings.cf_similarity_algorithm,
+                    settings.cf_boost_weight
+                )
+            else:
+                logger.info("Collaborative filtering disabled")
+        else:
+            logger.info("Usage analytics disabled")
+
         # Start notification service for event-driven refresh (after gateway_service is ready)
         if settings.mcp_session_pool_enabled:
             # First-Party
@@ -1170,6 +1193,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
             metrics_cleanup_service = get_metrics_cleanup_service()
             services_to_shutdown.insert(2, metrics_cleanup_service)
+
+        # Add analytics services if enabled (before gateway_service)
+        if settings.analytics_enabled:
+            # First-Party
+            from mcpgateway.services.usage_analytics_service import usage_analytics_service  # pylint: disable=import-outside-toplevel
+            from mcpgateway.services.user_similarity_service import user_similarity_service  # pylint: disable=import-outside-toplevel
+            from mcpgateway.services.collaborative_recommender import collaborative_recommender  # pylint: disable=import-outside-toplevel
+
+            services_to_shutdown.insert(0, usage_analytics_service)  # Flush events first
+            if settings.collaborative_filtering_enabled:
+                services_to_shutdown.insert(1, user_similarity_service)
+                services_to_shutdown.insert(2, collaborative_recommender)
 
         await shutdown_services(services_to_shutdown)
 
@@ -7812,6 +7847,14 @@ app.include_router(tag_router)
 app.include_router(export_import_router)
 app.include_router(meta_router)
 app.include_router(dynamic_router, prefix="/dynamic-servers", tags=["Dynamic Servers"])
+
+# Include analytics router if analytics is enabled
+if settings.analytics_enabled:
+    # First-Party
+    from mcpgateway.routers.analytics_router import router as analytics_router
+
+    app.include_router(analytics_router)
+    logger.info("Analytics router included - usage analytics and collaborative filtering enabled")
 
 # Include log search router if structured logging is enabled
 if getattr(settings, "structured_logging_enabled", True):

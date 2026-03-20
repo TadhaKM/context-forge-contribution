@@ -1280,6 +1280,39 @@ class Settings(BaseSettings):
     auth_cache_teams_ttl: int = Field(default=60, ge=10, le=300, description="TTL in seconds for user teams list cache")
     auth_cache_batch_queries: bool = Field(default=True, description="Batch auth DB queries into single call (reduces 3 queries to 1)")
 
+    # ===================================
+    # Analytics & Collaborative Filtering Configuration
+    # ===================================
+    
+    # Usage Analytics Configuration
+    analytics_enabled: bool = Field(default=True, description="Enable tool usage analytics and event tracking")
+    analytics_retention_days: int = Field(default=90, ge=30, le=730, description="Days to retain tool usage events (30-730 days)")
+    analytics_cleanup_enabled: bool = Field(default=True, description="Enable automatic cleanup of old usage events")
+    analytics_cleanup_interval_hours: int = Field(default=24, ge=1, le=168, description="Hours between usage event cleanup runs")
+    analytics_cleanup_batch_size: int = Field(default=10000, ge=100, le=100000, description="Batch size for usage event deletion")
+    
+    # Collaborative Filtering Configuration
+    collaborative_filtering_enabled: bool = Field(default=True, description="Enable collaborative filtering recommendations")
+    cf_min_common_tools: int = Field(default=2, ge=1, le=20, description="Minimum common tools for user similarity (1-20)")
+    cf_similarity_algorithm: Literal["cosine", "jaccard", "dice", "overlap"] = Field(default="cosine", description="Algorithm for computing user similarity")
+    cf_recommendation_limit: int = Field(default=10, ge=1, le=50, description="Maximum tools to recommend per request")
+    cf_min_user_interactions: int = Field(default=3, ge=1, le=20, description="Minimum tool interactions before user is included in recommendations")
+    cf_boost_weight: float = Field(default=0.25, ge=0.0, le=1.0, description="Weight for collaborative filtering boost (0.0-1.0, 0=disabled)")
+    cf_min_similar_users: int = Field(default=5, ge=1, le=50, description="Minimum similar users required before using collaborative recommendations; below this threshold falls back to org-wide popular tools")
+    cf_min_relevance_score: float = Field(default=0.6, ge=0.0, le=1.0, description="Minimum normalised relevance score (0-1) to include a tool in recommendations")
+    cf_team_similarity_boost: float = Field(default=0.1, ge=0.0, le=0.5, description="Additive similarity bonus for users in the same team (0=disabled)")
+    
+    # Similarity Cache Configuration
+    similarity_cache_enabled: bool = Field(default=True, description="Enable caching for user similarity computations")
+    similarity_cache_ttl: int = Field(default=3600, ge=300, le=86400, description="TTL in seconds for similarity cache (5 min - 24 hrs)")
+    similarity_precompute_enabled: bool = Field(default=False, description="Enable background precomputation of user similarities")
+    similarity_precompute_interval_hours: int = Field(default=6, ge=1, le=168, description="Hours between similarity precomputation runs")
+    
+    # Privacy Configuration
+    analytics_allow_opt_out: bool = Field(default=True, description="Allow users to opt out of usage analytics")
+    analytics_export_enabled: bool = Field(default=True, description="Allow users to export their analytics data")
+    analytics_delete_enabled: bool = Field(default=True, description="Allow users to request deletion of their analytics data")
+
     # Registry Cache Configuration (reduces DB queries for list endpoints)
     registry_cache_enabled: bool = Field(default=True, description="Enable caching for registry list endpoints (tools, prompts, resources, etc.)")
     registry_cache_tools_ttl: int = Field(default=20, ge=5, le=300, description="TTL in seconds for tools list cache")
