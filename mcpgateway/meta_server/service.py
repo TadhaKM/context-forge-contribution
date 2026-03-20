@@ -39,6 +39,8 @@ from sqlalchemy import or_
 # First-Party
 from mcpgateway.db import get_db, Tool, ToolEmbedding
 from mcpgateway.meta_server.schemas import (
+    AgentSummary,
+    DelegateTaskResponse,
     DescribeToolResponse,
     ExecuteToolResponse,
     GetSimilarToolsResponse,
@@ -47,6 +49,8 @@ from mcpgateway.meta_server.schemas import (
     META_TOOL_DEFINITIONS,
     MetaConfig,
     MetaToolScope,
+    OrchestrateResponse,
+    SearchAgentsResponse,
     SearchToolsResponse,
     ServerType,
     ToolSummary,
@@ -187,6 +191,9 @@ class MetaServerService:
             "execute_tool": self._stub_execute_tool,
             "get_tool_categories": self._get_tool_categories,
             "get_similar_tools": self._get_similar_tools,
+            "search_agents": self._search_agents,
+            "delegate_task": self._delegate_task,
+            "orchestrate_agents": self._orchestrate_agents,
         }
 
         handler = handlers.get(tool_name)
@@ -938,6 +945,216 @@ class MetaServerService:
             return GetToolCategoriesResponse(
                 categories=[],
                 total_categories=0,
+            ).model_dump(by_alias=True)
+
+
+    # ------------------------------------------------------------------
+    # A2A Agent handlers
+    # ------------------------------------------------------------------
+
+    async def _search_agents(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Search for A2A agents using semantic similarity.
+
+        Args:
+            arguments: Search parameters with keys: query, limit, tags, agent_type, search_field.
+
+        Returns:
+            SearchAgentsResponse as dict.
+        """
+        query = arguments.get("query", "")
+        limit = arguments.get("limit", 10)
+        tags = arguments.get("tags", [])
+        agent_type = arguments.get("agent_type")
+        search_field = arguments.get("search_field", "description")
+
+        if not query:
+            return SearchAgentsResponse(
+                agents=[], total_count=0, query=query,
+            ).model_dump(by_alias=True)
+
+        try:
+            from mcpgateway.services.agent_semantic_search_service import get_agent_semantic_search_service
+
+            service = get_agent_semantic_search_service()
+            filters: Dict[str, Any] = {}
+            if tags:
+                filters["tags"] = tags
+            if agent_type:
+                filters["agent_type"] = agent_type
+
+            results = await service.search_agents(
+                query=query,
+                limit=limit,
+                search_field=search_field,
+                filters=filters if filters else None,
+            )
+
+            agent_summaries = [
+                AgentSummary(
+                    name=r.agent_name,
+                    agent_id=r.agent_id,
+                    description=r.description,
+                    capabilities=r.capabilities,
+                    agent_type=r.agent_type,
+                    similarity_score=r.similarity_score,
+                    endpoint_url=r.endpoint_url,
+                )
+                for r in results
+            ]
+
+            return SearchAgentsResponse(
+                agents=agent_summaries,
+                total_count=len(agent_summaries),
+                query=query,
+            ).model_dump(by_alias=True)
+        except Exception as e:
+            logger.error(f"Agent search failed: {e}")
+            return SearchAgentsResponse(
+                agents=[], total_count=0, query=query,
+            ).model_dump(by_alias=True)
+
+    async def _delegate_task(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Delegate a task to a specific A2A agent.
+
+        Args:
+            arguments: Delegation parameters with keys: agent_name, task, parameters,
+                       timeout, retry_count, correlation_id.
+
+        Returns:
+            DelegateTaskResponse as dict.
+        """
+        import asyncio
+        import time
+
+        from mcpgateway.config import settings
+        from mcpgateway.services.a2a_service import A2AAgentService
+
+        agent_name = arguments.get("agent_name", "")
+        task = arguments.get("task", "")
+        parameters = arguments.get("parameters", {})
+        timeout = arguments.get("timeout") or settings.a2a_delegation_timeout
+        retry_count = arguments.get("retry_count")
+        if retry_count is None:
+            retry_count = settings.a2a_delegation_retry_attempts
+        correlation_id = arguments.get("correlation_id", "")
+
+        if not agent_name or not task:
+            return DelegateTaskResponse(
+                agent_name=agent_name,
+                success=False,
+                error="agent_name and task are required",
+                correlation_id=correlation_id,
+            ).model_dump(by_alias=True)
+
+        a2a_service = A2AAgentService()
+        last_error = None
+        start_time = time.time()
+
+        for attempt in range(retry_count + 1):
+            try:
+                db_gen = get_db()
+                db = next(db_gen)
+                try:
+                    invoke_params = {**parameters, "task": task}
+                    result = await asyncio.wait_for(
+                        a2a_service.invoke_agent(
+                            db=db,
+                            agent_name=agent_name,
+                            parameters=invoke_params,
+                        ),
+                        timeout=timeout,
+                    )
+                    execution_time_ms = (time.time() - start_time) * 1000
+                    return DelegateTaskResponse(
+                        agent_name=agent_name,
+                        success=True,
+                        result=result,
+                        execution_time_ms=execution_time_ms,
+                        correlation_id=correlation_id,
+                    ).model_dump(by_alias=True)
+                finally:
+                    try:
+                        next(db_gen)
+                    except StopIteration:
+                        pass
+            except asyncio.TimeoutError:
+                last_error = f"Agent '{agent_name}' timed out after {timeout}s (attempt {attempt + 1}/{retry_count + 1})"
+                logger.warning(last_error)
+            except Exception as e:
+                last_error = f"Agent '{agent_name}' invocation failed: {e} (attempt {attempt + 1}/{retry_count + 1})"
+                logger.warning(last_error)
+
+        execution_time_ms = (time.time() - start_time) * 1000
+        return DelegateTaskResponse(
+            agent_name=agent_name,
+            success=False,
+            error=last_error,
+            execution_time_ms=execution_time_ms,
+            correlation_id=correlation_id,
+        ).model_dump(by_alias=True)
+
+    async def _orchestrate_agents(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute a multi-agent workflow.
+
+        Args:
+            arguments: Orchestration parameters with keys: steps, execution_mode, correlation_id.
+
+        Returns:
+            OrchestrateResponse as dict.
+        """
+        import time
+
+        from mcpgateway.config import settings
+
+        steps = arguments.get("steps", [])
+        execution_mode = arguments.get("execution_mode", "sequential")
+        correlation_id = arguments.get("correlation_id", "")
+
+        if not settings.a2a_orchestration_enabled:
+            return OrchestrateResponse(
+                correlation_id=correlation_id,
+                success=False,
+                steps=[],
+                total_execution_time_ms=0,
+                aggregated_result={"error": "Orchestration is disabled"},
+            ).model_dump(by_alias=True)
+
+        if not steps:
+            return OrchestrateResponse(
+                correlation_id=correlation_id,
+                success=False,
+                steps=[],
+                total_execution_time_ms=0,
+                aggregated_result={"error": "No steps provided"},
+            ).model_dump(by_alias=True)
+
+        try:
+            from mcpgateway.services.agent_orchestration_service import AgentOrchestrationService
+
+            orch_service = AgentOrchestrationService()
+            start_time = time.time()
+            result = await orch_service.execute(
+                steps=steps,
+                execution_mode=execution_mode,
+                correlation_id=correlation_id,
+            )
+            total_time = (time.time() - start_time) * 1000
+
+            return OrchestrateResponse(
+                correlation_id=correlation_id,
+                success=result.get("success", False),
+                steps=result.get("steps", []),
+                total_execution_time_ms=total_time,
+                aggregated_result=result.get("aggregated_result"),
+            ).model_dump(by_alias=True)
+        except Exception as e:
+            logger.error(f"Orchestration failed: {e}")
+            return OrchestrateResponse(
+                correlation_id=correlation_id,
+                success=False,
+                steps=[],
+                total_execution_time_ms=0,
+                aggregated_result={"error": str(e)},
             ).model_dump(by_alias=True)
 
 

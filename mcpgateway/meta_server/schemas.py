@@ -528,6 +528,96 @@ class GetSimilarToolsResponse(BaseModelWithConfigDict):
     total_found: int = Field(0, ge=0, description="Total number of similar tools found")
 
 
+# --- A2A Agent Discovery & Delegation Schemas ---
+
+
+class SearchAgentsRequest(BaseModelWithConfigDict):
+    """Request schema for the search_agents meta-tool."""
+
+    query: str = Field(..., min_length=1, max_length=500, description="Natural language query for agent discovery")
+    limit: int = Field(10, ge=1, le=100, description="Maximum number of results")
+    tags: List[str] = Field(default_factory=list, description="Optional tag filter")
+    agent_type: Optional[str] = Field(None, description="Filter by agent type (e.g. generic, openai)")
+    search_field: str = Field("description", description="Embedding to search: description, capability, or both")
+
+    @field_validator("search_field")
+    @classmethod
+    def validate_search_field(cls, v: str) -> str:
+        valid = {"description", "capability", "both"}
+        if v not in valid:
+            raise ValueError(f"Invalid search_field '{v}'. Must be one of: {valid}")
+        return v
+
+
+class AgentSummary(BaseModelWithConfigDict):
+    """Summary representation of an agent in meta-tool responses."""
+
+    name: str = Field(..., description="Agent name")
+    agent_id: str = Field(..., description="Agent UUID")
+    description: Optional[str] = Field(None, description="Agent description")
+    capabilities: Optional[Dict[str, Any]] = Field(None, description="Agent capabilities")
+    agent_type: Optional[str] = Field(None, description="Agent type")
+    tags: List[str] = Field(default_factory=list, description="Tags associated with the agent")
+    similarity_score: float = Field(0.0, ge=0.0, le=1.0, description="Similarity score")
+    endpoint_url: Optional[str] = Field(None, description="Agent endpoint URL for delegation")
+
+
+class SearchAgentsResponse(BaseModelWithConfigDict):
+    """Response schema for the search_agents meta-tool."""
+
+    agents: List[AgentSummary] = Field(default_factory=list, description="List of matching agents")
+    total_count: int = Field(0, ge=0, description="Total number of matching agents")
+    query: str = Field(..., description="Original query string")
+
+
+class DelegateTaskRequest(BaseModelWithConfigDict):
+    """Request schema for the delegate_task meta-tool."""
+
+    agent_name: str = Field(..., min_length=1, max_length=255, description="Target agent name")
+    task: str = Field(..., min_length=1, description="Task description or prompt for the agent")
+    parameters: Dict[str, Any] = Field(default_factory=dict, description="Additional parameters")
+    timeout: Optional[int] = Field(None, ge=1, le=300, description="Timeout in seconds")
+    retry_count: Optional[int] = Field(None, ge=0, le=5, description="Number of retries on failure")
+    correlation_id: Optional[str] = Field(None, description="Correlation ID for tracking")
+
+
+class DelegateTaskResponse(BaseModelWithConfigDict):
+    """Response schema for the delegate_task meta-tool."""
+
+    agent_name: str = Field(..., description="Name of the target agent")
+    success: bool = Field(..., description="Whether delegation succeeded")
+    result: Optional[Any] = Field(None, description="Task result from the agent")
+    error: Optional[str] = Field(None, description="Error message if delegation failed")
+    execution_time_ms: Optional[float] = Field(None, ge=0, description="Execution time in milliseconds")
+    correlation_id: Optional[str] = Field(None, description="Correlation ID for tracking")
+
+
+class OrchestrateRequest(BaseModelWithConfigDict):
+    """Request schema for the orchestrate_agents meta-tool."""
+
+    steps: List[Dict[str, Any]] = Field(..., min_length=1, description="List of task steps to execute")
+    execution_mode: str = Field("sequential", description="Execution mode: sequential, parallel, or dag")
+    correlation_id: Optional[str] = Field(None, description="Correlation ID for tracking")
+
+    @field_validator("execution_mode")
+    @classmethod
+    def validate_execution_mode(cls, v: str) -> str:
+        valid = {"sequential", "parallel", "dag"}
+        if v not in valid:
+            raise ValueError(f"Invalid execution_mode '{v}'. Must be one of: {valid}")
+        return v
+
+
+class OrchestrateResponse(BaseModelWithConfigDict):
+    """Response schema for the orchestrate_agents meta-tool."""
+
+    correlation_id: str = Field(..., description="Correlation ID")
+    success: bool = Field(..., description="Whether orchestration succeeded overall")
+    steps: List[Dict[str, Any]] = Field(default_factory=list, description="Per-step results")
+    total_execution_time_ms: float = Field(0.0, ge=0, description="Total execution time in milliseconds")
+    aggregated_result: Optional[Any] = Field(None, description="Aggregated result from all steps")
+
+
 # Meta-Tool Definition Constants
 
 #: Registry of meta-tool names and their input schemas.
@@ -556,5 +646,17 @@ META_TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = {
     "get_similar_tools": {
         "description": "Find tools that are similar to a given tool based on description and schema similarity.",
         "input_schema": GetSimilarToolsRequest.model_json_schema(),
+    },
+    "search_agents": {
+        "description": "Search for A2A agents using natural language queries. Returns agents ranked by semantic similarity to the query.",
+        "input_schema": SearchAgentsRequest.model_json_schema(),
+    },
+    "delegate_task": {
+        "description": "Delegate a task to a specific A2A agent. The agent is invoked with the given task and parameters, with optional timeout and retry logic.",
+        "input_schema": DelegateTaskRequest.model_json_schema(),
+    },
+    "orchestrate_agents": {
+        "description": "Execute a multi-agent workflow with sequential, parallel, or DAG-based execution of task steps across multiple agents.",
+        "input_schema": OrchestrateRequest.model_json_schema(),
     },
 }
