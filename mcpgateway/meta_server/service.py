@@ -299,6 +299,41 @@ class MetaServerService:
         # Sort descending by score.
         ranked_results = sorted(merged.values(), key=lambda r: r.similarity_score, reverse=True)
 
+        # -- Step 4.5: Apply collaborative filtering boost (if enabled and user context available) --
+        # Augment semantic/keyword scores with collaborative filtering signals based on
+        # similar users' tool usage patterns.
+        user_email = arguments.get("user_email")
+        if user_email and settings.collaborative_filtering_enabled and settings.cf_boost_weight > 0.0:
+            try:
+                from mcpgateway.services.collaborative_recommender import collaborative_recommender
+
+                # Get boost scores for all candidate tools
+                candidate_tool_ids = [r.tool_name for r in ranked_results]
+                boost_scores = await collaborative_recommender.get_boost_scores(user_email, candidate_tool_ids)
+
+                # Apply weighted boost to similarity scores
+                for result in ranked_results:
+                    if result.tool_name in boost_scores:
+                        cf_boost = boost_scores[result.tool_name]
+                        # Combine: weighted average of semantic score and CF boost
+                        # semantic_weight = (1 - cf_boost_weight), cf_weight = cf_boost_weight
+                        original_score = result.similarity_score
+                        result.similarity_score = (
+                            original_score * (1 - settings.cf_boost_weight) +
+                            cf_boost * settings.cf_boost_weight
+                        )
+                        logger.debug(
+                            f"CF boost for {result.tool_name}: {original_score:.3f} → {result.similarity_score:.3f} "
+                            f"(CF={cf_boost:.3f}, weight={settings.cf_boost_weight})"
+                        )
+
+                # Re-sort after boosting
+                ranked_results = sorted(ranked_results, key=lambda r: r.similarity_score, reverse=True)
+                logger.debug(f"Applied collaborative filtering boost for {user_email} to {len(boost_scores)} tools")
+            except Exception as e:
+                logger.warning(f"Collaborative filtering boost failed: {e}", exc_info=True)
+                # Continue with original scores on failure
+
         # -- Step 5: Apply scope filtering (must be last gate) --
         # Enrich results with tool metadata from DB for scope fields
         # that aren't available on ToolSearchResult (tags, visibility, team_id).

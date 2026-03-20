@@ -198,6 +198,11 @@ async def search_tools(
             except json.JSONDecodeError:
                 logger.warning(f"Invalid X-Scope header: {x_scope}")
         
+        # Pass user email for collaborative filtering (if enabled)
+        user_email = current_user_ctx.get("email")
+        if user_email:
+            arguments["user_email"] = user_email
+        
         # Call the service handler
         result = await meta_service._search_tools(arguments)
         return SearchToolsResponse(**result)
