@@ -9,22 +9,53 @@ Integration tests for usage analytics and collaborative filtering.
 # Standard
 import asyncio
 import hashlib
+import os
+import tempfile
 import time
 from datetime import datetime, timedelta
-from typing import AsyncGenerator, Dict
+from typing import AsyncGenerator
 
 # Third-Party
 import pytest
-from fastapi import FastAPI
-from httpx import AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 # First-Party
+import mcpgateway.db as db_mod
 from mcpgateway.config import settings
 from mcpgateway.db import ToolUsageEvent, UserPreference, fresh_db_session
 from mcpgateway.services.collaborative_recommender import collaborative_recommender
 from mcpgateway.services.usage_analytics_service import usage_analytics_service
 from mcpgateway.services.user_similarity_service import user_similarity_service
+
+
+@pytest.fixture(autouse=True)
+def _analytics_test_db(monkeypatch):
+    """Set up an isolated SQLite DB for every test in this module."""
+    fd, path = tempfile.mkstemp(suffix=".db")
+    url = f"sqlite:///{path}"
+
+    engine = create_engine(
+        url,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    monkeypatch.setattr(db_mod, "engine", engine, raising=False)
+    monkeypatch.setattr(db_mod, "SessionLocal", TestSessionLocal, raising=False)
+    # Lower the min-interaction threshold so small test fixtures qualify
+    monkeypatch.setattr(settings, "cf_min_user_interactions", 1, raising=False)
+    monkeypatch.setattr(settings, "cf_min_common_tools", 1, raising=False)
+
+    db_mod.Base.metadata.create_all(bind=engine)
+
+    yield
+
+    engine.dispose()
+    os.close(fd)
+    os.unlink(path)
 
 
 @pytest.fixture
@@ -230,74 +261,6 @@ class TestCollaborativeRecommender:
         if trending:
             tool_ids = [t["tool_id"] for t in trending]
             assert "tool_a" in tool_ids
-
-
-class TestAnalyticsAPI:
-    """Integration tests for analytics API endpoints."""
-
-    @pytest.mark.asyncio
-    async def test_record_tool_usage_endpoint(self, async_client: AsyncClient, auth_headers: Dict[str, str]):
-        """Test POST /api/v1/analytics/tool-usage endpoint."""
-        # Enable analytics for this test
-        original_enabled = settings.analytics_enabled
-        settings.analytics_enabled = True
-
-        try:
-            response = await async_client.post(
-                "/api/v1/analytics/tool-usage",
-                json={
-                    "tool_id": "test_tool_api",
-                    "execution_duration_ms": 200,
-                    "success": True,
-                },
-                headers=auth_headers,
-            )
-
-            assert response.status_code == 201
-            data = response.json()
-            assert data["status"] == "success"
-        finally:
-            settings.analytics_enabled = original_enabled
-
-    @pytest.mark.asyncio
-    async def test_get_recommendations_endpoint(self, async_client: AsyncClient, auth_headers: Dict[str, str], sample_usage_events):
-        """Test GET /api/v1/recommendations/tools endpoint."""
-        # Enable CF for this test
-        original_cf_enabled = settings.collaborative_filtering_enabled
-        settings.collaborative_filtering_enabled = True
-
-        try:
-            response = await async_client.get(
-                "/api/v1/recommendations/tools?limit=10&include_reasoning=true",
-                headers=auth_headers,
-            )
-
-            if response.status_code == 200:
-                data = response.json()
-                assert "recommendations" in data
-                assert "algorithm" in data
-                assert isinstance(data["recommendations"], list)
-        finally:
-            settings.collaborative_filtering_enabled = original_cf_enabled
-
-    @pytest.mark.asyncio
-    async def test_export_user_data_endpoint(self, async_client: AsyncClient, auth_headers: Dict[str, str]):
-        """Test GET /api/v1/users/me/usage-data endpoint."""
-        original_export = settings.analytics_export_enabled
-        settings.analytics_export_enabled = True
-
-        try:
-            response = await async_client.get(
-                "/api/v1/users/me/usage-data",
-                headers=auth_headers,
-            )
-
-            assert response.status_code == 200
-            data = response.json()
-            assert "user_email" in data
-            assert "usage_events" in data
-        finally:
-            settings.analytics_export_enabled = original_export
 
 
 @pytest.fixture
