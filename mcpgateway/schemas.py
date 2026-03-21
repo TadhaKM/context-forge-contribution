@@ -7859,6 +7859,30 @@ class SemanticSearchResponse(BaseModelWithConfigDict):
     total_results: int = Field(..., ge=0, description="Total number of results returned")
 
 
+# --- Agent Semantic Search Schemas ---
+
+
+class AgentSearchResult(BaseModelWithConfigDict):
+    """Schema for a single agent search result from semantic discovery."""
+
+    agent_name: str = Field(..., description="Agent name")
+    agent_id: str = Field(..., description="Agent UUID")
+    description: Optional[str] = Field(None, description="Agent description")
+    capabilities: Optional[Dict[str, Any]] = Field(None, description="Agent capabilities")
+    agent_type: Optional[str] = Field(None, description="Agent type (e.g. generic, openai)")
+    endpoint_url: Optional[str] = Field(None, description="Agent endpoint URL")
+    similarity_score: float = Field(..., ge=0.0, le=1.0, description="Similarity score (0-1)")
+    match_type: Optional[str] = Field(None, description="Which embedding matched: description, capability, or composite")
+
+
+class AgentSemanticSearchResponse(BaseModelWithConfigDict):
+    """Response schema for semantic agent search endpoint."""
+
+    results: List[AgentSearchResult] = Field(..., description="Ranked list of matching agents")
+    query: str = Field(..., description="Original search query")
+    total_results: int = Field(..., ge=0, description="Total number of results returned")
+
+
 # --- Context-Aware Recommender Schemas ---
 
 

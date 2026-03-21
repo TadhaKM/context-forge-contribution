@@ -214,11 +214,11 @@ class UsageAnalyticsService:
             return
 
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 # Bulk insert for performance
                 usage_events = [ToolUsageEvent(**event) for event in events_to_insert]
                 session.add_all(usage_events)
-                await session.commit()
+                session.commit()
                 logger.debug(f"Flushed {len(events_to_insert)} usage events to database")
         except Exception as e:
             logger.error(f"Failed to flush usage events: {e}", exc_info=True)
@@ -247,9 +247,9 @@ class UsageAnalyticsService:
 
         # Fallback to database
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 stmt = select(UserPreference.analytics_opted_in).where(UserPreference.user_email == user_email)
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 preference = result.scalar_one_or_none()
 
                 # Default to opted-in if no preference record exists
@@ -283,9 +283,9 @@ class UsageAnalyticsService:
             data_retention_days: Custom retention period (None = use default)
         """
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 stmt = select(UserPreference).where(UserPreference.user_email == user_email)
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 preference = result.scalar_one_or_none()
 
                 if preference:
@@ -303,7 +303,7 @@ class UsageAnalyticsService:
                     )
                     session.add(preference)
 
-                await session.commit()
+                session.commit()
                 logger.info(f"Updated analytics preferences for {user_email}: opted_in={analytics_opted_in}")
 
                 # Invalidate cache
@@ -328,15 +328,15 @@ class UsageAnalyticsService:
             Dict containing user preferences and usage events
         """
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 # Get preferences
                 pref_stmt = select(UserPreference).where(UserPreference.user_email == user_email)
-                pref_result = await session.execute(pref_stmt)
+                pref_result = session.execute(pref_stmt)
                 preference = pref_result.scalar_one_or_none()
 
                 # Get usage events
                 event_stmt = select(ToolUsageEvent).where(ToolUsageEvent.user_email == user_email).order_by(ToolUsageEvent.timestamp.desc())
-                event_result = await session.execute(event_stmt)
+                event_result = session.execute(event_stmt)
                 events = event_result.scalars().all()
 
                 return {
@@ -379,17 +379,17 @@ class UsageAnalyticsService:
             Number of events deleted
         """
         try:
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 # Delete usage events
                 event_stmt = delete(ToolUsageEvent).where(ToolUsageEvent.user_email == user_email)
-                event_result = await session.execute(event_stmt)
+                event_result = session.execute(event_stmt)
                 deleted_count = event_result.rowcount
 
                 # Delete preferences (cascade will handle this if FK is set up)
                 pref_stmt = delete(UserPreference).where(UserPreference.user_email == user_email)
-                await session.execute(pref_stmt)
+                session.execute(pref_stmt)
 
-                await session.commit()
+                session.commit()
                 logger.info(f"Deleted {deleted_count} usage events for {user_email}")
 
                 # Invalidate cache
@@ -422,7 +422,7 @@ class UsageAnalyticsService:
         try:
             cutoff_date = utc_now() - timedelta(days=settings.analytics_retention_days)
 
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 # Delete in batches to avoid long locks
                 batch_size = settings.analytics_cleanup_batch_size
                 total_deleted = 0
@@ -430,9 +430,9 @@ class UsageAnalyticsService:
                 while True:
                     stmt = delete(ToolUsageEvent).where(ToolUsageEvent.timestamp < cutoff_date).execution_options(synchronize_session=False)
                     # Limit deletion batch (DB-specific syntax, simplified for SQLAlchemy)
-                    result = await session.execute(stmt)
+                    result = session.execute(stmt)
                     deleted = result.rowcount
-                    await session.commit()
+                    session.commit()
 
                     total_deleted += deleted
                     logger.debug(f"Deleted {deleted} old usage events (batch)")

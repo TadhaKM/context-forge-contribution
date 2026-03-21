@@ -526,6 +526,20 @@ class Settings(BaseSettings):
     mcpgateway_a2a_max_retries: int = 3
     mcpgateway_a2a_metrics_enabled: bool = True
 
+    # A2A Discovery & Orchestration
+    a2a_discovery_enabled: bool = Field(default=True, description="Enable A2A agent semantic discovery")
+    a2a_discovery_embed_capabilities: bool = Field(default=True, description="Embed agent capabilities for semantic search")
+    a2a_discovery_description_weight: float = Field(default=0.6, ge=0.0, le=1.0, description="Weight for description embedding in composite search")
+    a2a_discovery_capability_weight: float = Field(default=0.4, ge=0.0, le=1.0, description="Weight for capability embedding in composite search")
+    a2a_discovery_default_limit: int = Field(default=10, ge=1, le=100, description="Default max results for agent discovery")
+    a2a_discovery_default_threshold: float = Field(default=0.3, ge=0.0, le=1.0, description="Default similarity threshold for agent search")
+    a2a_delegation_timeout: int = Field(default=60, ge=1, le=600, description="Default timeout in seconds for agent delegation")
+    a2a_delegation_retry_attempts: int = Field(default=2, ge=0, le=5, description="Number of retry attempts for failed delegation")
+    a2a_orchestration_enabled: bool = Field(default=True, description="Enable multi-agent orchestration workflows")
+    a2a_orchestration_max_steps: int = Field(default=10, ge=1, le=50, description="Maximum steps in an orchestration plan")
+    a2a_orchestration_parallel_execution: bool = Field(default=True, description="Allow parallel execution in orchestration workflows")
+    a2a_agent_reindex_on_startup: bool = Field(default=False, description="Re-index all agent embeddings on startup")
+
     # gRPC Support Configuration (EXPERIMENTAL - disabled by default)
     mcpgateway_grpc_enabled: bool = Field(default=False, description="Enable gRPC to MCP translation support (experimental feature)")
     mcpgateway_grpc_reflection_enabled: bool = Field(default=True, description="Enable gRPC server reflection by default")

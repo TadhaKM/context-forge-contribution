@@ -1037,6 +1037,26 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if settings.sso_enabled:
             await attempt_to_bootstrap_sso_providers()
 
+        # Re-index A2A agent embeddings on startup if configured
+        if settings.a2a_discovery_enabled and settings.a2a_agent_reindex_on_startup:
+            try:
+                from mcpgateway.db import SessionLocal  # pylint: disable=import-outside-toplevel
+                from mcpgateway.services.agent_embedding_service import reindex_all_agents  # pylint: disable=import-outside-toplevel
+
+                db = SessionLocal()
+                try:
+                    result = await reindex_all_agents(db)
+                    logger.info(
+                        "A2A agent embedding reindex complete: %d succeeded, %d failed out of %d total",
+                        result["succeeded"],
+                        result["failed"],
+                        result["total"],
+                    )
+                finally:
+                    db.close()
+            except Exception:
+                logger.exception("A2A agent embedding reindex on startup failed (non-critical)")
+
         logger.info("All services initialized successfully")
 
         # Start cache invalidation subscriber for cross-worker cache synchronization
@@ -3568,6 +3588,53 @@ async def list_a2a_agents(
     return data
 
 
+@a2a_router.get("/semantic", response_model=schemas.AgentSemanticSearchResponse)
+@require_permission("a2a.read")
+async def semantic_agent_search(
+    request: Request,
+    query: str = Query(..., min_length=1, max_length=500, description="Natural language search query"),
+    limit: int = Query(10, ge=1, le=50, description="Maximum number of results"),
+    threshold: float = Query(None, ge=0.0, le=1.0, description="Minimum similarity threshold"),
+    search_field: str = Query("description", description="Embedding to search: description, capability, or both"),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> schemas.AgentSemanticSearchResponse:
+    """Search for A2A agents using semantic similarity over agent descriptions and capabilities.
+
+    Args:
+        request: The FastAPI request object.
+        query: Natural language search query.
+        limit: Maximum number of results (1-50).
+        threshold: Optional minimum similarity threshold (0-1).
+        search_field: Which embedding to search: description, capability, or both.
+        db: Database session.
+        user: Authenticated user context.
+
+    Returns:
+        AgentSemanticSearchResponse with ranked agent results.
+    """
+    from mcpgateway.services.agent_semantic_search_service import get_agent_semantic_search_service  # pylint: disable=import-outside-toplevel
+
+    try:
+        service = get_agent_semantic_search_service()
+        results = await service.search_agents(
+            query=query,
+            db=db,
+            limit=limit,
+            threshold=threshold,
+            search_field=search_field,
+        )
+        return schemas.AgentSemanticSearchResponse(
+            results=results,
+            query=query,
+            total_results=len(results),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+
+
 @a2a_router.get("/{agent_id}", response_model=A2AAgentRead)
 @require_permission("a2a.read")
 async def get_a2a_agent(
@@ -3677,7 +3744,7 @@ async def create_a2a_agent(
         logger.debug(f"User {user_email} is creating a new A2A agent for team {team_id}")
         if a2a_service is None:
             raise HTTPException(status_code=503, detail="A2A service not available")
-        return await a2a_service.register_agent(
+        created_agent = await a2a_service.register_agent(
             db,
             agent,
             created_by=metadata["created_by"],
@@ -3690,6 +3757,16 @@ async def create_a2a_agent(
             owner_email=user_email,
             visibility=visibility,
         )
+
+        # Fire-and-forget: index agent embedding for semantic discovery
+        if settings.a2a_discovery_enabled and hasattr(created_agent, "id"):
+            try:
+                from mcpgateway.services.agent_embedding_service import index_agent_fire_and_forget  # pylint: disable=import-outside-toplevel
+                asyncio.create_task(index_agent_fire_and_forget(created_agent.id))
+            except Exception:
+                logger.debug("Agent embedding indexing skipped (non-critical)")
+
+        return created_agent
     except A2AAgentNameConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except A2AAgentError as e:
@@ -3735,7 +3812,7 @@ async def update_a2a_agent(
         if a2a_service is None:
             raise HTTPException(status_code=503, detail="A2A service not available")
         user_email = user.get("email") if isinstance(user, dict) else str(user)
-        return await a2a_service.update_agent(
+        updated_agent = await a2a_service.update_agent(
             db,
             agent_id,
             agent,
@@ -3745,6 +3822,16 @@ async def update_a2a_agent(
             modified_user_agent=mod_metadata["modified_user_agent"],
             user_email=user_email,
         )
+
+        # Fire-and-forget: re-index agent embedding on update
+        if settings.a2a_discovery_enabled:
+            try:
+                from mcpgateway.services.agent_embedding_service import index_agent_fire_and_forget  # pylint: disable=import-outside-toplevel
+                asyncio.create_task(index_agent_fire_and_forget(agent_id))
+            except Exception:
+                logger.debug("Agent embedding re-indexing skipped (non-critical)")
+
+        return updated_agent
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except A2AAgentNotFoundError as e:

@@ -333,7 +333,7 @@ class CollaborativeRecommenderService:
 
             cutoff_date = utc_now() - timedelta(days=time_window_days)
 
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 # Get tool usage counts in time window
                 stmt = (
                     select(ToolUsageEvent.tool_id, func.count(ToolUsageEvent.id).label("usage_count"))
@@ -347,7 +347,7 @@ class CollaborativeRecommenderService:
                 if user_team_id:
                     stmt = stmt.where(ToolUsageEvent.user_team_id == user_team_id)
 
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 rows = result.all()
 
                 trending = [
@@ -388,7 +388,7 @@ class CollaborativeRecommenderService:
 
             cutoff_date = utc_now() - timedelta(days=time_window_days)
 
-            async with fresh_db_session() as session:
+            with fresh_db_session() as session:
                 stmt = (
                     select(ToolUsageEvent.tool_id, func.count(ToolUsageEvent.id).label("usage_count"))
                     .where(
@@ -401,7 +401,7 @@ class CollaborativeRecommenderService:
                     .limit(limit)
                 )
 
-                result = await session.execute(stmt)
+                result = session.execute(stmt)
                 rows = result.all()
 
                 popular = [
