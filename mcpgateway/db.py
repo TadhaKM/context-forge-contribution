@@ -1957,6 +1957,106 @@ class EmailTeamJoinRequest(Base):
         return self.status == "pending" and not self.is_expired()
 
 
+class ToolUsageEvent(Base):
+    """Tool usage event model for collaborative filtering analytics.
+
+    Captures individual tool executions along with user context to enable
+    usage-based recommendations and similarity analysis between users.
+
+    Attributes:
+        id (str): Primary key UUID
+        user_email (str): Email of user who executed the tool
+        tool_id (str): Tool identifier (name or ID)
+        timestamp (datetime): When the tool was executed
+        execution_duration_ms (int): Execution time in milliseconds
+        success (bool): Whether the execution succeeded
+        error_message (str): Error message if execution failed
+        session_id (str): Session identifier for grouping related events
+        user_role (str): User's role at time of execution
+        user_team_id (str): Team ID at time of execution
+    """
+
+    __tablename__ = "tool_usage_events"
+
+    # Primary key
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+
+    # User and tool identifiers
+    user_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    tool_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+
+    # Timing
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False, index=True)
+
+    # Execution details
+    execution_duration_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    success: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    session_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+    # User context at time of execution
+    user_role: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    user_team_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("email_teams.id", ondelete="SET NULL"), nullable=True)
+
+    # Interaction metadata
+    interaction_type: Mapped[str] = mapped_column(String(20), default="invoke", nullable=False, server_default="invoke")
+    context_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    # Relationships
+    team: Mapped[Optional["EmailTeam"]] = relationship("EmailTeam")
+
+    # Composite indexes for common queries
+    __table_args__ = (
+        Index("idx_usage_events_user_tool", "user_email", "tool_id"),
+        Index("idx_usage_events_team_tool", "user_team_id", "tool_id"),
+        Index("idx_usage_events_interaction_type", "interaction_type"),
+    )
+
+    def __repr__(self) -> str:
+        """String representation of the tool usage event.
+
+        Returns:
+            str: String representation of the event.
+        """
+        return f"<ToolUsageEvent(user_email='{self.user_email}', tool_id='{self.tool_id}', timestamp='{self.timestamp}')>"
+
+
+class UserPreference(Base):
+    """User preference model for privacy and analytics opt-in/out.
+
+    Tracks user-level preferences for analytics data collection and retention.
+
+    Attributes:
+        user_email (str): Primary key, user email
+        analytics_opted_in (bool): Whether user has opted into usage analytics
+        data_retention_days (int): How long to retain user's analytics data
+        last_updated (datetime): When preferences were last modified
+    """
+
+    __tablename__ = "user_preferences"
+
+    # Primary key
+    user_email: Mapped[str] = mapped_column(String(255), ForeignKey("email_users.email", ondelete="CASCADE"), primary_key=True)
+
+    # Preferences
+    analytics_opted_in: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    data_retention_days: Mapped[int] = mapped_column(Integer, default=90, nullable=False)
+
+    # Timing
+    last_updated: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    # Relationships
+    user: Mapped["EmailUser"] = relationship("EmailUser", foreign_keys=[user_email])
+
+    def __repr__(self) -> str:
+        """String representation of user preferences.
+
+        Returns:
+            str: String representation of preferences.
+        """
+        return f"<UserPreference(user_email='{self.user_email}', analytics_opted_in={self.analytics_opted_in})>"
+
+
 class PendingUserApproval(Base):
     """Model for pending SSO user registrations awaiting admin approval.
 
@@ -3374,6 +3474,106 @@ class ToolEmbedding(Base):
             return scored[:limit]
 
 
+class AgentEmbedding(Base):
+    """ORM model for A2A agent embedding vectors used in semantic discovery.
+
+    Stores description and capability embeddings for each registered A2A agent,
+    enabling semantic search over agent capabilities using pgvector (PostgreSQL)
+    or JSON fallback (SQLite).
+    """
+
+    __tablename__ = "agent_embeddings"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+        nullable=False,
+    )
+    agent_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("a2a_agents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    agent_name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    if HAS_PGVECTOR:
+        description_embedding: Mapped[list[float]] = mapped_column(
+            Vector(settings.embedding_dim),
+            nullable=False,
+        )
+        capability_embedding: Mapped[Optional[list[float]]] = mapped_column(
+            Vector(settings.embedding_dim),
+            nullable=True,
+        )
+    else:
+        description_embedding: Mapped[list[float]] = mapped_column(
+            JSON,
+            nullable=False,
+        )
+        capability_embedding: Mapped[Optional[list[float]]] = mapped_column(
+            JSON,
+            nullable=True,
+        )
+
+    capabilities: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    skills: Mapped[Optional[List[str]]] = mapped_column(JSON, nullable=True)
+    model_name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="text-embedding-3-small",
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    agent: Mapped["A2AAgent"] = relationship(
+        "A2AAgent",
+        back_populates="embeddings",
+        passive_deletes=True,
+    )
+
+    if HAS_PGVECTOR:
+        __table_args__ = (
+            Index(
+                "idx_agent_embeddings_desc_hnsw",
+                "description_embedding",
+                postgresql_using="hnsw",
+                postgresql_with={"m": settings.hnsw_m, "ef_construction": settings.hnsw_ef_construction},
+                postgresql_ops={"description_embedding": "vector_cosine_ops"},
+            ),
+            Index(
+                "idx_agent_embeddings_cap_hnsw",
+                "capability_embedding",
+                postgresql_using="hnsw",
+                postgresql_with={"m": settings.hnsw_m, "ef_construction": settings.hnsw_ef_construction},
+                postgresql_ops={"capability_embedding": "vector_cosine_ops"},
+            ),
+            Index("idx_agent_embeddings_agentid_model", "agent_id", "model_name"),
+            Index("idx_agent_embeddings_agentid_created", "agent_id", "created_at"),
+        )
+    else:
+        __table_args__ = (
+            Index("idx_agent_embeddings_agentid_model", "agent_id", "model_name"),
+            Index("idx_agent_embeddings_agentid_created", "agent_id", "created_at"),
+        )
+
+    def __repr__(self) -> str:
+        return f"<AgentEmbedding(id={self.id}, agent_id={self.agent_id}, agent_name={self.agent_name})>"
+
+
 class Resource(Base):
     """
     ORM model for a registered Resource.
@@ -4767,6 +4967,7 @@ class A2AAgent(Base):
     servers: Mapped[List["Server"]] = relationship("Server", secondary=server_a2a_association, back_populates="a2a_agents")
     tool: Mapped[Optional["Tool"]] = relationship("Tool", foreign_keys=[tool_id])
     metrics: Mapped[List["A2AAgentMetric"]] = relationship("A2AAgentMetric", back_populates="a2a_agent", cascade="all, delete-orphan")
+    embeddings: Mapped[List["AgentEmbedding"]] = relationship("AgentEmbedding", back_populates="agent", cascade="all, delete-orphan")
     __table_args__ = (
         UniqueConstraint("team_id", "owner_email", "slug", name="uq_team_owner_slug_a2a_agent"),
         Index("idx_a2a_agents_created_at_id", "created_at", "id"),

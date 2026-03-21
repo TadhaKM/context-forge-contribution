@@ -26,6 +26,8 @@ from sqlalchemy.orm import Session
 # First-Party
 from mcpgateway.db import get_db
 from mcpgateway.meta_server.schemas import (
+    DelegateTaskRequest,
+    DelegateTaskResponse,
     DescribeToolRequest,
     DescribeToolResponse,
     ExecuteToolRequest,
@@ -36,6 +38,10 @@ from mcpgateway.meta_server.schemas import (
     GetToolCategoriesResponse,
     ListToolsRequest,
     ListToolsResponse,
+    OrchestrateRequest,
+    OrchestrateResponse,
+    SearchAgentsRequest,
+    SearchAgentsResponse,
     SearchToolsRequest,
     SearchToolsResponse,
 )
@@ -198,6 +204,11 @@ async def search_tools(
             except json.JSONDecodeError:
                 logger.warning(f"Invalid X-Scope header: {x_scope}")
         
+        # Pass user email for collaborative filtering (if enabled)
+        user_email = current_user_ctx.get("email")
+        if user_email:
+            arguments["user_email"] = user_email
+        
         # Call the service handler
         result = await meta_service._search_tools(arguments)
         return SearchToolsResponse(**result)
@@ -315,11 +326,104 @@ async def get_tool_categories(
     """
     try:
         meta_service = get_meta_server_service()
-        
+
         # Call the service handler
         arguments = req.model_dump()
         result = await meta_service._get_tool_categories(arguments)
         return GetToolCategoriesResponse(**result)
     except Exception as e:
         logger.error(f"Error getting tool categories: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
+
+
+@router.post("/search_agents", response_model=SearchAgentsResponse)
+async def search_agents(
+    req: SearchAgentsRequest,
+    request: Request,
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+) -> SearchAgentsResponse:
+    """Search for A2A agents using semantic similarity.
+
+    Args:
+        req: Agent search request parameters
+        request: FastAPI request object
+        current_user_ctx: Current user context with permissions
+        db: Database session
+
+    Returns:
+        SearchAgentsResponse: Ranked agent search results
+
+    Raises:
+        HTTPException: If search fails
+    """
+    try:
+        meta_service = get_meta_server_service()
+        arguments = req.model_dump()
+        result = await meta_service._search_agents(arguments)
+        return SearchAgentsResponse(**result)
+    except Exception as e:
+        logger.error(f"Error searching agents: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
+
+
+@router.post("/delegate_task", response_model=DelegateTaskResponse)
+async def delegate_task(
+    req: DelegateTaskRequest,
+    request: Request,
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+) -> DelegateTaskResponse:
+    """Delegate a task to a specific A2A agent.
+
+    Args:
+        req: Delegation request parameters
+        request: FastAPI request object
+        current_user_ctx: Current user context with permissions
+        db: Database session
+
+    Returns:
+        DelegateTaskResponse: Delegation result
+
+    Raises:
+        HTTPException: If delegation fails
+    """
+    try:
+        meta_service = get_meta_server_service()
+        arguments = req.model_dump()
+        result = await meta_service._delegate_task(arguments)
+        return DelegateTaskResponse(**result)
+    except Exception as e:
+        logger.error(f"Error delegating task: {e}")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
+
+
+@router.post("/orchestrate_agents", response_model=OrchestrateResponse)
+async def orchestrate_agents(
+    req: OrchestrateRequest,
+    request: Request,
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+    db: Session = Depends(get_db),
+) -> OrchestrateResponse:
+    """Execute a multi-agent workflow.
+
+    Args:
+        req: Orchestration request parameters
+        request: FastAPI request object
+        current_user_ctx: Current user context with permissions
+        db: Database session
+
+    Returns:
+        OrchestrateResponse: Orchestration result
+
+    Raises:
+        HTTPException: If orchestration fails
+    """
+    try:
+        meta_service = get_meta_server_service()
+        arguments = req.model_dump()
+        result = await meta_service._orchestrate_agents(arguments)
+        return OrchestrateResponse(**result)
+    except Exception as e:
+        logger.error(f"Error orchestrating agents: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Internal server error")
