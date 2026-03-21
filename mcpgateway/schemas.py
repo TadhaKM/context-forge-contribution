@@ -8201,9 +8201,11 @@ class DynamicCatalogResponse(BaseModelWithConfigDict):
         description="UTC timestamp when the catalog evaluation was performed",
     )
 
-# --- Conversational Discovery Schemas ---
+# ============================================================================
+# Conversational Discovery Schemas
+# ============================================================================
 
-class ConversationMessageRequest(BaseModelWithConfigDict) :
+class ConversationMessageRequest(BaseModelWithConfigDict):
     """
     Request model for conversational tool discovery.
 
@@ -8213,11 +8215,11 @@ class ConversationMessageRequest(BaseModelWithConfigDict) :
         >>> ConversationMessageRequest(
         ...     message = "Find tools for JWT validation"
         ... )
-        >>> ConversationMessageRequest (
-        ... session_id = "abc123",
-        ... message = "Show similar tools",
-        ... include_suggestions = True,
-        ... max_resultes = 5
+        >>> ConversationMessageRequest(
+        ...     session_id = "abc123",
+        ...     message = "Show similar tools",
+        ...     include_suggestions = True,
+        ...     max_results = 5
         ... )
     """
 
@@ -8232,7 +8234,7 @@ class ConversationMessageRequest(BaseModelWithConfigDict) :
     )
     
     include_suggestions: bool = Field(
-        default = Ture,
+        default = True,
         description = "Whether to return follow-up suggestions",
     )
 
@@ -8269,11 +8271,6 @@ class ConversationTurnOut(BaseModelWithConfigDict):
     )
 
     resolved_tool_names: List[str] = Field(
-        ...
-        description = "Tool names surfaced in this turn (empty for user turns)",
-    )
-
-    timestamp: datetime = Field(
         ...,
         description = "Tool names surfaced in this turn (empty for user turns)",
     )
@@ -8285,7 +8282,7 @@ class ConversationTurnOut(BaseModelWithConfigDict):
 
 class ConversationMessageResponse(BaseModelWithConfigDict):
     """
-    Response model fro conversational tool discovery/
+    Response model for conversational tool discovery.
 
     Returned after processing a user message.
 
