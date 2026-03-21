@@ -359,6 +359,22 @@ def main() -> None:  # noqa: D401 - imperative mood is fine here
                 db.close()
             return
 
+        if cmd == "--reindex-agent-embeddings":
+            # Standard
+            import asyncio  # pylint: disable=import-outside-toplevel
+
+            # First-Party
+            from mcpgateway.db import SessionLocal  # pylint: disable=import-outside-toplevel
+            from mcpgateway.services.agent_embedding_service import reindex_all_agents  # pylint: disable=import-outside-toplevel
+
+            db = SessionLocal()
+            try:
+                result = asyncio.run(reindex_all_agents(db))
+                print(f"Agent reindexing complete: {result['succeeded']} succeeded, {result['failed']} failed out of {result['total']} agents")
+            finally:
+                db.close()
+            return
+
     # Discard the program name and inspect the rest.
     user_args = sys.argv[1:]
     uvicorn_argv = _insert_defaults(user_args)

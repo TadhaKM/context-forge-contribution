@@ -1037,6 +1037,26 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         if settings.sso_enabled:
             await attempt_to_bootstrap_sso_providers()
 
+        # Re-index A2A agent embeddings on startup if configured
+        if settings.a2a_discovery_enabled and settings.a2a_agent_reindex_on_startup:
+            try:
+                from mcpgateway.db import SessionLocal  # pylint: disable=import-outside-toplevel
+                from mcpgateway.services.agent_embedding_service import reindex_all_agents  # pylint: disable=import-outside-toplevel
+
+                db = SessionLocal()
+                try:
+                    result = await reindex_all_agents(db)
+                    logger.info(
+                        "A2A agent embedding reindex complete: %d succeeded, %d failed out of %d total",
+                        result["succeeded"],
+                        result["failed"],
+                        result["total"],
+                    )
+                finally:
+                    db.close()
+            except Exception:
+                logger.exception("A2A agent embedding reindex on startup failed (non-critical)")
+
         logger.info("All services initialized successfully")
 
         # Start cache invalidation subscriber for cross-worker cache synchronization
