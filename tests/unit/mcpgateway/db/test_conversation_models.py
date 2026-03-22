@@ -23,29 +23,29 @@ import pytest
 from mcpgateway.db import ConversationSession, ConversationTurn, utc_now
 
 
-def test_create_conversation_session(db_session):
+def test_create_conversation_session(test_db):
     """Test that a ConversationSession can be created and persisted."""
     session = ConversationSession(
         user_email="test@example.com",
         expires_at=utc_now() + timedelta(hours=1),
     )
 
-    db_session.add(session)
-    db_session.commit()
+    test_db.add(session)
+    test_db.commit()
 
     assert session.session_id is not None
     assert isinstance(session.session_id, str)
     assert session.user_email == "test@example.com"
 
 
-def test_create_conversation_turn(db_session):
+def test_create_conversation_turn(test_db):
     """Test that a ConversationTurn can be created and linked to a session."""
     session = ConversationSession(
         user_email="test@example.com",
         expires_at=utc_now() + timedelta(hours=1),
     )
-    db_session.add(session)
-    db_session.commit()
+    test_db.add(session)
+    test_db.commit()
 
     turn = ConversationTurn(
         session_id=session.session_id,
@@ -53,8 +53,8 @@ def test_create_conversation_turn(db_session):
         message="Hello",
     )
 
-    db_session.add(turn)
-    db_session.commit()
+    test_db.add(turn)
+    test_db.commit()
 
     assert turn.id is not None
     assert turn.session_id == session.session_id
@@ -62,7 +62,7 @@ def test_create_conversation_turn(db_session):
     assert turn.message == "Hello"
 
 
-def test_session_turn_relationship(db_session):
+def test_session_turn_relationship(test_db):
     """Test that turns are correctly associated with a session."""
     session = ConversationSession(
         user_email="test@example.com",
@@ -74,17 +74,17 @@ def test_session_turn_relationship(db_session):
 
     session.turns.extend([turn1, turn2])
 
-    db_session.add(session)
-    db_session.commit()
+    test_db.add(session)
+    test_db.commit()
 
-    db_session.refresh(session)
+    test_db.refresh(session)
 
     assert len(session.turns) == 2
     assert session.turns[0].message == "Hi"
     assert session.turns[1].message == "Hello!"
 
 
-def test_cascade_delete(db_session):
+def test_cascade_delete(test_db):
     """Test that deleting a session deletes its turns (cascade)."""
     session = ConversationSession(
         user_email="test@example.com",
@@ -94,15 +94,15 @@ def test_cascade_delete(db_session):
     turn = ConversationTurn(role="user", message="Hello")
     session.turns.append(turn)
 
-    db_session.add(session)
-    db_session.commit()
+    test_db.add(session)
+    test_db.commit()
 
     turn_id = turn.id
 
-    db_session.delete(session)
-    db_session.commit()
+    test_db.delete(session)
+    test_db.commit()
 
-    deleted_turn = db_session.get(ConversationTurn, turn_id)
+    deleted_turn = test_db.get(ConversationTurn, turn_id)
     assert deleted_turn is None
 
 
