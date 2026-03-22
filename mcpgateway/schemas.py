@@ -24,7 +24,6 @@ import base64
 from datetime import datetime, timezone
 from enum import Enum
 import logging
-from pyclbr import Class
 import re
 from typing import Any, Dict, List, Literal, Optional, Pattern, Self, Union
 from urllib.parse import urlparse
@@ -8236,10 +8235,10 @@ class ConversationMessageRequest(BaseModelWithConfigDict):
     Represents a single user message sent to the discovery system. If session_id is omitted, a new session will be created.
 
     Examples:
-        >>> ConversationMessageRequest(
+        >>> _ = ConversationMessageRequest(
         ...     message = "Find tools for JWT validation"
         ... )
-        >>> ConversationMessageRequest(
+        >>> _ = ConversationMessageRequest(
         ...     session_id = "abc123",
         ...     message = "Show similar tools",
         ...     include_suggestions = True,
@@ -8276,7 +8275,7 @@ class ConversationTurnOut(BaseModelWithConfigDict):
     Used for conversation history tracking.
 
     Examples:
-        >>> ConversationTurnOut(
+        >>> _ = ConversationTurnOut(
         ...     role = "assistant",
         ...     message = "Here are JWT tools",
         ...     resolved_tool_names = ["jwt_validator"],
@@ -8311,7 +8310,7 @@ class ConversationMessageResponse(BaseModelWithConfigDict):
     Returned after processing a user message.
 
     Examples:
-        >>> ConversationMessageResponse(
+        >>> _ = ConversationMessageResponse(
         ...     session_id = "abc123",
         ...     tools = [{"name": "jwt_validator"}],
         ...     suggestions = ["Show similar tools"],
@@ -8350,7 +8349,7 @@ class ConversationHistoryResponse(BaseModelWithConfigDict):
     Response model for retrieving conversation history
 
     Examples:
-        >>> ConversationHistoryResponse(
+        >>> _ = ConversationHistoryResponse(
         ...     session_id = "abc123",
         ...     turns = [],
         ...     created_at = datetime.utcnow(),
@@ -8383,7 +8382,7 @@ class ConversationDeleteResponse(BaseModelWithConfigDict):
     Response model for deleting a conversation session.
 
     Examples:
-        >>> ConversationDeleteResponse(
+        >>> _ = ConversationDeleteResponse(
         ...     session_id="abc123",
         ...     deleted=True
         ... )
