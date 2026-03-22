@@ -7930,6 +7930,195 @@ class RecommendationRequest(BaseModelWithConfigDict):
     limit: int = Field(default=10, ge=1, le=50, description="Maximum number of recommendations to return")
 
 
+# --- Tool Deprecation Schemas ---
+
+
+class DeprecationReplacement(BaseModelWithConfigDict):
+    """A single replacement tool entry within a deprecation record.
+
+    Examples:
+        >>> r = DeprecationReplacement(tool_id="abc", compatibility="full", migration_complexity="low")
+        >>> r.compatibility
+        'full'
+    """
+
+    tool_id: str = Field(..., description="ID of the replacement tool")
+    compatibility: str = Field(default="partial", description="Compatibility level: 'full', 'partial', or 'none'")
+    migration_complexity: str = Field(default="medium", description="Migration effort: 'low', 'medium', or 'high'")
+    missing_features: List[str] = Field(default_factory=list, description="Features present in old tool but absent in replacement")
+
+
+class BreakingChange(BaseModelWithConfigDict):
+    """Description of a breaking change introduced by a deprecation.
+
+    Examples:
+        >>> bc = BreakingChange(description="Binary support removed", workaround="Use binary-file-reader tool")
+        >>> bc.description
+        'Binary support removed'
+    """
+
+    description: str = Field(..., description="What changed and why it breaks existing usage")
+    workaround: Optional[str] = Field(default=None, description="Suggested workaround for affected users")
+
+
+class ToolDeprecationCreate(BaseModelWithConfigDict):
+    """Request body for deprecating a tool.
+
+    Examples:
+        >>> req = ToolDeprecationCreate(reason="Replaced by secure-file-reader")
+        >>> req.enforcement
+        'warn'
+    """
+
+    reason: str = Field(..., description="Human-readable reason for the deprecation")
+    sunset_at: Optional[datetime] = Field(default=None, description="Date when the tool will be blocked (sunset)")
+    removal_at: Optional[datetime] = Field(default=None, description="Date when the tool will be fully removed")
+    replacements: List[DeprecationReplacement] = Field(default_factory=list, description="Explicitly declared replacement tools")
+    parameter_mapping: Optional[Dict[str, Dict[str, str]]] = Field(
+        default=None,
+        description="Per-replacement parameter mapping: {replacement_tool_id: {old_param: new_param}}",
+    )
+    breaking_changes: List[BreakingChange] = Field(default_factory=list, description="List of breaking changes")
+    enforcement: str = Field(default="warn", description="Enforcement mode: 'warn', 'block', or 'log'")
+
+
+class ToolDeprecationRead(BaseModelWithConfigDict):
+    """Response schema describing a tool's deprecation record.
+
+    Examples:
+        >>> from datetime import datetime, timezone
+        >>> r = ToolDeprecationRead(
+        ...     tool_id="abc", tool_name="old-tool", status="deprecated",
+        ...     deprecated_at=datetime(2026, 1, 1, tzinfo=timezone.utc), reason="Replaced",
+        ...     enforcement="warn",
+        ... )
+        >>> r.status
+        'deprecated'
+    """
+
+    tool_id: str = Field(..., description="ID of the deprecated tool")
+    tool_name: str = Field(..., description="Name of the deprecated tool")
+    status: str = Field(..., description="Current lifecycle status: 'deprecated', 'sunset', or 'removed'")
+    deprecated_at: datetime = Field(..., description="Timestamp when the tool was deprecated")
+    sunset_at: Optional[datetime] = Field(default=None, description="Timestamp when tool becomes blocked")
+    removal_at: Optional[datetime] = Field(default=None, description="Timestamp when tool is fully removed")
+    reason: str = Field(..., description="Reason for deprecation")
+    deprecated_by: Optional[str] = Field(default=None, description="User who deprecated the tool")
+    replacements: List[DeprecationReplacement] = Field(default_factory=list, description="Replacement tool entries")
+    parameter_mapping: Optional[Dict[str, Dict[str, str]]] = Field(default=None, description="Parameter migration mappings")
+    migration_guide: Optional[str] = Field(default=None, description="LLM-generated or manual migration guide")
+    breaking_changes: List[BreakingChange] = Field(default_factory=list, description="Breaking changes introduced by this deprecation")
+    enforcement: str = Field(..., description="Current enforcement mode")
+
+
+class ReplacementCandidate(BaseModelWithConfigDict):
+    """A candidate replacement tool with compatibility scoring.
+
+    Examples:
+        >>> c = ReplacementCandidate(
+        ...     tool_id="xyz", tool_name="new-tool", similarity_score=0.9,
+        ...     compatibility_score=0.8, source="semantic",
+        ... )
+        >>> c.source
+        'semantic'
+    """
+
+    tool_id: str = Field(..., description="ID of the candidate tool")
+    tool_name: str = Field(..., description="Name of the candidate tool")
+    description: Optional[str] = Field(default=None, description="Tool description")
+    similarity_score: float = Field(..., ge=0.0, le=1.0, description="Semantic similarity to the deprecated tool")
+    compatibility_score: float = Field(..., ge=0.0, le=1.0, description="Parameter schema compatibility score")
+    source: str = Field(..., description="How the replacement was found: 'explicit' or 'semantic'")
+    parameter_mapping: Dict[str, str] = Field(default_factory=dict, description="Direct old→new parameter name mappings")
+    missing_features: List[str] = Field(default_factory=list, description="Parameters in old tool not present in replacement")
+
+
+class MigrationGuide(BaseModelWithConfigDict):
+    """A migration guide from a deprecated tool to a replacement.
+
+    Examples:
+        >>> g = MigrationGuide(
+        ...     deprecated_tool_id="old", replacement_tool_id="new",
+        ...     content="Replace file_path with path."
+        ... )
+        >>> g.replacement_tool_id
+        'new'
+    """
+
+    deprecated_tool_id: str = Field(..., description="ID of the deprecated tool")
+    replacement_tool_id: str = Field(..., description="ID of the replacement tool")
+    content: str = Field(..., description="Migration guide text")
+    examples: List[Dict[str, Any]] = Field(default_factory=list, description="Before/after code examples")
+    parameter_mapping: Dict[str, str] = Field(default_factory=dict, description="Parameter name mapping used in the guide")
+
+
+class ToolCallRewriteRequest(BaseModelWithConfigDict):
+    """A tool invocation to be rewritten from deprecated to replacement.
+
+    Examples:
+        >>> req = ToolCallRewriteRequest(tool_id="old-tool", args={"file_path": "/tmp/f.txt"})
+        >>> req.args
+        {'file_path': '/tmp/f.txt'}
+    """
+
+    tool_id: str = Field(..., description="ID or name of the deprecated tool being called")
+    args: Dict[str, Any] = Field(default_factory=dict, description="Arguments passed to the deprecated tool")
+
+
+class ToolCallRewriteResult(BaseModelWithConfigDict):
+    """Result of attempting to rewrite a deprecated tool call.
+
+    Examples:
+        >>> orig = ToolCallRewriteRequest(tool_id="old", args={})
+        >>> res = ToolCallRewriteResult(original=orig, rewritten=None, complete=False, status="incomplete")
+        >>> res.complete
+        False
+    """
+
+    original: ToolCallRewriteRequest = Field(..., description="The original (deprecated) tool call")
+    rewritten: Optional[ToolCallRewriteRequest] = Field(default=None, description="Rewritten call targeting the replacement tool")
+    complete: bool = Field(..., description="True if all parameters were successfully mapped")
+    unmapped_params: List[str] = Field(default_factory=list, description="Parameters that could not be automatically mapped")
+    warnings: List[str] = Field(default_factory=list, description="Non-fatal warnings about the rewrite")
+    status: str = Field(..., description="Outcome: 'success', 'incomplete', or 'preview'")
+
+
+class DeprecationImpact(BaseModelWithConfigDict):
+    """Impact analysis for deprecating a tool.
+
+    Examples:
+        >>> imp = DeprecationImpact(
+        ...     tool_id="abc", tool_name="old-tool",
+        ...     invocations_last_30d=42, affected_user_count=3,
+        ...     affected_users=["u1", "u2", "u3"], risk_level="low",
+        ... )
+        >>> imp.risk_level
+        'low'
+    """
+
+    tool_id: str = Field(..., description="ID of the tool")
+    tool_name: str = Field(..., description="Name of the tool")
+    invocations_last_30d: int = Field(..., ge=0, description="Number of invocations in the last 30 days")
+    affected_user_count: int = Field(..., ge=0, description="Number of distinct users who invoked the tool")
+    affected_users: List[str] = Field(default_factory=list, description="List of affected user IDs")
+    risk_level: str = Field(..., description="Estimated deprecation risk: 'low', 'medium', or 'high'")
+    recommended_replacements: List[ReplacementCandidate] = Field(default_factory=list, description="Top replacement candidates")
+
+
+class ExtendSunsetRequest(BaseModelWithConfigDict):
+    """Request body to extend the sunset date for a deprecated tool.
+
+    Examples:
+        >>> from datetime import datetime, timezone
+        >>> req = ExtendSunsetRequest(new_sunset_at=datetime(2027, 1, 1, tzinfo=timezone.utc))
+        >>> req.reason is None
+        True
+    """
+
+    new_sunset_at: datetime = Field(..., description="New sunset date (must be in the future)")
+    reason: Optional[str] = Field(default=None, description="Optional reason for extending the sunset")
+
+
 # --- Dynamic Server Schemas ---
 
 
