@@ -2,12 +2,16 @@
 """add agent_embeddings table for A2A semantic discovery
 
 Revision ID: a1b2c3d4e5f6
-Revises: 318935c50562, 3c3bf8d7e868
+Revises: 318935c50562, 3c3bf8d7e868, f2a3b4c5d6e7
 Create Date: 2026-03-20
 
 Adds the agent_embeddings table to support semantic discovery of A2A agents.
 Stores description and capability embeddings per agent with HNSW indexes
 for fast cosine-similarity search on PostgreSQL (pgvector).
+
+Also merges heads: 318935c50562 (user_id metrics), 3c3bf8d7e868
+(interaction_type/context_hash), and f2a3b4c5d6e7 (dynamic servers +
+grant source) into a single head.
 """
 
 from typing import Sequence, Union
@@ -16,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "a1b2c3d4e5f6"
-down_revision: Union[str, Sequence[str], None] = ("318935c50562", "3c3bf8d7e868")
+down_revision: Union[str, Sequence[str], None] = ("318935c50562", "3c3bf8d7e868", "f2a3b4c5d6e7")
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
