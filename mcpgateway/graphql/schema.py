@@ -1,0 +1,617 @@
+# -*- coding: utf-8 -*-
+# flake8: noqa: DAR101,DAR201
+"""Location: ./mcpgateway/graphql/schema.py
+Copyright 2025
+SPDX-License-Identifier: Apache-2.0
+
+GraphQL schema bootstrap for tool discovery.
+
+This module keeps imports runtime-safe for environments where Strawberry is not
+installed yet, while still exposing a real resolver-backed schema when the
+GraphQL extra is present.
+"""
+
+# Standard
+import importlib
+import importlib.util
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Sequence
+
+# First-Party
+from mcpgateway.config import settings
+
+GRAPHQL_AVAILABLE = importlib.util.find_spec("strawberry") is not None
+
+
+def _resolve_service_result(result: Any) -> tuple[List[Any], Optional[str]]:
+    """Normalize service pagination return shape into `(items, next_cursor)`.
+
+    Args:
+        result: Service return value (tuple or page dict).
+
+    Returns:
+        tuple[List[Any], Optional[str]]: Items and next cursor when available.
+    """
+    if isinstance(result, tuple) and len(result) == 2:
+        items, next_cursor = result
+        return list(items), next_cursor
+
+    if isinstance(result, dict):
+        items = result.get("data", [])
+        links = result.get("links", {})
+        next_cursor = links.get("next") if isinstance(links, dict) else None
+        return list(items), next_cursor
+
+    return ([], None)
+
+
+def _safe_capabilities(tags: Any) -> List[str]:
+    """Convert mixed tag payload formats into capability names.
+
+    Args:
+        tags: Tags as list[str], list[dict], or None.
+
+    Returns:
+        List[str]: Normalized capability names.
+    """
+    if not tags:
+        return []
+
+    capabilities: List[str] = []
+    for tag in tags:
+        if isinstance(tag, str):
+            capabilities.append(tag)
+        elif isinstance(tag, dict):
+            value = tag.get("name") or tag.get("id") or tag.get("label")
+            if value:
+                capabilities.append(str(value))
+    return capabilities
+
+
+def _to_datetime(value: Any) -> datetime:
+    """Convert nullable datetime-like values into a safe datetime.
+
+    Args:
+        value: datetime-like value.
+
+    Returns:
+        datetime: Parsed datetime or UTC now fallback.
+    """
+    if isinstance(value, datetime):
+        return value
+    return datetime.now(timezone.utc)
+
+
+def _to_server_node(server_obj: Any, server_type: Any) -> Any:
+    """Map gateway object to GraphQL Server node.
+
+    Args:
+        server_obj: GatewayRead-like object.
+        server_type: Runtime GraphQL `Server` type.
+
+    Returns:
+        Any: GraphQL Server instance.
+    """
+    enabled = bool(getattr(server_obj, "enabled", True))
+    return server_type(
+        id=str(getattr(server_obj, "id", "")),
+        name=str(getattr(server_obj, "name", "")),
+        url=str(getattr(server_obj, "url", "")),
+        description=getattr(server_obj, "description", None),
+        status="ACTIVE" if enabled else "INACTIVE",
+    )
+
+
+def _map_tool(item: Any, tool_type: Any, server_type: Any, tool_stats_type: Any) -> Any:
+    """Map ToolRead-like object into GraphQL Tool node.
+
+    Args:
+        item: ToolRead-like object.
+        tool_type: Runtime GraphQL `Tool` type.
+        server_type: Runtime GraphQL `Server` type.
+        tool_stats_type: Runtime GraphQL `ToolStats` type.
+
+    Returns:
+        Any: GraphQL Tool instance.
+    """
+    server = server_type(
+        id=str(getattr(item, "gateway_id", "") or ""),
+        name=str(getattr(item, "gateway_slug", "") or "unknown"),
+        url=str(getattr(item, "url", "") or ""),
+        description=None,
+        status="ACTIVE" if bool(getattr(item, "reachable", True)) else "UNREACHABLE",
+    )
+    execution_count = getattr(item, "execution_count", None)
+    stats = tool_stats_type(execution_count=int(execution_count)) if execution_count is not None else None
+    return tool_type(
+        name=str(getattr(item, "name", "")),
+        description=str(getattr(item, "description", "") or ""),
+        input_schema=getattr(item, "input_schema", {}) or {},
+        server=server,
+        capabilities=_safe_capabilities(getattr(item, "tags", [])),
+        resources=[],
+        version=str(getattr(item, "version", "")) if getattr(item, "version", None) else None,
+        deprecated=not bool(getattr(item, "enabled", True)),
+        deprecation_notice=None,
+        stats=stats,
+        updated_at=_to_datetime(getattr(item, "updated_at", None)),
+    )
+
+
+def _map_resource(item: Any, resource_type: Any) -> Any:
+    """Map ResourceRead-like object into GraphQL Resource node.
+
+    Args:
+        item: ResourceRead-like object.
+        resource_type: Runtime GraphQL `Resource` type.
+
+    Returns:
+        Any: GraphQL Resource instance.
+    """
+    return resource_type(
+        uri=str(getattr(item, "uri", "")),
+        mime_type=getattr(item, "mime_type", None),
+        metadata=getattr(item, "meta", None),
+        name=getattr(item, "name", None),
+        description=getattr(item, "description", None),
+        size=getattr(item, "size", None),
+        last_modified=_to_datetime(getattr(item, "updated_at", None)),
+    )
+
+
+def _map_prompt(item: Any, prompt_type: Any, prompt_arg_type: Any) -> Any:
+    """Map PromptRead-like object into GraphQL Prompt node.
+
+    Args:
+        item: PromptRead-like object.
+        prompt_type: Runtime GraphQL `Prompt` type.
+        prompt_arg_type: Runtime GraphQL `PromptArgument` type.
+
+    Returns:
+        Any: GraphQL Prompt instance.
+    """
+    arguments: List[Any] = []
+    for argument in getattr(item, "arguments", []) or []:
+        arguments.append(
+            prompt_arg_type(
+                name=str(getattr(argument, "name", "")),
+                description=getattr(argument, "description", None),
+                type=str(getattr(argument, "type", "string")),
+                required=bool(getattr(argument, "required", False)),
+                default=getattr(argument, "default", None),
+            )
+        )
+
+    return prompt_type(
+        name=str(getattr(item, "name", "")),
+        description=str(getattr(item, "description", "") or ""),
+        arguments=arguments,
+        template=str(getattr(item, "template", "")),
+        output_format=None,
+    )
+
+
+def build_schema() -> Optional[Any]:
+    """Build and return a GraphQL schema when Strawberry is available.
+
+    Returns:
+        Optional[Any]: A Strawberry schema instance when available, otherwise `None`.
+    """
+    if not GRAPHQL_AVAILABLE:
+        return None
+
+    strawberry = importlib.import_module("strawberry")
+    scalars_module = importlib.import_module("strawberry.scalars")
+    JSON = getattr(scalars_module, "JSON")
+
+    @strawberry.enum
+    class ToolOrderBy:
+        """Tool ordering options."""
+
+        NAME_ASC = "NAME_ASC"
+        NAME_DESC = "NAME_DESC"
+        UPDATED_ASC = "UPDATED_ASC"
+        UPDATED_DESC = "UPDATED_DESC"
+        POPULARITY_DESC = "POPULARITY_DESC"
+
+    @strawberry.enum
+    class SearchableType:
+        """Entity types for search."""
+
+        TOOL = "TOOL"
+        RESOURCE = "RESOURCE"
+        PROMPT = "PROMPT"
+
+    @strawberry.input
+    class ToolFilterInput:
+        """Tool query filter input."""
+
+        server_id: Optional[str] = strawberry.field(default=None, name="serverId")
+        capabilities: Optional[List[str]] = None
+        search: Optional[str] = None
+        include_deprecated: bool = strawberry.field(default=False, name="includeDeprecated")
+
+    @strawberry.input
+    class ResourceFilterInput:
+        """Resource query filter input."""
+
+        search: Optional[str] = None
+
+    @strawberry.input
+    class PromptFilterInput:
+        """Prompt query filter input."""
+
+        search: Optional[str] = None
+
+    @strawberry.type
+    class PageInfo:
+        """Cursor page metadata."""
+
+        has_next_page: bool = strawberry.field(name="hasNextPage")
+        end_cursor: Optional[str] = strawberry.field(name="endCursor", default=None)
+
+    @strawberry.type
+    class Server:
+        """Server node."""
+
+        id: str
+        name: str
+        url: str
+        description: Optional[str]
+        status: str
+
+    @strawberry.type
+    class ToolStats:
+        """Tool stats node."""
+
+        execution_count: int = strawberry.field(name="executionCount")
+
+    @strawberry.type
+    class Resource:
+        """Resource node."""
+
+        uri: str
+        mime_type: Optional[str] = strawberry.field(name="mimeType", default=None)
+        metadata: Optional[JSON] = None
+        name: Optional[str] = None
+        description: Optional[str] = None
+        size: Optional[int] = None
+        last_modified: Optional[datetime] = strawberry.field(name="lastModified", default=None)
+
+    @strawberry.type
+    class PromptArgument:
+        """Prompt argument node."""
+
+        name: str
+        description: Optional[str]
+        type: str
+        required: bool
+        default: Optional[str]
+
+    @strawberry.type
+    class Prompt:
+        """Prompt node."""
+
+        name: str
+        description: str
+        arguments: List[PromptArgument]
+        template: str
+        output_format: Optional[str] = strawberry.field(name="outputFormat", default=None)
+
+    @strawberry.type
+    class Tool:
+        """Tool node."""
+
+        name: str
+        description: str
+        input_schema: JSON = strawberry.field(name="inputSchema")
+        server: Server
+        capabilities: List[str]
+        resources: List[Resource]
+        version: Optional[str] = None
+        deprecated: bool = False
+        deprecation_notice: Optional[str] = strawberry.field(name="deprecationNotice", default=None)
+        stats: Optional[ToolStats] = None
+        updated_at: datetime = strawberry.field(name="updatedAt")
+
+    SearchResult = strawberry.union("SearchResult", (Tool, Resource, Prompt))
+
+    @strawberry.type
+    class SearchFacets:
+        """Search facet counts."""
+
+        tools: int
+        resources: int
+        prompts: int
+
+    @strawberry.type
+    class SearchResults:
+        """Search result payload."""
+
+        items: List[SearchResult]
+        facets: SearchFacets
+        total_count: int = strawberry.field(name="totalCount")
+
+    @strawberry.type
+    class ToolEdge:
+        """Tool edge."""
+
+        node: Tool
+        cursor: str
+
+    @strawberry.type
+    class ToolConnection:
+        """Tool connection."""
+
+        edges: List[ToolEdge]
+        page_info: PageInfo = strawberry.field(name="pageInfo")
+        total_count: int = strawberry.field(name="totalCount")
+
+    @strawberry.type
+    class ResourceEdge:
+        """Resource edge."""
+
+        node: Resource
+        cursor: str
+
+    @strawberry.type
+    class ResourceConnection:
+        """Resource connection."""
+
+        edges: List[ResourceEdge]
+        page_info: PageInfo = strawberry.field(name="pageInfo")
+        total_count: int = strawberry.field(name="totalCount")
+
+    @strawberry.type
+    class PromptEdge:
+        """Prompt edge."""
+
+        node: Prompt
+        cursor: str
+
+    @strawberry.type
+    class PromptConnection:
+        """Prompt connection."""
+
+        edges: List[PromptEdge]
+        page_info: PageInfo = strawberry.field(name="pageInfo")
+        total_count: int = strawberry.field(name="totalCount")
+
+    @strawberry.type
+    class CapabilityFeatures:
+        """Capability feature flags."""
+
+        tools: bool
+        resources: bool
+        prompts: bool
+        subscriptions: bool
+        search: bool
+        batch_queries: bool = strawberry.field(name="batchQueries")
+
+    @strawberry.type
+    class APIVersions:
+        """API versions."""
+
+        graphql: str
+        rest: str
+        jsonrpc: str
+
+    @strawberry.type
+    class Capabilities:
+        """Capabilities payload."""
+
+        protocol_versions: List[str] = strawberry.field(name="protocolVersions")
+        features: CapabilityFeatures
+        api_versions: APIVersions = strawberry.field(name="apiVersions")
+
+    @strawberry.type
+    class Query:
+        """GraphQL root query type."""
+
+        @strawberry.field
+        async def tools(
+            self,
+            info: Any,
+            filter: Optional[ToolFilterInput] = None,
+            first: Optional[int] = 20,
+            after: Optional[str] = None,
+            order_by: Optional[ToolOrderBy] = None,
+        ) -> ToolConnection:
+            """Resolve paginated tools."""
+            del order_by
+            context: Dict[str, Any] = info.context
+            tool_service = context["tool_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            items_raw, next_cursor = _resolve_service_result(
+                await tool_service.list_tools(
+                    db=db,
+                    cursor=after,
+                    limit=first,
+                    token_teams=token_teams,
+                    include_inactive=False,
+                )
+            )
+
+            nodes = [_map_tool(item, Tool, Server, ToolStats) for item in items_raw]
+
+            if filter:
+                if filter.server_id:
+                    nodes = [node for node in nodes if node.server.id == filter.server_id]
+                if filter.capabilities:
+                    required = {value.lower() for value in filter.capabilities}
+                    nodes = [node for node in nodes if required.issubset({cap.lower() for cap in node.capabilities})]
+                if filter.search:
+                    needle = filter.search.lower()
+                    nodes = [node for node in nodes if needle in node.name.lower() or needle in node.description.lower()]
+                if not filter.include_deprecated:
+                    nodes = [node for node in nodes if not node.deprecated]
+
+            edges = [ToolEdge(node=node, cursor=node.name) for node in nodes]
+            return ToolConnection(
+                edges=edges,
+                page_info=PageInfo(has_next_page=next_cursor is not None, end_cursor=next_cursor),
+                total_count=len(edges),
+            )
+
+        @strawberry.field
+        async def tool(self, info: Any, name: str, server_id: Optional[str] = strawberry.field(default=None, name="serverId")) -> Optional[Tool]:
+            """Resolve a specific tool by name and optional server."""
+            context: Dict[str, Any] = info.context
+            tool_service = context["tool_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            if server_id:
+                items_raw = await tool_service.list_server_tools(db=db, server_id=server_id, token_teams=token_teams)
+            else:
+                items_raw, _ = _resolve_service_result(await tool_service.list_tools(db=db, limit=200, token_teams=token_teams))
+
+            for item in items_raw:
+                if str(getattr(item, "name", "")) == name:
+                    return _map_tool(item, Tool, Server, ToolStats)
+            return None
+
+        @strawberry.field
+        async def resources(
+            self,
+            info: Any,
+            filter: Optional[ResourceFilterInput] = None,
+            first: Optional[int] = 20,
+            after: Optional[str] = None,
+        ) -> ResourceConnection:
+            """Resolve paginated resources."""
+            context: Dict[str, Any] = info.context
+            resource_service = context["resource_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            items_raw, next_cursor = _resolve_service_result(
+                await resource_service.list_resources(
+                    db=db,
+                    cursor=after,
+                    limit=first,
+                    token_teams=token_teams,
+                    include_inactive=False,
+                )
+            )
+
+            nodes = [_map_resource(item, Resource) for item in items_raw]
+            if filter and filter.search:
+                needle = filter.search.lower()
+                nodes = [
+                    node
+                    for node in nodes
+                    if needle in (node.name or "").lower() or needle in (node.description or "").lower() or needle in node.uri.lower()
+                ]
+
+            edges = [ResourceEdge(node=node, cursor=node.uri) for node in nodes]
+            return ResourceConnection(
+                edges=edges,
+                page_info=PageInfo(has_next_page=next_cursor is not None, end_cursor=next_cursor),
+                total_count=len(edges),
+            )
+
+        @strawberry.field
+        async def prompts(
+            self,
+            info: Any,
+            filter: Optional[PromptFilterInput] = None,
+            first: Optional[int] = 20,
+            after: Optional[str] = None,
+        ) -> PromptConnection:
+            """Resolve paginated prompts."""
+            context: Dict[str, Any] = info.context
+            prompt_service = context["prompt_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            items_raw, next_cursor = _resolve_service_result(
+                await prompt_service.list_prompts(
+                    db=db,
+                    cursor=after,
+                    limit=first,
+                    token_teams=token_teams,
+                    include_inactive=False,
+                )
+            )
+
+            nodes = [_map_prompt(item, Prompt, PromptArgument) for item in items_raw]
+            if filter and filter.search:
+                needle = filter.search.lower()
+                nodes = [node for node in nodes if needle in node.name.lower() or needle in node.description.lower()]
+
+            edges = [PromptEdge(node=node, cursor=node.name) for node in nodes]
+            return PromptConnection(
+                edges=edges,
+                page_info=PageInfo(has_next_page=next_cursor is not None, end_cursor=next_cursor),
+                total_count=len(edges),
+            )
+
+        @strawberry.field
+        async def search(self, info: Any, query: str, types: Optional[List[SearchableType]] = None, limit: int = 10) -> SearchResults:
+            """Resolve cross-entity search."""
+            requested_types = set(types or [SearchableType.TOOL, SearchableType.RESOURCE, SearchableType.PROMPT])
+            needle = query.lower()
+            items: List[Any] = []
+            tool_count = 0
+            resource_count = 0
+            prompt_count = 0
+
+            if SearchableType.TOOL in requested_types:
+                tools_result = await self.tools(info=info, first=limit)
+                tool_items = [edge.node for edge in tools_result.edges if needle in edge.node.name.lower() or needle in edge.node.description.lower()]
+                items.extend(tool_items)
+                tool_count = len(tool_items)
+
+            if SearchableType.RESOURCE in requested_types and len(items) < limit:
+                resources_result = await self.resources(info=info, first=limit)
+                resource_items = [edge.node for edge in resources_result.edges if needle in (edge.node.name or "").lower() or needle in edge.node.uri.lower()]
+                items.extend(resource_items)
+                resource_count = len(resource_items)
+
+            if SearchableType.PROMPT in requested_types and len(items) < limit:
+                prompts_result = await self.prompts(info=info, first=limit)
+                prompt_items = [edge.node for edge in prompts_result.edges if needle in edge.node.name.lower() or needle in edge.node.description.lower()]
+                items.extend(prompt_items)
+                prompt_count = len(prompt_items)
+
+            sliced = items[:limit]
+            return SearchResults(
+                items=sliced,
+                facets=SearchFacets(tools=tool_count, resources=resource_count, prompts=prompt_count),
+                total_count=len(sliced),
+            )
+
+        @strawberry.field
+        async def servers(self, info: Any) -> List[Server]:
+            """Resolve visible servers from gateway service."""
+            context: Dict[str, Any] = info.context
+            gateway_service = context["gateway_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            items_raw, _ = _resolve_service_result(await gateway_service.list_gateways(db=db, limit=100, token_teams=token_teams))
+            return [_to_server_node(item, Server) for item in items_raw]
+
+        @strawberry.field
+        def capabilities(self) -> Capabilities:
+            """Return GraphQL capability metadata."""
+            return Capabilities(
+                protocol_versions=[str(settings.mcp_protocol_version), "graphql-v1"],
+                features=CapabilityFeatures(
+                    tools=True,
+                    resources=True,
+                    prompts=True,
+                    subscriptions=False,
+                    search=True,
+                    batch_queries=True,
+                ),
+                api_versions=APIVersions(graphql="v1alpha", rest="v1", jsonrpc="2.0"),
+            )
+
+    return strawberry.Schema(query=Query)
+
+
+__all__: Sequence[str] = ("GRAPHQL_AVAILABLE", "build_schema")

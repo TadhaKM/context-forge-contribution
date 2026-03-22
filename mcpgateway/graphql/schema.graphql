@@ -1,0 +1,222 @@
+scalar DateTime
+scalar JSON
+
+type Query {
+  """Get tools with optional filtering and pagination"""
+  tools(
+    filter: ToolFilter
+    first: Int
+    after: String
+    orderBy: ToolOrderBy
+  ): ToolConnection!
+
+  """Get a specific tool by name"""
+  tool(name: String!, serverId: String): Tool
+
+  """Get resources with filtering"""
+  resources(
+    filter: ResourceFilter
+    first: Int
+    after: String
+  ): ResourceConnection!
+
+  """Get prompts"""
+  prompts(
+    filter: PromptFilter
+    first: Int
+    after: String
+  ): PromptConnection!
+
+  """Search across all entity types"""
+  search(
+    query: String!
+    types: [SearchableType!]
+    limit: Int = 10
+  ): SearchResults!
+
+  """Get server information"""
+  servers: [Server!]!
+
+  """Get current capabilities"""
+  capabilities: Capabilities!
+}
+
+type Subscription {
+  """Subscribe to tool changes"""
+  toolUpdated(serverId: String): ToolUpdateEvent!
+
+  """Subscribe to resource changes"""
+  resourceUpdated(serverId: String): ResourceUpdateEvent!
+
+  """Subscribe to server status changes"""
+  serverStatusChanged: ServerStatusEvent!
+}
+
+type Tool {
+  name: String!
+  description: String!
+  inputSchema: JSON!
+  server: Server!
+  capabilities: [String!]!
+  resources: [Resource!]!
+  version: String
+  deprecated: Boolean!
+  deprecationNotice: String
+  stats: ToolStats
+  updatedAt: DateTime!
+}
+
+type ToolConnection {
+  edges: [ToolEdge!]!
+  pageInfo: PageInfo!
+  totalCount: Int!
+}
+
+type ToolEdge {
+  node: Tool!
+  cursor: String!
+}
+
+input ToolFilter {
+  serverId: String
+  capabilities: [String!]
+  status: ToolStatus
+  search: String
+  includeDeprecated: Boolean = false
+}
+
+enum ToolStatus {
+  ACTIVE
+  DEPRECATED
+  EXPERIMENTAL
+  BETA
+}
+
+enum ToolOrderBy {
+  NAME_ASC
+  NAME_DESC
+  UPDATED_ASC
+  UPDATED_DESC
+  POPULARITY_DESC
+}
+
+input ResourceFilter {
+  search: String
+}
+
+input PromptFilter {
+  search: String
+}
+
+enum SearchableType {
+  TOOL
+  RESOURCE
+  PROMPT
+}
+
+type Resource {
+  uri: String!
+  mimeType: String
+  metadata: JSON
+  name: String
+  description: String
+  size: Int
+  lastModified: DateTime
+  tools: [Tool!]!
+}
+
+type Prompt {
+  name: String!
+  description: String!
+  arguments: [PromptArgument!]!
+  template: String!
+  outputFormat: String
+}
+
+type PromptArgument {
+  name: String!
+  description: String
+  type: String!
+  required: Boolean!
+  default: String
+}
+
+type SearchResults {
+  items: [SearchResult!]!
+  facets: SearchFacets!
+  totalCount: Int!
+}
+
+union SearchResult = Tool | Resource | Prompt
+
+type SearchFacets {
+  tools: Int!
+  resources: Int!
+  prompts: Int!
+}
+
+type ToolUpdateEvent {
+  eventType: UpdateEventType!
+  tool: Tool!
+  changes: [String!]
+  serverId: String!
+  timestamp: DateTime!
+}
+
+type ResourceUpdateEvent {
+  eventType: UpdateEventType!
+  resource: Resource!
+  serverId: String!
+  timestamp: DateTime!
+}
+
+type ServerStatusEvent {
+  serverId: String!
+  status: String!
+  timestamp: DateTime!
+}
+
+enum UpdateEventType {
+  CREATED
+  UPDATED
+  DELETED
+  STATUS_CHANGED
+}
+
+type Capabilities {
+  protocolVersions: [String!]!
+  features: CapabilityFeatures!
+  apiVersions: APIVersions!
+}
+
+type CapabilityFeatures {
+  tools: Boolean!
+  resources: Boolean!
+  prompts: Boolean!
+  subscriptions: Boolean!
+  search: Boolean!
+  batchQueries: Boolean!
+}
+
+type APIVersions {
+  graphql: String!
+  rest: String!
+  jsonrpc: String!
+}
+
+type Server {
+  id: String!
+  name: String!
+  url: String!
+  description: String
+  status: String!
+}
+
+type ToolStats {
+  executionCount: Int!
+}
+
+type PageInfo {
+  hasNextPage: Boolean!
+  endCursor: String
+}
