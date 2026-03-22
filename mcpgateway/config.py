@@ -526,6 +526,20 @@ class Settings(BaseSettings):
     mcpgateway_a2a_max_retries: int = 3
     mcpgateway_a2a_metrics_enabled: bool = True
 
+    # A2A Discovery & Orchestration
+    a2a_discovery_enabled: bool = Field(default=True, description="Enable A2A agent semantic discovery")
+    a2a_discovery_embed_capabilities: bool = Field(default=True, description="Embed agent capabilities for semantic search")
+    a2a_discovery_description_weight: float = Field(default=0.6, ge=0.0, le=1.0, description="Weight for description embedding in composite search")
+    a2a_discovery_capability_weight: float = Field(default=0.4, ge=0.0, le=1.0, description="Weight for capability embedding in composite search")
+    a2a_discovery_default_limit: int = Field(default=10, ge=1, le=100, description="Default max results for agent discovery")
+    a2a_discovery_default_threshold: float = Field(default=0.3, ge=0.0, le=1.0, description="Default similarity threshold for agent search")
+    a2a_delegation_timeout: int = Field(default=60, ge=1, le=600, description="Default timeout in seconds for agent delegation")
+    a2a_delegation_retry_attempts: int = Field(default=2, ge=0, le=5, description="Number of retry attempts for failed delegation")
+    a2a_orchestration_enabled: bool = Field(default=True, description="Enable multi-agent orchestration workflows")
+    a2a_orchestration_max_steps: int = Field(default=10, ge=1, le=50, description="Maximum steps in an orchestration plan")
+    a2a_orchestration_parallel_execution: bool = Field(default=True, description="Allow parallel execution in orchestration workflows")
+    a2a_agent_reindex_on_startup: bool = Field(default=False, description="Re-index all agent embeddings on startup")
+
     # gRPC Support Configuration (EXPERIMENTAL - disabled by default)
     mcpgateway_grpc_enabled: bool = Field(default=False, description="Enable gRPC to MCP translation support (experimental feature)")
     mcpgateway_grpc_reflection_enabled: bool = Field(default=True, description="Enable gRPC server reflection by default")
@@ -635,6 +649,28 @@ class Settings(BaseSettings):
 
     llmchat_enabled: bool = Field(default=False, description="Enable LLM Chat feature")
     toolops_enabled: bool = Field(default=False, description="Enable ToolOps feature")
+
+    # Natural language tool execution settings
+    nl_execution_enabled: bool = Field(default=False, description="Enable natural language tool execution endpoints")
+    nl_execution_model: str = Field(default="", description="LLM model ID for NL execution")
+    nl_execution_temperature: float = Field(default=0.3, ge=0.0, le=2.0, description="Default temperature for NL execution")
+    nl_execution_max_tokens: int = Field(default=1000, ge=1, description="Maximum tokens for NL execution prompts")
+    nl_execution_min_confidence: float = Field(default=0.6, ge=0.0, le=1.0, description="Minimum tool match confidence threshold")
+    nl_execution_max_tool_candidates: int = Field(default=5, ge=1, le=50, description="Maximum tool candidates for NL matching")
+    nl_execution_semantic_threshold: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Optional semantic similarity threshold")
+    nl_execution_allow_inference: bool = Field(default=True, description="Allow inferred parameters during slot filling")
+    nl_execution_max_clarification_rounds: int = Field(default=3, ge=1, description="Maximum clarification turns per session")
+    nl_execution_confirm_high_risk: bool = Field(default=True, description="Require confirmation for high-risk tools")
+    nl_execution_confirm_destructive: bool = Field(default=True, description="Require confirmation for destructive tools")
+    nl_execution_sensitive_param_patterns: List[str] = Field(
+        default_factory=lambda: ["password", "secret", "token", "production"],
+        description="Regex patterns for sensitive parameters",
+    )
+    nl_execution_followups_enabled: bool = Field(default=True, description="Include follow-up suggestions in NL responses")
+    nl_execution_max_followups: int = Field(default=3, ge=1, description="Maximum follow-up suggestions")
+    nl_execution_context_ttl: int = Field(default=3600, description="TTL in seconds for NL conversation context")
+    nl_execution_rate_limit: int = Field(default=30, ge=0, description="Requests per minute limit for NL endpoints")
+    nl_execution_max_context_messages: int = Field(default=20, ge=1, description="Maximum messages retained in NL context")
 
     # Embedding auto-indexing settings
     embedding_auto_index_enabled: bool = Field(
@@ -1286,6 +1322,39 @@ class Settings(BaseSettings):
     auth_cache_teams_enabled: bool = Field(default=True, description="Enable caching for get_user_teams() (default: true)")
     auth_cache_teams_ttl: int = Field(default=60, ge=10, le=300, description="TTL in seconds for user teams list cache")
     auth_cache_batch_queries: bool = Field(default=True, description="Batch auth DB queries into single call (reduces 3 queries to 1)")
+
+    # ===================================
+    # Analytics & Collaborative Filtering Configuration
+    # ===================================
+    
+    # Usage Analytics Configuration
+    analytics_enabled: bool = Field(default=True, description="Enable tool usage analytics and event tracking")
+    analytics_retention_days: int = Field(default=90, ge=30, le=730, description="Days to retain tool usage events (30-730 days)")
+    analytics_cleanup_enabled: bool = Field(default=True, description="Enable automatic cleanup of old usage events")
+    analytics_cleanup_interval_hours: int = Field(default=24, ge=1, le=168, description="Hours between usage event cleanup runs")
+    analytics_cleanup_batch_size: int = Field(default=10000, ge=100, le=100000, description="Batch size for usage event deletion")
+    
+    # Collaborative Filtering Configuration
+    collaborative_filtering_enabled: bool = Field(default=True, description="Enable collaborative filtering recommendations")
+    cf_min_common_tools: int = Field(default=2, ge=1, le=20, description="Minimum common tools for user similarity (1-20)")
+    cf_similarity_algorithm: Literal["cosine", "jaccard", "dice", "overlap"] = Field(default="cosine", description="Algorithm for computing user similarity")
+    cf_recommendation_limit: int = Field(default=10, ge=1, le=50, description="Maximum tools to recommend per request")
+    cf_min_user_interactions: int = Field(default=3, ge=1, le=20, description="Minimum tool interactions before user is included in recommendations")
+    cf_boost_weight: float = Field(default=0.25, ge=0.0, le=1.0, description="Weight for collaborative filtering boost (0.0-1.0, 0=disabled)")
+    cf_min_similar_users: int = Field(default=5, ge=1, le=50, description="Minimum similar users required before using collaborative recommendations; below this threshold falls back to org-wide popular tools")
+    cf_min_relevance_score: float = Field(default=0.6, ge=0.0, le=1.0, description="Minimum normalised relevance score (0-1) to include a tool in recommendations")
+    cf_team_similarity_boost: float = Field(default=0.1, ge=0.0, le=0.5, description="Additive similarity bonus for users in the same team (0=disabled)")
+    
+    # Similarity Cache Configuration
+    similarity_cache_enabled: bool = Field(default=True, description="Enable caching for user similarity computations")
+    similarity_cache_ttl: int = Field(default=3600, ge=300, le=86400, description="TTL in seconds for similarity cache (5 min - 24 hrs)")
+    similarity_precompute_enabled: bool = Field(default=False, description="Enable background precomputation of user similarities")
+    similarity_precompute_interval_hours: int = Field(default=6, ge=1, le=168, description="Hours between similarity precomputation runs")
+    
+    # Privacy Configuration
+    analytics_allow_opt_out: bool = Field(default=True, description="Allow users to opt out of usage analytics")
+    analytics_export_enabled: bool = Field(default=True, description="Allow users to export their analytics data")
+    analytics_delete_enabled: bool = Field(default=True, description="Allow users to request deletion of their analytics data")
 
     # Registry Cache Configuration (reduces DB queries for list endpoints)
     registry_cache_enabled: bool = Field(default=True, description="Enable caching for registry list endpoints (tools, prompts, resources, etc.)")

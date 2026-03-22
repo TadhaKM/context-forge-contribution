@@ -315,9 +315,13 @@ class TestGetSimilarToolsSchemas:
 class TestMetaToolDefinitions:
     """Tests for the META_TOOL_DEFINITIONS registry."""
 
-    def test_all_six_tools_defined(self):
-        """Test that all six meta-tools are defined."""
-        expected = {"search_tools", "list_tools", "describe_tool", "execute_tool", "get_tool_categories", "get_similar_tools"}
+    def test_all_nine_tools_defined(self):
+        """Test that all nine meta-tools are defined."""
+        expected = {
+            "search_tools", "list_tools", "describe_tool", "execute_tool",
+            "get_tool_categories", "get_similar_tools",
+            "search_agents", "delegate_task", "orchestrate_agents",
+        }
         assert set(META_TOOL_DEFINITIONS.keys()) == expected
 
     def test_each_has_description(self):
@@ -342,10 +346,13 @@ class TestMetaServerService:
         """Test that meta-tool definitions are returned correctly."""
         service = MetaServerService()
         defs = service.get_meta_tool_definitions()
-        assert len(defs) == 6
+        assert len(defs) == 9
         names = {d["name"] for d in defs}
         assert "search_tools" in names
         assert "execute_tool" in names
+        assert "search_agents" in names
+        assert "delegate_task" in names
+        assert "orchestrate_agents" in names
 
     def test_is_meta_server(self):
         """Test is_meta_server check."""
@@ -1905,3 +1912,221 @@ class TestListToolsImplementation:
         assert "totalCount" in result
         assert "hasMore" in result
         assert "tools" in result
+
+
+# --- A2A Meta-Tool Tests ---
+
+
+class TestMetaToolDefinitionsIncludeAgentTools:
+    """Tests that new A2A meta-tools are registered in META_TOOL_DEFINITIONS."""
+
+    def test_search_agents_registered(self):
+        assert "search_agents" in META_TOOL_DEFINITIONS
+        assert "input_schema" in META_TOOL_DEFINITIONS["search_agents"]
+
+    def test_delegate_task_registered(self):
+        assert "delegate_task" in META_TOOL_DEFINITIONS
+        assert "input_schema" in META_TOOL_DEFINITIONS["delegate_task"]
+
+    def test_orchestrate_agents_registered(self):
+        assert "orchestrate_agents" in META_TOOL_DEFINITIONS
+        assert "input_schema" in META_TOOL_DEFINITIONS["orchestrate_agents"]
+
+    def test_total_meta_tools_count(self):
+        assert len(META_TOOL_DEFINITIONS) == 9
+
+
+class TestSearchAgentsMeta:
+    """Tests for the search_agents meta-tool handler."""
+
+    def test_empty_query_returns_empty(self):
+        service = MetaServerService()
+        result = asyncio.run(service.handle_meta_tool_call("search_agents", {"query": ""}))
+        assert result["totalCount"] == 0
+        assert result["agents"] == []
+
+    def test_search_agents_success(self):
+        service = MetaServerService()
+
+        from mcpgateway.schemas import AgentSearchResult
+
+        mock_results = [
+            AgentSearchResult(
+                agent_name="travel-bot",
+                agent_id="id-1",
+                description="Books travel",
+                capabilities={"chat": True},
+                agent_type="generic",
+                endpoint_url="http://localhost:8080",
+                similarity_score=0.9,
+                match_type="description",
+            )
+        ]
+
+        mock_search_service = MagicMock()
+        mock_search_service.search_agents = AsyncMock(return_value=mock_results)
+
+        with patch(
+            "mcpgateway.services.agent_semantic_search_service.get_agent_semantic_search_service",
+            return_value=mock_search_service,
+        ):
+            result = asyncio.run(service._search_agents({"query": "travel", "limit": 5}))
+
+        assert result["totalCount"] == 1
+        assert result["agents"][0]["name"] == "travel-bot"
+
+    def test_search_agents_exception_returns_empty(self):
+        service = MetaServerService()
+
+        with patch(
+            "mcpgateway.services.agent_semantic_search_service.get_agent_semantic_search_service",
+            side_effect=Exception("boom"),
+        ):
+            result = asyncio.run(service._search_agents({"query": "test"}))
+
+        assert result["totalCount"] == 0
+
+
+class TestDelegateTaskMeta:
+    """Tests for the delegate_task meta-tool handler."""
+
+    def test_missing_agent_name_returns_error(self):
+        service = MetaServerService()
+        result = asyncio.run(service._delegate_task({"task": "do something"}))
+        assert result["success"] is False
+        assert "required" in result["error"]
+
+    def test_missing_task_returns_error(self):
+        service = MetaServerService()
+        result = asyncio.run(service._delegate_task({"agent_name": "bot"}))
+        assert result["success"] is False
+        assert "required" in result["error"]
+
+    def test_successful_delegation(self):
+        service = MetaServerService()
+
+        mock_a2a_service = MagicMock()
+        mock_a2a_service.invoke_agent = AsyncMock(return_value={"answer": "42"})
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch("mcpgateway.services.a2a_service.A2AAgentService", return_value=mock_a2a_service),
+            patch("mcpgateway.config.settings") as mock_settings,
+        ):
+            mock_settings.a2a_delegation_timeout = 60
+            mock_settings.a2a_delegation_retry_attempts = 0
+            result = asyncio.run(service._delegate_task({
+                "agent_name": "bot",
+                "task": "answer question",
+                "correlation_id": "corr-1",
+            }))
+
+        assert result["success"] is True
+        assert result["result"] == {"answer": "42"}
+        assert result["correlationId"] == "corr-1"
+
+    def test_timeout_delegation(self):
+        service = MetaServerService()
+
+        mock_a2a_service = MagicMock()
+        mock_a2a_service.invoke_agent = AsyncMock(side_effect=asyncio.TimeoutError)
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch("mcpgateway.services.a2a_service.A2AAgentService", return_value=mock_a2a_service),
+            patch("mcpgateway.config.settings") as mock_settings,
+        ):
+            mock_settings.a2a_delegation_timeout = 1
+            mock_settings.a2a_delegation_retry_attempts = 0
+            result = asyncio.run(service._delegate_task({
+                "agent_name": "slow-bot",
+                "task": "long task",
+            }))
+
+        assert result["success"] is False
+        assert "timed out" in result["error"]
+
+    def test_retry_on_failure(self):
+        service = MetaServerService()
+
+        mock_a2a_service = MagicMock()
+        # Fail first, succeed second
+        mock_a2a_service.invoke_agent = AsyncMock(
+            side_effect=[Exception("transient error"), {"ok": True}]
+        )
+
+        def mock_get_db():
+            db = MagicMock()
+            yield db
+
+        with (
+            patch("mcpgateway.meta_server.service.get_db", mock_get_db),
+            patch("mcpgateway.services.a2a_service.A2AAgentService", return_value=mock_a2a_service),
+            patch("mcpgateway.config.settings") as mock_settings,
+        ):
+            mock_settings.a2a_delegation_timeout = 60
+            mock_settings.a2a_delegation_retry_attempts = 1
+            result = asyncio.run(service._delegate_task({
+                "agent_name": "bot",
+                "task": "retry task",
+            }))
+
+        assert result["success"] is True
+        assert result["result"] == {"ok": True}
+
+
+class TestOrchestrateAgentsMeta:
+    """Tests for the orchestrate_agents meta-tool handler."""
+
+    def test_empty_steps_returns_error(self):
+        service = MetaServerService()
+        with patch("mcpgateway.config.settings") as mock_settings:
+            mock_settings.a2a_orchestration_enabled = True
+            result = asyncio.run(service._orchestrate_agents({
+                "steps": [],
+                "correlation_id": "c1",
+            }))
+        assert result["success"] is False
+
+    def test_orchestration_disabled(self):
+        service = MetaServerService()
+        with patch("mcpgateway.config.settings") as mock_settings:
+            mock_settings.a2a_orchestration_enabled = False
+            result = asyncio.run(service._orchestrate_agents({
+                "steps": [{"agent_name": "bot", "task": "hi"}],
+                "correlation_id": "c1",
+            }))
+        assert result["success"] is False
+        assert "disabled" in str(result.get("aggregatedResult", {}).get("error", ""))
+
+    def test_orchestration_success(self):
+        service = MetaServerService()
+
+        mock_orch = MagicMock()
+        mock_orch.execute = AsyncMock(return_value={
+            "success": True,
+            "steps": [{"step_id": "s1", "success": True}],
+            "aggregated_result": {"combined": True},
+        })
+
+        with (
+            patch("mcpgateway.config.settings") as mock_settings,
+            patch("mcpgateway.services.agent_orchestration_service.AgentOrchestrationService", return_value=mock_orch),
+        ):
+            mock_settings.a2a_orchestration_enabled = True
+            result = asyncio.run(service._orchestrate_agents({
+                "steps": [{"agent_name": "bot", "task": "do"}],
+                "execution_mode": "sequential",
+                "correlation_id": "c1",
+            }))
+
+        assert result["success"] is True
+        assert len(result["steps"]) == 1

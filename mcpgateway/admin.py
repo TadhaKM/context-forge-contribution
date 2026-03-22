@@ -14401,6 +14401,190 @@ async def admin_test_a2a_agent(
         return ORJSONResponse(content={"success": False, "error": str(e), "agent_id": agent_id}, status_code=500)
 
 
+# A2A Agent Discovery & Orchestration Admin Endpoints
+
+
+@admin_router.get("/a2a/discovery")
+@require_permission("admin.a2a", allow_admin_bypass=False)
+async def admin_a2a_discovery(
+    request: Request,
+    query: str = Query("", description="Search query for agent discovery"),
+    limit: int = Query(10, ge=1, le=50, description="Max results"),
+    search_field: str = Query("description", description="Search field: description, capability, or both"),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> Dict[str, Any]:
+    """Agent discovery testing UI endpoint.
+
+    Args:
+        request: FastAPI request object
+        query: Natural language search query
+        limit: Maximum results to return
+        search_field: Embedding field to search
+        db: Database session
+        user: Authenticated user
+
+    Returns:
+        JSON response with discovery results
+    """
+    if not settings.mcpgateway_a2a_enabled or not settings.a2a_discovery_enabled:
+        return ORJSONResponse(
+            content={"success": False, "error": "A2A discovery is disabled"},
+            status_code=403,
+        )
+
+    if not query:
+        return ORJSONResponse(content={
+            "success": True,
+            "agents": [],
+            "total_count": 0,
+            "query": "",
+            "message": "Provide a query parameter to search for agents",
+        })
+
+    try:
+        from mcpgateway.services.agent_semantic_search_service import get_agent_semantic_search_service
+
+        search_service = get_agent_semantic_search_service()
+        results = await search_service.search_agents(
+            query=query,
+            db=db,
+            limit=limit,
+            search_field=search_field,
+        )
+
+        agents = [
+            {
+                "agent_name": r.agent_name,
+                "agent_id": r.agent_id,
+                "description": r.description,
+                "agent_type": r.agent_type,
+                "similarity_score": round(r.similarity_score, 4),
+                "match_type": r.match_type,
+                "endpoint_url": r.endpoint_url,
+            }
+            for r in results
+        ]
+
+        return ORJSONResponse(content={
+            "success": True,
+            "agents": agents,
+            "total_count": len(agents),
+            "query": query,
+        })
+    except Exception as e:
+        LOGGER.error(f"Agent discovery error: {e}")
+        return ORJSONResponse(
+            content={"success": False, "error": str(e)},
+            status_code=500,
+        )
+
+
+@admin_router.post("/a2a/delegate")
+@require_permission("admin.a2a", allow_admin_bypass=False)
+async def admin_a2a_delegate(
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> Dict[str, Any]:
+    """Delegate a task to an agent via admin UI.
+
+    Args:
+        request: FastAPI request object with JSON body
+        db: Database session
+        user: Authenticated user
+
+    Returns:
+        JSON response with delegation result
+    """
+    if not settings.mcpgateway_a2a_enabled:
+        return ORJSONResponse(
+            content={"success": False, "error": "A2A features are disabled"},
+            status_code=403,
+        )
+
+    try:
+        body = await _read_request_json(request)
+        agent_name = body.get("agent_name", "")
+        task = body.get("task", "")
+
+        if not agent_name or not task:
+            return ORJSONResponse(
+                content={"success": False, "error": "agent_name and task are required"},
+                status_code=400,
+            )
+
+        from mcpgateway.meta_server.service import get_meta_server_service
+
+        meta_service = get_meta_server_service()
+        result = await meta_service._delegate_task({
+            "agent_name": agent_name,
+            "task": task,
+            "parameters": body.get("parameters", {}),
+            "timeout": body.get("timeout"),
+            "correlation_id": body.get("correlation_id", ""),
+        })
+
+        return ORJSONResponse(content=result)
+    except Exception as e:
+        LOGGER.error(f"Admin delegation error: {e}")
+        return ORJSONResponse(
+            content={"success": False, "error": str(e)},
+            status_code=500,
+        )
+
+
+@admin_router.post("/a2a/orchestrate")
+@require_permission("admin.a2a", allow_admin_bypass=False)
+async def admin_a2a_orchestrate(
+    request: Request,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user_with_permissions),
+) -> Dict[str, Any]:
+    """Execute a multi-agent workflow via admin UI.
+
+    Args:
+        request: FastAPI request object with JSON body
+        db: Database session
+        user: Authenticated user
+
+    Returns:
+        JSON response with orchestration result
+    """
+    if not settings.mcpgateway_a2a_enabled or not settings.a2a_orchestration_enabled:
+        return ORJSONResponse(
+            content={"success": False, "error": "A2A orchestration is disabled"},
+            status_code=403,
+        )
+
+    try:
+        body = await _read_request_json(request)
+        steps = body.get("steps", [])
+
+        if not steps:
+            return ORJSONResponse(
+                content={"success": False, "error": "steps are required"},
+                status_code=400,
+            )
+
+        from mcpgateway.meta_server.service import get_meta_server_service
+
+        meta_service = get_meta_server_service()
+        result = await meta_service._orchestrate_agents({
+            "steps": steps,
+            "execution_mode": body.get("execution_mode", "sequential"),
+            "correlation_id": body.get("correlation_id", ""),
+        })
+
+        return ORJSONResponse(content=result)
+    except Exception as e:
+        LOGGER.error(f"Admin orchestration error: {e}")
+        return ORJSONResponse(
+            content={"success": False, "error": str(e)},
+            status_code=500,
+        )
+
+
 # gRPC Service Management Endpoints
 
 
