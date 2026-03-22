@@ -5193,6 +5193,7 @@ class ConversationSession(Base):
 
     Examples:
         >>> session = ConversationSession(
+        ...     session_id="00000000-0000-0000-0000-000000000000",
         ...     user_email="user@example.com",
         ...     expires_at=utc_now()
         ... )
