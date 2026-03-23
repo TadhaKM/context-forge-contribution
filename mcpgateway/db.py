@@ -2243,6 +2243,41 @@ class ToolMetric(Base):
     tool: Mapped["Tool"] = relationship("Tool", back_populates="metrics")
 
 
+class ToolDeprecation(Base):
+    """ORM model recording deprecation metadata for a tool.
+
+    One-to-one with Tool (unique constraint on tool_id). Stores the deprecation
+    lifecycle dates, human-readable reason, replacement mappings, parameter
+    migration map, an optional LLM-generated guide, and enforcement mode.
+
+    Examples:
+        >>> td = ToolDeprecation.__new__(ToolDeprecation)
+        >>> isinstance(td, ToolDeprecation)
+        True
+    """
+
+    __tablename__ = "tool_deprecations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    tool_id: Mapped[str] = mapped_column(String(36), ForeignKey("tools.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    deprecated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    sunset_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    removal_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    deprecated_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # JSON list of {tool_id, compatibility, migration_complexity, missing_features}
+    replacements: Mapped[Optional[List]] = mapped_column(JSON, nullable=True)
+    # JSON mapping: {replacement_tool_id: {old_param: new_param, "_defaults": {param: value}}}
+    parameter_mapping: Mapped[Optional[Dict]] = mapped_column(JSON, nullable=True)
+    migration_guide: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # JSON list of {description, workaround}
+    breaking_changes: Mapped[Optional[List]] = mapped_column(JSON, nullable=True)
+    # "warn" | "block" | "log"
+    enforcement: Mapped[str] = mapped_column(String(10), nullable=False, default="warn")
+
+    tool: Mapped["Tool"] = relationship("Tool", back_populates="deprecation")
+
+
 class ResourceMetric(Base):
     """
     ORM model for recording metrics for resource invocations.
@@ -3013,6 +3048,9 @@ class Tool(Base):
     # Embeddings relationship
     embeddings: Mapped[List["ToolEmbedding"]] = relationship("ToolEmbedding", back_populates="tool", cascade="all, delete-orphan")
 
+    # Deprecation relationship (one-to-one, optional)
+    deprecation: Mapped[Optional["ToolDeprecation"]] = relationship("ToolDeprecation", back_populates="tool", uselist=False, cascade="all, delete-orphan")
+
     # Team scoping fields for resource organization
     team_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("email_teams.id", ondelete="SET NULL"), nullable=True)
     owner_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -3036,6 +3074,32 @@ class Tool(Base):
             Optional[str]: The team name if the tool belongs to an active team, otherwise None.
         """
         return self.email_team.name if self.email_team else None
+
+    @property
+    def deprecation_status(self) -> str:
+        """Return the current lifecycle status derived from deprecation dates.
+
+        Returns:
+            str: One of "active", "deprecated", "sunset", or "removed".
+
+        Examples:
+            >>> from types import SimpleNamespace
+            >>> Tool.deprecation_status.fget(SimpleNamespace(deprecation=None))
+            'active'
+        """
+        if self.deprecation is None:
+            return "active"
+        now = datetime.now(timezone.utc)
+        dep = self.deprecation
+        if dep.removal_at:
+            removal = dep.removal_at if dep.removal_at.tzinfo else dep.removal_at.replace(tzinfo=timezone.utc)
+            if now >= removal:
+                return "removed"
+        if dep.sunset_at:
+            sunset = dep.sunset_at if dep.sunset_at.tzinfo else dep.sunset_at.replace(tzinfo=timezone.utc)
+            if now >= sunset:
+                return "sunset"
+        return "deprecated"
 
     # @property
     # def gateway_slug(self) -> str:
