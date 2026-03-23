@@ -191,6 +191,75 @@ def _map_prompt(item: Any, prompt_type: Any, prompt_arg_type: Any) -> Any:
     )
 
 
+def _apply_tool_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
+    """Apply tool filters to mapped GraphQL nodes.
+
+    Args:
+        nodes: Tool nodes.
+        filter_obj: Tool filter input object.
+
+    Returns:
+        List[Any]: Filtered tool nodes.
+    """
+    filtered = nodes
+    if not filter_obj:
+        return filtered
+
+    if getattr(filter_obj, "server_id", None):
+        filtered = [node for node in filtered if node.server.id == filter_obj.server_id]
+
+    if getattr(filter_obj, "capabilities", None):
+        required = {value.lower() for value in filter_obj.capabilities}
+        filtered = [node for node in filtered if required.issubset({cap.lower() for cap in node.capabilities})]
+
+    if getattr(filter_obj, "search", None):
+        needle = filter_obj.search.lower()
+        filtered = [node for node in filtered if needle in node.name.lower() or needle in node.description.lower()]
+
+    if not getattr(filter_obj, "include_deprecated", False):
+        filtered = [node for node in filtered if not node.deprecated]
+
+    return filtered
+
+
+def _apply_resource_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
+    """Apply resource filters to mapped GraphQL nodes.
+
+    Args:
+        nodes: Resource nodes.
+        filter_obj: Resource filter input object.
+
+    Returns:
+        List[Any]: Filtered resource nodes.
+    """
+    if not filter_obj or not getattr(filter_obj, "search", None):
+        return nodes
+
+    needle = filter_obj.search.lower()
+    return [
+        node
+        for node in nodes
+        if needle in (node.name or "").lower() or needle in (node.description or "").lower() or needle in node.uri.lower()
+    ]
+
+
+def _apply_prompt_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
+    """Apply prompt filters to mapped GraphQL nodes.
+
+    Args:
+        nodes: Prompt nodes.
+        filter_obj: Prompt filter input object.
+
+    Returns:
+        List[Any]: Filtered prompt nodes.
+    """
+    if not filter_obj or not getattr(filter_obj, "search", None):
+        return nodes
+
+    needle = filter_obj.search.lower()
+    return [node for node in nodes if needle in node.name.lower() or needle in node.description.lower()]
+
+
 def build_schema() -> Optional[Any]:
     """Build and return a GraphQL schema when Strawberry is available.
 
@@ -435,18 +504,7 @@ def build_schema() -> Optional[Any]:
             )
 
             nodes = [_map_tool(item, Tool, Server, ToolStats) for item in items_raw]
-
-            if filter:
-                if filter.server_id:
-                    nodes = [node for node in nodes if node.server.id == filter.server_id]
-                if filter.capabilities:
-                    required = {value.lower() for value in filter.capabilities}
-                    nodes = [node for node in nodes if required.issubset({cap.lower() for cap in node.capabilities})]
-                if filter.search:
-                    needle = filter.search.lower()
-                    nodes = [node for node in nodes if needle in node.name.lower() or needle in node.description.lower()]
-                if not filter.include_deprecated:
-                    nodes = [node for node in nodes if not node.deprecated]
+            nodes = _apply_tool_filters(nodes, filter)
 
             edges = [ToolEdge(node=node, cursor=node.name) for node in nodes]
             return ToolConnection(
@@ -498,13 +556,7 @@ def build_schema() -> Optional[Any]:
             )
 
             nodes = [_map_resource(item, Resource) for item in items_raw]
-            if filter and filter.search:
-                needle = filter.search.lower()
-                nodes = [
-                    node
-                    for node in nodes
-                    if needle in (node.name or "").lower() or needle in (node.description or "").lower() or needle in node.uri.lower()
-                ]
+            nodes = _apply_resource_filters(nodes, filter)
 
             edges = [ResourceEdge(node=node, cursor=node.uri) for node in nodes]
             return ResourceConnection(
@@ -538,9 +590,7 @@ def build_schema() -> Optional[Any]:
             )
 
             nodes = [_map_prompt(item, Prompt, PromptArgument) for item in items_raw]
-            if filter and filter.search:
-                needle = filter.search.lower()
-                nodes = [node for node in nodes if needle in node.name.lower() or needle in node.description.lower()]
+            nodes = _apply_prompt_filters(nodes, filter)
 
             edges = [PromptEdge(node=node, cursor=node.name) for node in nodes]
             return PromptConnection(
