@@ -6063,6 +6063,101 @@ def get_for_update(
     return db.execute(stmt).scalar_one_or_none()
 
 
+# ===================================
+# Tool Chain Templates & Workflow Automation
+# ===================================
+
+
+class ToolChainTemplate(Base):
+    """Stores tool chain template definitions for reusable multi-step workflows."""
+
+    __tablename__ = "tool_chain_templates"
+    __table_args__ = (
+        UniqueConstraint("name", "version", name="uq_tool_chain_template_name_version"),
+        Index("idx_tool_chain_template_category", "category"),
+        Index("idx_tool_chain_template_visibility", "visibility"),
+        Index("idx_tool_chain_template_author", "author"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(50), nullable=False, default="1.0.0")
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    author: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    tags: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, default=list)
+    template_yaml: Mapped[str] = mapped_column(Text, nullable=False)
+    template_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    visibility: Mapped[str] = mapped_column(String(20), nullable=False, default="private")
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    forked_from: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("tool_chain_templates.id", ondelete="SET NULL"), nullable=True
+    )
+    usage_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    quality_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    executions: Mapped[List["ChainExecution"]] = relationship(
+        "ChainExecution", back_populates="template", cascade="all, delete-orphan"
+    )
+
+
+class ChainExecution(Base):
+    """Records execution history for tool chain template runs."""
+
+    __tablename__ = "chain_executions"
+    __table_args__ = (
+        Index("idx_chain_execution_status", "status"),
+        Index("idx_chain_execution_created_at", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    template_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tool_chain_templates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    correlation_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    parameter_values: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    success: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    output: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    total_execution_time_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    executed_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    template: Mapped["ToolChainTemplate"] = relationship("ToolChainTemplate", back_populates="executions")
+    step_executions: Mapped[List["ChainStepExecution"]] = relationship(
+        "ChainStepExecution", back_populates="execution", cascade="all, delete-orphan"
+    )
+
+
+class ChainStepExecution(Base):
+    """Records execution details for individual steps within a chain execution."""
+
+    __tablename__ = "chain_step_executions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("chain_executions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    step_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    arguments: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    success: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    result: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    execution_time_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    execution: Mapped["ChainExecution"] = relationship("ChainExecution", back_populates="step_executions")
+
+
 # Using the existing get_db generator to create a context manager for fresh sessions
 fresh_db_session = contextmanager(get_db)  # type: ignore
 

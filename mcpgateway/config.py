@@ -540,6 +540,20 @@ class Settings(BaseSettings):
     a2a_orchestration_parallel_execution: bool = Field(default=True, description="Allow parallel execution in orchestration workflows")
     a2a_agent_reindex_on_startup: bool = Field(default=False, description="Re-index all agent embeddings on startup")
 
+    # Tool Chain Templates & Workflow Automation
+    tool_chain_enabled: bool = Field(default=True, description="Enable tool chain templates and workflow automation")
+    tool_chain_max_steps: int = Field(default=20, ge=1, le=100, description="Maximum steps allowed in a tool chain template")
+    tool_chain_max_parallel: int = Field(default=10, ge=1, le=50, description="Maximum parallel steps in a single execution layer")
+    tool_chain_default_timeout: int = Field(default=60, ge=1, le=600, description="Default timeout in seconds per chain step")
+    tool_chain_max_timeout: int = Field(default=300, ge=1, le=3600, description="Maximum allowed timeout in seconds per chain step")
+    tool_chain_default_retry_attempts: int = Field(default=2, ge=0, le=5, description="Default retry attempts per step")
+    tool_chain_default_backoff_seconds: float = Field(default=1.0, ge=0.1, le=60.0, description="Default initial backoff in seconds between retries")
+    tool_chain_default_backoff_multiplier: float = Field(default=2.0, ge=1.0, le=10.0, description="Default backoff multiplier for exponential retry")
+    tool_chain_load_builtin: bool = Field(default=True, description="Load built-in template library on startup")
+    tool_chain_max_execution_time: int = Field(default=600, ge=60, le=3600, description="Maximum total execution time for a chain in seconds")
+    tool_chain_max_templates_per_user: int = Field(default=100, ge=1, le=10000, description="Maximum templates a single user can create")
+    tool_chain_sharing_enabled: bool = Field(default=True, description="Enable template sharing and forking")
+
     # gRPC Support Configuration (EXPERIMENTAL - disabled by default)
     mcpgateway_grpc_enabled: bool = Field(default=False, description="Enable gRPC to MCP translation support (experimental feature)")
     mcpgateway_grpc_reflection_enabled: bool = Field(default=True, description="Enable gRPC server reflection by default")
