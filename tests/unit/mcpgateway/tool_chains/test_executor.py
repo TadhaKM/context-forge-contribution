@@ -306,6 +306,302 @@ class TestReferenceResolution:
         assert result["msg"] == "Hello Alice, you have 5 items"
 
 
+# ===================================
+# Phase 2: Parallel, Retry, Timeout, Conditions
+# ===================================
+
+
+class TestParallelExecution:
+    @pytest.mark.asyncio
+    async def test_parallel_layer_executes_all(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [
+                    CompiledStep(step_id="a", tool_name="t1", timeout=30),
+                    CompiledStep(step_id="b", tool_name="t2", timeout=30),
+                    CompiledStep(step_id="c", tool_name="t3", timeout=30),
+                ],
+            ],
+        )
+        mock_invoke = AsyncMock(return_value={"ok": True})
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is True
+        assert len(result.steps) == 3
+        assert mock_invoke.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_parallel_one_failure_fail_policy(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [
+                    CompiledStep(step_id="a", tool_name="t1", timeout=30, on_error="fail"),
+                    CompiledStep(step_id="b", tool_name="t2", timeout=30),
+                ],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[Exception("boom"), {"ok": True}])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is False
+
+    @pytest.mark.asyncio
+    async def test_parallel_continue_policy(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [
+                    CompiledStep(step_id="a", tool_name="t1", timeout=30, on_error="continue"),
+                    CompiledStep(step_id="b", tool_name="t2", timeout=30),
+                ],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[Exception("boom"), {"ok": True}])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is False
+        assert len(result.steps) == 2
+
+    @pytest.mark.asyncio
+    async def test_dag_execution_with_parallel_layers(self, executor):
+        """Diamond DAG: root -> (left, right) -> join."""
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(step_id="root", tool_name="t", timeout=30)],
+                [
+                    CompiledStep(step_id="left", tool_name="t", timeout=30),
+                    CompiledStep(step_id="right", tool_name="t", timeout=30),
+                ],
+                [CompiledStep(step_id="join", tool_name="t", timeout=30, arguments_template={"l": "{{left.val}}", "r": "{{right.val}}"})],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[
+            {"val": "root_data"},
+            {"val": "left_data"},
+            {"val": "right_data"},
+            {"val": "joined"},
+        ])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is True
+        assert len(result.steps) == 4
+        # Verify join step received resolved arguments
+        join_call = mock_invoke.call_args_list[3]
+        assert join_call[0][1]["l"] == "left_data"
+        assert join_call[0][1]["r"] == "right_data"
+
+
+class TestRetryLogic:
+    @pytest.mark.asyncio
+    async def test_retry_succeeds_on_second_attempt(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(
+                    step_id="s1", tool_name="t1", timeout=30,
+                    retry=RetryConfig(max_attempts=2, backoff_seconds=0.1, backoff_multiplier=1.0),
+                )],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[Exception("transient"), {"ok": True}])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is True
+        assert result.steps[0].retry_count == 0  # Succeeded on second attempt (index 1), retry_count was set on first failure
+
+    @pytest.mark.asyncio
+    async def test_retry_exhausted(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(
+                    step_id="s1", tool_name="t1", timeout=30,
+                    retry=RetryConfig(max_attempts=2, backoff_seconds=0.1, backoff_multiplier=1.0),
+                )],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=Exception("always fails"))
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is False
+        assert "always fails" in result.steps[0].error
+        assert mock_invoke.call_count == 3  # 1 initial + 2 retries
+
+    @pytest.mark.asyncio
+    async def test_no_retry_by_default(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(step_id="s1", tool_name="t1", timeout=30)],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=Exception("fail"))
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is False
+        assert mock_invoke.call_count == 1  # No retries
+
+
+class TestTimeoutHandling:
+    @pytest.mark.asyncio
+    async def test_step_timeout(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(step_id="s1", tool_name="t1", timeout=1)],
+            ],
+        )
+
+        async def slow_invoke(*args, **kwargs):
+            await asyncio.sleep(10)
+
+        mock_invoke = AsyncMock(side_effect=slow_invoke)
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is False
+        assert "Timed out" in result.steps[0].error
+
+
+class TestAdvancedConditions:
+    @pytest.mark.asyncio
+    async def test_condition_with_step_reference(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(step_id="check", tool_name="t1", timeout=30)],
+                [CompiledStep(step_id="action", tool_name="t2", timeout=30, condition="{{check.status}} == active")],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[
+            {"status": "active"},
+            {"result": "done"},
+        ])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.success is True
+        assert result.steps[1].skipped is False
+
+    @pytest.mark.asyncio
+    async def test_condition_skips_when_not_matched(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(step_id="check", tool_name="t1", timeout=30)],
+                [CompiledStep(step_id="action", tool_name="t2", timeout=30, condition="{{check.status}} == active")],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[
+            {"status": "inactive"},
+        ])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.steps[1].skipped is True
+        assert mock_invoke.call_count == 1  # Only first step invoked
+
+    @pytest.mark.asyncio
+    async def test_condition_not_equal(self, executor):
+        chain = _make_compiled_chain(
+            parameters={"env": "production"},
+            execution_layers=[
+                [CompiledStep(step_id="s1", tool_name="t1", timeout=30, condition="{{env}} != test")],
+            ],
+        )
+        mock_invoke = _mock_invoke_tool()
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.steps[0].skipped is False
+
+    @pytest.mark.asyncio
+    async def test_condition_numeric_comparison(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(step_id="check", tool_name="t1", timeout=30)],
+                [CompiledStep(step_id="alert", tool_name="t2", timeout=30, condition="{{check.count}} > 100")],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[
+            {"count": "150"},
+            {"alert": "sent"},
+        ])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        assert result.steps[1].skipped is False
+
+    def test_evaluate_condition_truthy(self, executor):
+        assert executor._evaluate_condition("true", {}, {}) is True
+        assert executor._evaluate_condition("false", {}, {}) is False
+        assert executor._evaluate_condition("1", {}, {}) is True
+        assert executor._evaluate_condition("0", {}, {}) is False
+        assert executor._evaluate_condition("", {}, {}) is False
+
+
+class TestMixedOnErrorPolicies:
+    @pytest.mark.asyncio
+    async def test_mixed_policies(self, executor):
+        chain = _make_compiled_chain(
+            execution_layers=[
+                [CompiledStep(step_id="s1", tool_name="t1", timeout=30, on_error="skip")],
+                [CompiledStep(step_id="s2", tool_name="t2", timeout=30, on_error="continue")],
+                [CompiledStep(step_id="s3", tool_name="t3", timeout=30, on_error="fail")],
+            ],
+        )
+        mock_invoke = AsyncMock(side_effect=[
+            Exception("s1 fail"),
+            Exception("s2 fail"),
+            {"ok": True},
+        ])
+
+        with patch.object(executor, "_invoke_tool", mock_invoke):
+            with patch.object(executor, "_persist_execution_start"):
+                with patch.object(executor, "_persist_execution_complete"):
+                    result = await executor.execute(chain)
+
+        # s1: skip (continue), s2: continue (continue), s3: success
+        assert len(result.steps) == 3
+        assert result.steps[2].success is True
+
+
 class TestCorrelationId:
     @pytest.mark.asyncio
     async def test_provided_correlation_id(self, executor):
