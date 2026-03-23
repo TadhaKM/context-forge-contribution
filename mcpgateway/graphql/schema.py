@@ -216,10 +216,50 @@ def _apply_tool_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
         needle = filter_obj.search.lower()
         filtered = [node for node in filtered if needle in node.name.lower() or needle in node.description.lower()]
 
+    status_value = getattr(filter_obj, "status", None)
+    if status_value:
+        status_name = str(getattr(status_value, "name", status_value)).upper()
+        if status_name == "ACTIVE":
+            filtered = [node for node in filtered if not node.deprecated]
+        elif status_name == "DEPRECATED":
+            filtered = [node for node in filtered if node.deprecated]
+        elif status_name in {"BETA", "EXPERIMENTAL"}:
+            marker = status_name.lower()
+            filtered = [node for node in filtered if marker in {cap.lower() for cap in node.capabilities}]
+
     if not getattr(filter_obj, "include_deprecated", False):
         filtered = [node for node in filtered if not node.deprecated]
 
     return filtered
+
+
+def _apply_tool_ordering(nodes: List[Any], order_value: Any) -> List[Any]:
+    """Apply tool ordering to mapped GraphQL nodes.
+
+    Args:
+        nodes: Tool nodes.
+        order_value: Tool ordering enum value.
+
+    Returns:
+        List[Any]: Ordered tool nodes.
+    """
+    if not order_value:
+        return nodes
+
+    order_name = str(getattr(order_value, "name", order_value)).upper()
+
+    if order_name == "NAME_ASC":
+        return sorted(nodes, key=lambda node: node.name.lower())
+    if order_name == "NAME_DESC":
+        return sorted(nodes, key=lambda node: node.name.lower(), reverse=True)
+    if order_name == "UPDATED_ASC":
+        return sorted(nodes, key=lambda node: node.updated_at)
+    if order_name == "UPDATED_DESC":
+        return sorted(nodes, key=lambda node: node.updated_at, reverse=True)
+    if order_name == "POPULARITY_DESC":
+        return sorted(nodes, key=lambda node: getattr(getattr(node, "stats", None), "execution_count", 0), reverse=True)
+
+    return nodes
 
 
 def _apply_resource_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
@@ -284,6 +324,15 @@ def build_schema() -> Optional[Any]:
         POPULARITY_DESC = "POPULARITY_DESC"
 
     @strawberry.enum
+    class ToolStatus:
+        """Tool status options for filtering."""
+
+        ACTIVE = "ACTIVE"
+        DEPRECATED = "DEPRECATED"
+        EXPERIMENTAL = "EXPERIMENTAL"
+        BETA = "BETA"
+
+    @strawberry.enum
     class SearchableType:
         """Entity types for search."""
 
@@ -297,6 +346,7 @@ def build_schema() -> Optional[Any]:
 
         server_id: Optional[str] = strawberry.field(default=None, name="serverId")
         capabilities: Optional[List[str]] = None
+        status: Optional[ToolStatus] = None
         search: Optional[str] = None
         include_deprecated: bool = strawberry.field(default=False, name="includeDeprecated")
 
@@ -484,10 +534,9 @@ def build_schema() -> Optional[Any]:
             filter: Optional[ToolFilterInput] = None,
             first: Optional[int] = 20,
             after: Optional[str] = None,
-            order_by: Optional[ToolOrderBy] = None,
+            order_by: Optional[ToolOrderBy] = strawberry.field(default=ToolOrderBy.NAME_ASC, name="orderBy"),
         ) -> ToolConnection:
             """Resolve paginated tools."""
-            del order_by
             context: Dict[str, Any] = info.context
             tool_service = context["tool_service"]
             db = context["db"]
@@ -505,6 +554,7 @@ def build_schema() -> Optional[Any]:
 
             nodes = [_map_tool(item, Tool, Server, ToolStats) for item in items_raw]
             nodes = _apply_tool_filters(nodes, filter)
+            nodes = _apply_tool_ordering(nodes, order_by)
 
             edges = [ToolEdge(node=node, cursor=node.name) for node in nodes]
             return ToolConnection(

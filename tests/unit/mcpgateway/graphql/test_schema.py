@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 # First-Party
 from mcpgateway.graphql.schema import (
+    _apply_tool_ordering,
     _apply_prompt_filters,
     _apply_resource_filters,
     _apply_tool_filters,
@@ -112,3 +113,63 @@ def test_apply_prompt_filters_search() -> None:
     filtered = _apply_prompt_filters(nodes, filter_obj)
     assert len(filtered) == 1
     assert filtered[0].name == "translate"
+
+
+def test_apply_tool_filters_status_active_and_deprecated() -> None:
+    """Tool status filter supports ACTIVE and DEPRECATED states."""
+    nodes = [
+        SimpleNamespace(name="active-tool", description="active", deprecated=False, capabilities=["stable"], server=SimpleNamespace(id="s1")),
+        SimpleNamespace(name="old-tool", description="deprecated", deprecated=True, capabilities=["legacy"], server=SimpleNamespace(id="s1")),
+    ]
+
+    active_filter = SimpleNamespace(server_id=None, capabilities=None, status=SimpleNamespace(name="ACTIVE"), search=None, include_deprecated=True)
+    deprecated_filter = SimpleNamespace(server_id=None, capabilities=None, status=SimpleNamespace(name="DEPRECATED"), search=None, include_deprecated=True)
+
+    active_nodes = _apply_tool_filters(nodes, active_filter)
+    deprecated_nodes = _apply_tool_filters(nodes, deprecated_filter)
+
+    assert [node.name for node in active_nodes] == ["active-tool"]
+    assert [node.name for node in deprecated_nodes] == ["old-tool"]
+
+
+def test_apply_tool_filters_status_beta_and_experimental() -> None:
+    """Tool status filter supports BETA and EXPERIMENTAL via capability tags."""
+    nodes = [
+        SimpleNamespace(name="beta-tool", description="beta", deprecated=False, capabilities=["beta"], server=SimpleNamespace(id="s1")),
+        SimpleNamespace(name="exp-tool", description="exp", deprecated=False, capabilities=["experimental"], server=SimpleNamespace(id="s1")),
+    ]
+
+    beta_filter = SimpleNamespace(server_id=None, capabilities=None, status=SimpleNamespace(name="BETA"), search=None, include_deprecated=True)
+    exp_filter = SimpleNamespace(server_id=None, capabilities=None, status=SimpleNamespace(name="EXPERIMENTAL"), search=None, include_deprecated=True)
+
+    beta_nodes = _apply_tool_filters(nodes, beta_filter)
+    exp_nodes = _apply_tool_filters(nodes, exp_filter)
+
+    assert [node.name for node in beta_nodes] == ["beta-tool"]
+    assert [node.name for node in exp_nodes] == ["exp-tool"]
+
+
+def test_apply_tool_ordering_name_and_popularity() -> None:
+    """Tool ordering helper supports name and popularity sorting."""
+    nodes = [
+        SimpleNamespace(name="zeta", updated_at=datetime(2026, 1, 1), stats=SimpleNamespace(execution_count=3)),
+        SimpleNamespace(name="alpha", updated_at=datetime(2026, 1, 2), stats=SimpleNamespace(execution_count=10)),
+        SimpleNamespace(name="mid", updated_at=datetime(2026, 1, 3), stats=None),
+    ]
+
+    ordered_name = _apply_tool_ordering(nodes, SimpleNamespace(name="NAME_ASC"))
+    ordered_popularity = _apply_tool_ordering(nodes, SimpleNamespace(name="POPULARITY_DESC"))
+
+    assert [node.name for node in ordered_name] == ["alpha", "mid", "zeta"]
+    assert [node.name for node in ordered_popularity] == ["alpha", "zeta", "mid"]
+
+
+def test_apply_tool_ordering_updated_desc() -> None:
+    """Tool ordering helper supports updated timestamp descending."""
+    nodes = [
+        SimpleNamespace(name="old", updated_at=datetime(2026, 1, 1), stats=None),
+        SimpleNamespace(name="new", updated_at=datetime(2026, 1, 2), stats=None),
+    ]
+
+    ordered = _apply_tool_ordering(nodes, SimpleNamespace(name="UPDATED_DESC"))
+    assert [node.name for node in ordered] == ["new", "old"]
