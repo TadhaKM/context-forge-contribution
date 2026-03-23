@@ -262,6 +262,46 @@ def _apply_tool_ordering(nodes: List[Any], order_value: Any) -> List[Any]:
     return nodes
 
 
+def _normalize_first(first: Optional[int]) -> int:
+    """Normalize `first` to a safe pagination size.
+
+    Args:
+        first: Requested page size.
+
+    Returns:
+        int: Clamped page size within configured limits.
+    """
+    default_size = int(getattr(settings, "pagination_default_page_size", 20))
+    max_size = int(getattr(settings, "pagination_max_page_size", 100))
+
+    if first is None:
+        return default_size
+    if first < 1:
+        return 1
+    return min(first, max_size)
+
+
+def _tool_order_to_service_sort(order_value: Any) -> tuple[str, str]:
+    """Map GraphQL `ToolOrderBy` to ToolService sort arguments.
+
+    Args:
+        order_value: ToolOrderBy enum value.
+
+    Returns:
+        tuple[str, str]: `(sort_by, sort_order)` for ToolService.list_tools.
+    """
+    order_name = str(getattr(order_value, "name", order_value or "NAME_ASC")).upper()
+    mapping: Dict[str, tuple[str, str]] = {
+        "NAME_ASC": ("name", "asc"),
+        "NAME_DESC": ("name", "desc"),
+        # ToolService does not expose updated_at sorting yet; use created_at fallback.
+        "UPDATED_ASC": ("created_at", "asc"),
+        "UPDATED_DESC": ("created_at", "desc"),
+        "POPULARITY_DESC": ("execution_count", "desc"),
+    }
+    return mapping.get(order_name, ("name", "asc"))
+
+
 def _apply_resource_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
     """Apply resource filters to mapped GraphQL nodes.
 
@@ -541,16 +581,31 @@ def build_schema() -> Optional[Any]:
             tool_service = context["tool_service"]
             db = context["db"]
             token_teams = context.get("token_teams")
+            page_size = _normalize_first(first)
+            sort_by, sort_order = _tool_order_to_service_sort(order_by)
 
-            items_raw, next_cursor = _resolve_service_result(
-                await tool_service.list_tools(
+            requested_server_id = getattr(filter, "server_id", None) if filter else None
+
+            if requested_server_id:
+                items_raw = await tool_service.list_server_tools(
                     db=db,
-                    cursor=after,
-                    limit=first,
+                    server_id=requested_server_id,
                     token_teams=token_teams,
                     include_inactive=False,
                 )
-            )
+                next_cursor = None
+            else:
+                items_raw, next_cursor = _resolve_service_result(
+                    await tool_service.list_tools(
+                        db=db,
+                        cursor=after,
+                        limit=page_size,
+                        token_teams=token_teams,
+                        include_inactive=False,
+                        sort_by=sort_by,
+                        sort_order=sort_order,
+                    )
+                )
 
             nodes = [_map_tool(item, Tool, Server, ToolStats) for item in items_raw]
             nodes = _apply_tool_filters(nodes, filter)
@@ -574,7 +629,7 @@ def build_schema() -> Optional[Any]:
             if server_id:
                 items_raw = await tool_service.list_server_tools(db=db, server_id=server_id, token_teams=token_teams)
             else:
-                items_raw, _ = _resolve_service_result(await tool_service.list_tools(db=db, limit=200, token_teams=token_teams))
+                items_raw, _ = _resolve_service_result(await tool_service.list_tools(db=db, limit=_normalize_first(200), token_teams=token_teams))
 
             for item in items_raw:
                 if str(getattr(item, "name", "")) == name:

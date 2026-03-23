@@ -12,12 +12,14 @@ from types import SimpleNamespace
 
 # First-Party
 from mcpgateway.graphql.schema import (
+    _normalize_first,
     _apply_tool_ordering,
     _apply_prompt_filters,
     _apply_resource_filters,
     _apply_tool_filters,
     _resolve_service_result,
     _safe_capabilities,
+    _tool_order_to_service_sort,
     _to_datetime,
     GRAPHQL_AVAILABLE,
     build_schema,
@@ -173,3 +175,20 @@ def test_apply_tool_ordering_updated_desc() -> None:
 
     ordered = _apply_tool_ordering(nodes, SimpleNamespace(name="UPDATED_DESC"))
     assert [node.name for node in ordered] == ["new", "old"]
+
+
+def test_normalize_first_clamps_values() -> None:
+    """Pagination helper clamps values into safe bounds."""
+    assert _normalize_first(None) >= 1
+    assert _normalize_first(0) == 1
+    assert _normalize_first(-10) == 1
+    assert _normalize_first(5) == 5
+
+
+def test_tool_order_to_service_sort_mapping() -> None:
+    """Order mapping helper returns expected service sort fields."""
+    assert _tool_order_to_service_sort(SimpleNamespace(name="NAME_ASC")) == ("name", "asc")
+    assert _tool_order_to_service_sort(SimpleNamespace(name="NAME_DESC")) == ("name", "desc")
+    assert _tool_order_to_service_sort(SimpleNamespace(name="POPULARITY_DESC")) == ("execution_count", "desc")
+    assert _tool_order_to_service_sort(SimpleNamespace(name="UPDATED_DESC")) == ("created_at", "desc")
+    assert _tool_order_to_service_sort(SimpleNamespace(name="UNKNOWN")) == ("name", "asc")
