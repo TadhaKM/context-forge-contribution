@@ -3083,9 +3083,8 @@ class Tool(Base):
             str: One of "active", "deprecated", "sunset", or "removed".
 
         Examples:
-            >>> t = Tool.__new__(Tool)
-            >>> t.deprecation = None
-            >>> t.deprecation_status
+            >>> from types import SimpleNamespace
+            >>> Tool.deprecation_status.fget(SimpleNamespace(deprecation=None))
             'active'
         """
         if self.deprecation is None:
