@@ -1356,6 +1356,11 @@ class Settings(BaseSettings):
     analytics_export_enabled: bool = Field(default=True, description="Allow users to export their analytics data")
     analytics_delete_enabled: bool = Field(default=True, description="Allow users to request deletion of their analytics data")
 
+    # Analytics Ranking Integration
+    analytics_ranking_enabled: bool = Field(default=True, description="Enable analytics-based ranking boost in tool search results")
+    analytics_ranking_weight: float = Field(default=0.4, ge=0.0, le=1.0, description="Weight of analytics score vs text relevance (0=text only, 1=analytics only)")
+    analytics_ranking_rollout_percentage: int = Field(default=100, ge=0, le=100, description="Percentage of users who receive analytics-boosted results (A/B testing)")
+
     # Registry Cache Configuration (reduces DB queries for list endpoints)
     registry_cache_enabled: bool = Field(default=True, description="Enable caching for registry list endpoints (tools, prompts, resources, etc.)")
     registry_cache_tools_ttl: int = Field(default=20, ge=5, le=300, description="TTL in seconds for tools list cache")

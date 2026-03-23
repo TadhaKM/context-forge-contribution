@@ -19,7 +19,7 @@ Team C is responsible for:
 # Standard
 import json
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # First-Party
 from sqlalchemy.orm import Session
@@ -144,14 +144,20 @@ class SemanticSearchService:
         db: Optional[Session] = None,
         limit: int = 10,
         threshold: Optional[float] = None,
+        user_email: Optional[str] = None,
     ) -> List[ToolSearchResult]:
         """Perform semantic search for tools matching the query.
+
+        When analytics ranking is enabled and the user falls within the rollout
+        cohort, results are re-ranked by a blend of text relevance and the
+        pre-computed ``composite_score`` from the ``tool_ranking_scores`` table.
 
         Args:
             query: Natural language search query
             db: Database session for vector search operations
             limit: Maximum number of results (1-50)
             threshold: Optional similarity threshold (0-1)
+            user_email: Optional user email for A/B cohort assignment
 
         Returns:
             List of matching tools ranked by relevance
@@ -214,10 +220,55 @@ class SemanticSearchService:
                 db=db,
             )
 
-        # 4. Store cache
+        # 4. Analytics ranking boost (A/B tested)
+        ranking_method = "baseline"
+        try:
+            from mcpgateway.services.analytics_query_service import get_analytics_query_service
+
+            svc = get_analytics_query_service()
+            if svc.is_user_in_analytics_cohort(user_email) and results:
+                ranking_method = "analytics"
+                results = self._apply_analytics_ranking(results, svc)
+        except Exception:
+            pass  # Graceful fallback to baseline ranking
+
+        # 5. Log search event
+        try:
+            from mcpgateway.services.analytics_query_service import get_analytics_query_service
+
+            svc = get_analytics_query_service()
+            svc.log_search_event(
+                query=normalized_query,
+                user_email=user_email,
+                ranking_method=ranking_method,
+                result_count=len(results),
+            )
+        except Exception:
+            pass  # Non-critical
+
+        # 6. Store cache
         await self._set_redis_cache(cache_key, results)
         self._set_memory_cache(cache_key, results)
 
+        return results
+
+    def _apply_analytics_ranking(
+        self, results: List[ToolSearchResult], svc: Any
+    ) -> List[ToolSearchResult]:
+        """Re-rank results blending text relevance with analytics composite score."""
+        from mcpgateway.config import settings as _settings
+
+        tool_names = [r.tool_name for r in results]
+        scores = svc.get_ranking_scores_for_tools(tool_names)
+
+        weight = _settings.analytics_ranking_weight
+
+        for result in results:
+            analytics_score = scores.get(result.tool_name, 0.0)
+            blended = (1 - weight) * result.similarity_score + weight * analytics_score
+            result.similarity_score = round(blended, 4)
+
+        results.sort(key=lambda r: r.similarity_score, reverse=True)
         return results
 
 

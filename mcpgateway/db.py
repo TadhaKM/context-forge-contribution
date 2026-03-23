@@ -2504,6 +2504,89 @@ class A2AAgentMetricsHourly(Base):
 
 
 # ===================================
+# Tool Ranking Score Model
+# ===================================
+
+
+class ToolRankingScore(Base):
+    """Pre-computed composite ranking score for each tool.
+
+    Stores individual component scores, weights, and a weighted composite score
+    used to boost tool search results.  Scores are periodically recomputed by a
+    background job or admin action.
+
+    Attributes:
+        tool_id: FK to ``tools.id`` (one ranking row per tool).
+        composite_score: Weighted sum of component scores (0-1).
+        popularity_score: Normalised invocation volume (0-1).
+        success_rate_score: Success ratio (0-1).
+        latency_score: Inverse-normalised latency (lower latency → higher score, 0-1).
+        recency_score: How recently the tool was used (0-1).
+        trend_score: Growth / trending momentum (0-1).
+        rating_score: Explicit user rating score (0-1, default 0.5).
+        popularity_weight … rating_weight: Corresponding weight applied.
+        category: Optional category tag for per-category ranking.
+        computed_at: UTC timestamp of last computation.
+    """
+
+    __tablename__ = "tool_ranking_scores"
+    __table_args__ = (
+        Index("ix_tool_ranking_scores_composite", "composite_score"),
+        Index("ix_tool_ranking_scores_category", "category"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tool_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("tools.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    composite_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    # Component scores (each 0-1)
+    popularity_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    success_rate_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    latency_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    recency_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    trend_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    rating_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+
+    # Weights applied for this computation
+    popularity_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.25)
+    success_rate_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.20)
+    latency_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
+    recency_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
+    trend_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
+    rating_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.10)
+
+    category: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class SearchEvent(Base):
+    """Audit log for tool search events with A/B ranking method tracking.
+
+    Records every search invocation along with which ranking method was used
+    (``analytics`` vs ``baseline``), enabling analysis of ranking quality.
+    """
+
+    __tablename__ = "search_events"
+    __table_args__ = (
+        Index("ix_search_events_timestamp", "timestamp"),
+        Index("ix_search_events_ranking_method", "ranking_method"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    user_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    ranking_method: Mapped[str] = mapped_column(String(20), nullable=False, default="baseline")
+    result_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+# ===================================
 # Observability Models (OpenTelemetry-style traces, spans, events)
 # ===================================
 
