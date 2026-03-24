@@ -7,11 +7,14 @@ Unit tests for GraphQL schema bootstrap.
 """
 
 # Standard
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 
 # First-Party
 from mcpgateway.graphql.schema import (
+    _cacheable_teams_value,
+    _get_or_set_request_cache,
     _paginate_nodes,
     _normalize_first,
     _apply_tool_ordering,
@@ -223,3 +226,44 @@ def test_paginate_nodes_unknown_after_starts_from_beginning() -> None:
 
     assert [node.name for node in page] == ["a"]
     assert next_cursor == "a"
+
+
+def test_cacheable_teams_value_normalization() -> None:
+    """Team scoping values normalize into deterministic cache-key forms."""
+    assert _cacheable_teams_value(None) is None
+    assert _cacheable_teams_value(["team-a", "team-b"]) == ("team-a", "team-b")
+    assert _cacheable_teams_value({"team-b", "team-a"}) == ("team-a", "team-b")
+    assert _cacheable_teams_value(("team-a",)) == ("team-a",)
+
+
+def test_get_or_set_request_cache_uses_cached_value() -> None:
+    """Second fetch with same namespace/key returns cached result."""
+    context = {}
+    calls = {"count": 0}
+
+    async def fetcher() -> str:
+        calls["count"] += 1
+        return "payload"
+
+    first = asyncio.run(_get_or_set_request_cache(context, "tools", ("k",), fetcher))
+    second = asyncio.run(_get_or_set_request_cache(context, "tools", ("k",), fetcher))
+
+    assert first == "payload"
+    assert second == "payload"
+    assert calls["count"] == 1
+
+
+def test_get_or_set_request_cache_isolated_by_namespace() -> None:
+    """Different namespaces use separate cache buckets."""
+    context = {}
+    calls = {"count": 0}
+
+    async def fetcher() -> int:
+        calls["count"] += 1
+        return calls["count"]
+
+    tools_value = asyncio.run(_get_or_set_request_cache(context, "tools", "same-key", fetcher))
+    prompts_value = asyncio.run(_get_or_set_request_cache(context, "prompts", "same-key", fetcher))
+
+    assert tools_value == 1
+    assert prompts_value == 2

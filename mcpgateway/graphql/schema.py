@@ -12,6 +12,7 @@ GraphQL extra is present.
 """
 
 # Standard
+import asyncio
 import importlib
 import importlib.util
 from datetime import datetime, timezone
@@ -332,6 +333,54 @@ def _paginate_nodes(nodes: List[Any], first: Optional[int], after: Optional[str]
     return page_nodes, next_cursor
 
 
+def _cacheable_teams_value(token_teams: Any) -> Any:
+    """Normalize token teams into a hashable cache-key component.
+
+    Args:
+        token_teams: Team scoping payload from auth context.
+
+    Returns:
+        Any: Hashable and deterministic representation for cache keys.
+    """
+    if token_teams is None:
+        return None
+    if isinstance(token_teams, list):
+        return tuple(token_teams)
+    if isinstance(token_teams, set):
+        return tuple(sorted(token_teams))
+    if isinstance(token_teams, tuple):
+        return token_teams
+    return str(token_teams)
+
+
+async def _get_or_set_request_cache(context: Dict[str, Any], namespace: str, key: Any, fetcher: Any) -> Any:
+    """Get request-scoped cached value or fetch and store it.
+
+    Args:
+        context: GraphQL request context.
+        namespace: Cache namespace to avoid key collisions.
+        key: Cache key inside the namespace.
+        fetcher: Async callable returning the value when cache miss occurs.
+
+    Returns:
+        Any: Cached or freshly fetched value.
+    """
+    cache_root = context.setdefault("_graphql_request_cache", {})
+    scoped_cache = cache_root.setdefault(namespace, {})
+
+    if key in scoped_cache:
+        return scoped_cache[key]
+
+    if asyncio.iscoroutinefunction(fetcher):
+        value = await fetcher()
+    else:
+        maybe_coroutine = fetcher()
+        value = await maybe_coroutine if asyncio.iscoroutine(maybe_coroutine) else maybe_coroutine
+
+    scoped_cache[key] = value
+    return value
+
+
 def _apply_resource_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
     """Apply resource filters to mapped GraphQL nodes.
 
@@ -613,15 +662,26 @@ def build_schema() -> Optional[Any]:
             token_teams = context.get("token_teams")
             page_size = _normalize_first(first)
             sort_by, sort_order = _tool_order_to_service_sort(order_by)
+            teams_cache_key = _cacheable_teams_value(token_teams)
 
             requested_server_id = getattr(filter, "server_id", None) if filter else None
 
             if requested_server_id:
-                items_raw = await tool_service.list_server_tools(
-                    db=db,
-                    server_id=requested_server_id,
-                    token_teams=token_teams,
-                    include_inactive=False,
+                cache_key = (requested_server_id, teams_cache_key, False)
+
+                async def _fetch_server_tools() -> Any:
+                    return await tool_service.list_server_tools(
+                        db=db,
+                        server_id=requested_server_id,
+                        token_teams=token_teams,
+                        include_inactive=False,
+                    )
+
+                items_raw = await _get_or_set_request_cache(
+                    context=context,
+                    namespace="list_server_tools",
+                    key=cache_key,
+                    fetcher=_fetch_server_tools,
                 )
                 nodes = [_map_tool(item, Tool, Server, ToolStats) for item in items_raw]
                 nodes = _apply_tool_filters(nodes, filter)
@@ -634,8 +694,10 @@ def build_schema() -> Optional[Any]:
                     total_count=len(nodes),
                 )
             else:
-                items_raw, next_cursor = _resolve_service_result(
-                    await tool_service.list_tools(
+                cache_key = (after, page_size, teams_cache_key, False, sort_by, sort_order)
+
+                async def _fetch_tools_page() -> Any:
+                    return await tool_service.list_tools(
                         db=db,
                         cursor=after,
                         limit=page_size,
@@ -643,6 +705,14 @@ def build_schema() -> Optional[Any]:
                         include_inactive=False,
                         sort_by=sort_by,
                         sort_order=sort_order,
+                    )
+
+                items_raw, next_cursor = _resolve_service_result(
+                    await _get_or_set_request_cache(
+                        context=context,
+                        namespace="list_tools",
+                        key=cache_key,
+                        fetcher=_fetch_tools_page,
                     )
                 )
 
@@ -664,11 +734,34 @@ def build_schema() -> Optional[Any]:
             tool_service = context["tool_service"]
             db = context["db"]
             token_teams = context.get("token_teams")
+            teams_cache_key = _cacheable_teams_value(token_teams)
 
             if server_id:
-                items_raw = await tool_service.list_server_tools(db=db, server_id=server_id, token_teams=token_teams)
+                cache_key = (server_id, teams_cache_key, True)
+
+                async def _fetch_server_tools() -> Any:
+                    return await tool_service.list_server_tools(db=db, server_id=server_id, token_teams=token_teams)
+
+                items_raw = await _get_or_set_request_cache(
+                    context=context,
+                    namespace="list_server_tools",
+                    key=cache_key,
+                    fetcher=_fetch_server_tools,
+                )
             else:
-                items_raw, _ = _resolve_service_result(await tool_service.list_tools(db=db, limit=_normalize_first(200), token_teams=token_teams))
+                cache_key = (None, _normalize_first(200), teams_cache_key, True, "name", "asc")
+
+                async def _fetch_tools_page() -> Any:
+                    return await tool_service.list_tools(db=db, limit=_normalize_first(200), token_teams=token_teams)
+
+                items_raw, _ = _resolve_service_result(
+                    await _get_or_set_request_cache(
+                        context=context,
+                        namespace="list_tools",
+                        key=cache_key,
+                        fetcher=_fetch_tools_page,
+                    )
+                )
 
             for item in items_raw:
                 if str(getattr(item, "name", "")) == name:
