@@ -1,0 +1,59 @@
+name: test_automation
+version: "1.0.0"
+description: "Set up test environment, run tests, and generate reports"
+author: builtin
+category: testing
+tags:
+  - test
+  - automation
+  - qa
+parameters:
+  - name: test_suite
+    type: string
+    required: true
+    description: "Test suite to execute"
+  - name: environment
+    type: string
+    required: false
+    default: staging
+    description: "Target environment"
+steps:
+  - step_id: setup
+    name: Setup Environment
+    tool_name: env_setup
+    arguments:
+      environment: "{{environment}}"
+      suite: "{{test_suite}}"
+    timeout: 120
+    on_error: fail
+  - step_id: run
+    name: Execute Tests
+    tool_name: test_runner
+    arguments:
+      suite: "{{test_suite}}"
+      env_config: "{{setup.config}}"
+    depends_on:
+      - setup
+    timeout: 300
+    on_error: continue
+    retry:
+      max_attempts: 1
+      backoff_seconds: 5.0
+      backoff_multiplier: 1.0
+  - step_id: report
+    name: Generate Report
+    tool_name: test_report
+    arguments:
+      results: "{{run.results}}"
+      suite: "{{test_suite}}"
+    depends_on:
+      - run
+    timeout: 30
+output_mapping:
+  - key: pass_rate
+    source: run.pass_rate
+  - key: report_url
+    source: report.url
+  - key: failures
+    source: run.failures
+execution_mode: dag

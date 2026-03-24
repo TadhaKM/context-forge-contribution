@@ -1,0 +1,55 @@
+name: incident_response
+version: "1.0.0"
+description: "Automated incident detection, triage, and notification workflow"
+author: builtin
+category: operations
+tags:
+  - incident
+  - alerting
+  - ops
+parameters:
+  - name: alert_id
+    type: string
+    required: true
+    description: "Alert identifier to investigate"
+  - name: severity_threshold
+    type: string
+    required: false
+    default: medium
+    description: "Minimum severity to escalate"
+steps:
+  - step_id: detect
+    name: Gather Alert Details
+    tool_name: alert_details
+    arguments:
+      alert_id: "{{alert_id}}"
+    timeout: 15
+    on_error: fail
+  - step_id: triage
+    name: Triage Incident
+    tool_name: incident_triage
+    arguments:
+      alert_data: "{{detect.data}}"
+      threshold: "{{severity_threshold}}"
+    depends_on:
+      - detect
+    timeout: 30
+  - step_id: notify
+    name: Send Notifications
+    tool_name: send_notification
+    arguments:
+      incident: "{{triage.incident}}"
+      severity: "{{triage.severity}}"
+      channel: "{{triage.notification_channel}}"
+    depends_on:
+      - triage
+    condition: "{{triage.requires_notification}} == true"
+    timeout: 15
+output_mapping:
+  - key: incident_id
+    source: triage.incident_id
+  - key: severity
+    source: triage.severity
+  - key: notification_sent
+    source: notify.sent
+execution_mode: dag

@@ -23,7 +23,7 @@ Examples:
     >>> service = MetaServerService()
     >>> tools = service.get_meta_tool_definitions()
     >>> len(tools)
-    9
+    12
     >>> tools[0]["name"]
     'search_tools'
 """
@@ -31,6 +31,7 @@ Examples:
 # Standard
 import fnmatch
 import logging
+import uuid
 from typing import Any, Dict, List, Optional, Set
 
 # Third-Party
@@ -77,7 +78,7 @@ class MetaServerService:
         >>> defs = service.get_meta_tool_definitions()
         >>> isinstance(defs, list)
         True
-        >>> len(defs) == 9
+        >>> len(defs) == 12
         True
     """
 
@@ -93,7 +94,7 @@ class MetaServerService:
         Examples:
             >>> service = MetaServerService()
             >>> tools = service.get_meta_tool_definitions()
-            >>> {t["name"] for t in tools} == {"search_tools", "list_tools", "describe_tool", "execute_tool", "get_tool_categories", "get_similar_tools", "search_agents", "delegate_task", "orchestrate_agents"}
+            >>> {t["name"] for t in tools} == {"search_tools", "list_tools", "describe_tool", "execute_tool", "get_tool_categories", "get_similar_tools", "search_agents", "delegate_task", "orchestrate_agents", "execute_chain", "list_chain_templates", "search_chain_templates"}
             True
         """
         return [{"name": name, "description": defn["description"], "inputSchema": defn["input_schema"]} for name, defn in META_TOOL_DEFINITIONS.items()]
@@ -194,6 +195,9 @@ class MetaServerService:
             "search_agents": self._search_agents,
             "delegate_task": self._delegate_task,
             "orchestrate_agents": self._orchestrate_agents,
+            "execute_chain": self._execute_chain,
+            "list_chain_templates": self._list_chain_templates,
+            "search_chain_templates": self._search_chain_templates,
         }
 
         handler = handlers.get(tool_name)
@@ -1156,6 +1160,114 @@ class MetaServerService:
                 total_execution_time_ms=0,
                 aggregated_result={"error": str(e)},
             ).model_dump(by_alias=True)
+
+    # ------------------------------------------------------------------
+    # Tool Chain handlers
+    # ------------------------------------------------------------------
+
+    async def _execute_chain(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Execute a tool chain template by name."""
+        from mcpgateway.meta_server.schemas import ExecuteChainResponse  # pylint: disable=import-outside-toplevel
+        from mcpgateway.tool_chains.compiler import ChainCompiler  # pylint: disable=import-outside-toplevel
+        from mcpgateway.tool_chains.executor import ChainExecutor  # pylint: disable=import-outside-toplevel
+        from mcpgateway.tool_chains.registry import get_tool_chain_registry_service  # pylint: disable=import-outside-toplevel
+        from mcpgateway.tool_chains.schemas import ToolChainTemplateDef  # pylint: disable=import-outside-toplevel
+
+        template_name = arguments.get("template_name")
+        if not template_name:
+            raise ValueError("template_name is required")
+
+        parameter_values = arguments.get("parameter_values", {})
+        correlation_id = arguments.get("correlation_id") or str(uuid.uuid4())
+        template_version = arguments.get("template_version")
+
+        registry = get_tool_chain_registry_service()
+        db_gen = get_db()
+        db = next(db_gen)
+        try:
+            template_data = registry.get_template_by_name(db, template_name, version=template_version)
+            if not template_data:
+                raise ValueError(f"Template '{template_name}' not found")
+
+            template_def = ToolChainTemplateDef(**template_data["template_json"])
+            compiler = ChainCompiler()
+            compiled = compiler.compile(template_def, parameter_values)
+
+            executor = ChainExecutor()
+            user_email = arguments.get("user_email")
+            result = await executor.execute(compiled, user_email=user_email, correlation_id=correlation_id)
+
+            registry.increment_usage_count(db, template_data["id"])
+            db.commit()
+
+            return ExecuteChainResponse(
+                template_name=result.template_name,
+                success=result.success,
+                output=result.output,
+                steps=[s.model_dump() for s in result.steps],
+                total_execution_time_ms=result.total_execution_time_ms,
+                correlation_id=result.correlation_id,
+                error=result.error,
+            ).model_dump(by_alias=True)
+        finally:
+            try:
+                next(db_gen)
+            except StopIteration:
+                pass
+
+    async def _list_chain_templates(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """List available tool chain templates."""
+        from mcpgateway.meta_server.schemas import ListChainTemplatesResponse  # pylint: disable=import-outside-toplevel
+        from mcpgateway.tool_chains.registry import get_tool_chain_registry_service  # pylint: disable=import-outside-toplevel
+
+        category = arguments.get("category")
+        tags = arguments.get("tags", [])
+        limit = arguments.get("limit", 50)
+        offset = arguments.get("offset", 0)
+
+        registry = get_tool_chain_registry_service()
+        db_gen = get_db()
+        db = next(db_gen)
+        try:
+            result = registry.list_templates(
+                db, category=category, tags=tags or None, limit=limit, offset=offset
+            )
+            return ListChainTemplatesResponse(
+                templates=result["templates"],
+                total_count=result["total_count"],
+                has_more=result["has_more"],
+            ).model_dump(by_alias=True)
+        finally:
+            try:
+                next(db_gen)
+            except StopIteration:
+                pass
+
+    async def _search_chain_templates(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Search for tool chain templates."""
+        from mcpgateway.meta_server.schemas import SearchChainTemplatesResponse  # pylint: disable=import-outside-toplevel
+        from mcpgateway.tool_chains.registry import get_tool_chain_registry_service  # pylint: disable=import-outside-toplevel
+
+        query = arguments.get("query", "")
+        limit = arguments.get("limit", 50)
+        offset = arguments.get("offset", 0)
+
+        registry = get_tool_chain_registry_service()
+        db_gen = get_db()
+        db = next(db_gen)
+        try:
+            result = registry.list_templates(db, search=query, limit=limit, offset=offset)
+            return SearchChainTemplatesResponse(
+                templates=result["templates"],
+                total_count=result["total_count"],
+                query=query,
+                has_more=result["has_more"],
+            ).model_dump(by_alias=True)
+        finally:
+            try:
+                next(db_gen)
+            except StopIteration:
+                pass
 
 
 # Module-level singleton

@@ -8263,6 +8263,16 @@ if settings.analytics_enabled:
     app.include_router(analytics_router)
     logger.info("Analytics router included - usage analytics and collaborative filtering enabled")
 
+# Include tool chain templates router if enabled
+if settings.tool_chain_enabled:
+    try:
+        from mcpgateway.routers.tool_chain_router import router as tool_chain_router  # pylint: disable=import-outside-toplevel
+
+        app.include_router(tool_chain_router)
+        logger.info("Tool chain templates router included")
+    except ImportError as e:
+        logger.warning(f"Failed to import tool chain router: {e}")
+
 # Include log search router if structured logging is enabled
 if getattr(settings, "structured_logging_enabled", True):
     try:

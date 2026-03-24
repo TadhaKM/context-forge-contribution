@@ -316,11 +316,12 @@ class TestMetaToolDefinitions:
     """Tests for the META_TOOL_DEFINITIONS registry."""
 
     def test_all_nine_tools_defined(self):
-        """Test that all nine meta-tools are defined."""
+        """Test that all twelve meta-tools are defined."""
         expected = {
             "search_tools", "list_tools", "describe_tool", "execute_tool",
             "get_tool_categories", "get_similar_tools",
             "search_agents", "delegate_task", "orchestrate_agents",
+            "execute_chain", "list_chain_templates", "search_chain_templates",
         }
         assert set(META_TOOL_DEFINITIONS.keys()) == expected
 
@@ -346,12 +347,15 @@ class TestMetaServerService:
         """Test that meta-tool definitions are returned correctly."""
         service = MetaServerService()
         defs = service.get_meta_tool_definitions()
-        assert len(defs) == 9
+        assert len(defs) == 12
         names = {d["name"] for d in defs}
         assert "search_tools" in names
         assert "execute_tool" in names
         assert "search_agents" in names
         assert "delegate_task" in names
+        assert "execute_chain" in names
+        assert "list_chain_templates" in names
+        assert "search_chain_templates" in names
         assert "orchestrate_agents" in names
 
     def test_is_meta_server(self):
@@ -1933,7 +1937,7 @@ class TestMetaToolDefinitionsIncludeAgentTools:
         assert "input_schema" in META_TOOL_DEFINITIONS["orchestrate_agents"]
 
     def test_total_meta_tools_count(self):
-        assert len(META_TOOL_DEFINITIONS) == 9
+        assert len(META_TOOL_DEFINITIONS) == 12
 
 
 class TestSearchAgentsMeta:

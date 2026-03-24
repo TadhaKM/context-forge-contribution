@@ -618,6 +618,66 @@ class OrchestrateResponse(BaseModelWithConfigDict):
     aggregated_result: Optional[Any] = Field(None, description="Aggregated result from all steps")
 
 
+# ===================================
+# Tool Chain Meta-Tool Schemas
+# ===================================
+
+
+class ExecuteChainRequest(BaseModelWithConfigDict):
+    """Request schema for the execute_chain meta-tool."""
+
+    template_name: str = Field(..., description="Name of the tool chain template to execute")
+    parameter_values: Dict[str, Any] = Field(default_factory=dict, description="Parameter values for the template")
+    correlation_id: Optional[str] = Field(None, description="Correlation ID for tracking")
+    template_version: Optional[str] = Field(None, description="Specific template version (latest if omitted)")
+
+
+class ExecuteChainResponse(BaseModelWithConfigDict):
+    """Response schema for the execute_chain meta-tool."""
+
+    template_name: str = Field(..., description="Template that was executed")
+    success: bool = Field(..., description="Whether execution succeeded")
+    output: Optional[Dict[str, Any]] = Field(None, description="Aggregated chain output")
+    steps: List[Dict[str, Any]] = Field(default_factory=list, description="Per-step execution results")
+    total_execution_time_ms: float = Field(0.0, ge=0, description="Total execution time in milliseconds")
+    correlation_id: str = Field(..., description="Correlation ID for tracking")
+    error: Optional[str] = Field(None, description="Error message if failed")
+
+
+class ListChainTemplatesRequest(BaseModelWithConfigDict):
+    """Request schema for the list_chain_templates meta-tool."""
+
+    category: Optional[str] = Field(None, description="Filter by category")
+    tags: List[str] = Field(default_factory=list, description="Filter by tags")
+    limit: int = Field(50, ge=1, le=200, description="Maximum results to return")
+    offset: int = Field(0, ge=0, description="Number of results to skip")
+
+
+class ListChainTemplatesResponse(BaseModelWithConfigDict):
+    """Response schema for the list_chain_templates meta-tool."""
+
+    templates: List[Dict[str, Any]] = Field(default_factory=list, description="Template summaries")
+    total_count: int = Field(0, description="Total matching templates")
+    has_more: bool = Field(False, description="Whether more results exist")
+
+
+class SearchChainTemplatesRequest(BaseModelWithConfigDict):
+    """Request schema for the search_chain_templates meta-tool."""
+
+    query: str = Field(..., min_length=1, description="Search query text")
+    limit: int = Field(50, ge=1, le=200, description="Maximum results to return")
+    offset: int = Field(0, ge=0, description="Number of results to skip")
+
+
+class SearchChainTemplatesResponse(BaseModelWithConfigDict):
+    """Response schema for the search_chain_templates meta-tool."""
+
+    templates: List[Dict[str, Any]] = Field(default_factory=list, description="Matching templates")
+    total_count: int = Field(0, description="Total matching templates")
+    query: str = Field(..., description="The search query used")
+    has_more: bool = Field(False, description="Whether more results exist")
+
+
 # Meta-Tool Definition Constants
 
 #: Registry of meta-tool names and their input schemas.
@@ -658,5 +718,17 @@ META_TOOL_DEFINITIONS: Dict[str, Dict[str, Any]] = {
     "orchestrate_agents": {
         "description": "Execute a multi-agent workflow with sequential, parallel, or DAG-based execution of task steps across multiple agents.",
         "input_schema": OrchestrateRequest.model_json_schema(),
+    },
+    "execute_chain": {
+        "description": "Execute a tool chain template by name with the provided parameter values. Returns step results and aggregated output.",
+        "input_schema": ExecuteChainRequest.model_json_schema(),
+    },
+    "list_chain_templates": {
+        "description": "List available tool chain templates with optional filtering by category and tags.",
+        "input_schema": ListChainTemplatesRequest.model_json_schema(),
+    },
+    "search_chain_templates": {
+        "description": "Search for tool chain templates using text matching on name, description, and tags.",
+        "input_schema": SearchChainTemplatesRequest.model_json_schema(),
     },
 }

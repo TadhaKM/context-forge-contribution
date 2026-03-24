@@ -1,0 +1,57 @@
+name: security_audit
+version: "1.0.0"
+description: "Scan, analyze, and report security vulnerabilities"
+author: builtin
+category: security
+tags:
+  - security
+  - audit
+  - scanning
+parameters:
+  - name: target
+    type: string
+    required: true
+    description: "Target to scan (URL, repo, or IP)"
+  - name: scan_type
+    type: string
+    required: false
+    default: full
+    description: "Scan type"
+    enum:
+      - quick
+      - full
+      - deep
+steps:
+  - step_id: scan
+    name: Security Scan
+    tool_name: security_scanner
+    arguments:
+      target: "{{target}}"
+      scan_type: "{{scan_type}}"
+    timeout: 300
+    on_error: fail
+  - step_id: analyze
+    name: Analyze Findings
+    tool_name: vuln_analyzer
+    arguments:
+      findings: "{{scan.findings}}"
+    depends_on:
+      - scan
+    timeout: 60
+  - step_id: report
+    name: Generate Report
+    tool_name: security_report
+    arguments:
+      analysis: "{{analyze.analysis}}"
+      target: "{{target}}"
+    depends_on:
+      - analyze
+    timeout: 30
+output_mapping:
+  - key: critical_count
+    source: analyze.critical_count
+  - key: report_url
+    source: report.url
+  - key: risk_score
+    source: analyze.risk_score
+execution_mode: dag

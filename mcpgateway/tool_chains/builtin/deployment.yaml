@@ -1,0 +1,73 @@
+name: deployment
+version: "1.0.0"
+description: "Build, test, deploy, and verify a service"
+author: builtin
+category: devops
+tags:
+  - deploy
+  - ci
+  - cd
+parameters:
+  - name: service_name
+    type: string
+    required: true
+    description: "Service to deploy"
+  - name: environment
+    type: string
+    required: true
+    description: "Target environment"
+  - name: version_tag
+    type: string
+    required: true
+    description: "Version tag to deploy"
+steps:
+  - step_id: build
+    name: Build Service
+    tool_name: service_build
+    arguments:
+      service: "{{service_name}}"
+      tag: "{{version_tag}}"
+    timeout: 300
+    on_error: fail
+  - step_id: test
+    name: Run Smoke Tests
+    tool_name: smoke_test
+    arguments:
+      service: "{{service_name}}"
+      build_id: "{{build.build_id}}"
+    depends_on:
+      - build
+    timeout: 120
+    on_error: fail
+  - step_id: deploy
+    name: Deploy Service
+    tool_name: service_deploy
+    arguments:
+      service: "{{service_name}}"
+      environment: "{{environment}}"
+      build_id: "{{build.build_id}}"
+    depends_on:
+      - test
+    timeout: 300
+    on_error: fail
+  - step_id: verify
+    name: Verify Deployment
+    tool_name: health_check
+    arguments:
+      service: "{{service_name}}"
+      environment: "{{environment}}"
+    depends_on:
+      - deploy
+    timeout: 60
+    retry:
+      max_attempts: 3
+      backoff_seconds: 5.0
+      backoff_multiplier: 2.0
+output_mapping:
+  - key: build_id
+    source: build.build_id
+  - key: deploy_status
+    source: deploy.status
+  - key: health_status
+    source: verify.status
+execution_mode: dag
