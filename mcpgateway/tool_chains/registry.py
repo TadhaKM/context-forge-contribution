@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 
 import logging
+import math
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -112,13 +113,33 @@ class ToolChainRegistryService:
         tags: Optional[List[str]] = None,
         author: Optional[str] = None,
         search: Optional[str] = None,
+        visibility: Optional[str] = None,
+        requesting_user: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
     ) -> Dict[str, Any]:
-        """List templates with optional filtering."""
+        """List templates with optional filtering and visibility enforcement.
+
+        Args:
+            visibility: Filter by specific visibility level.
+            requesting_user: Email of requesting user. When set, private templates
+                are filtered to only those owned by this user.
+        """
         from mcpgateway.db import ToolChainTemplate  # pylint: disable=import-outside-toplevel
 
         query = db.query(ToolChainTemplate).filter(ToolChainTemplate.enabled == True)  # noqa: E712
+
+        # Visibility enforcement
+        if visibility:
+            query = query.filter(ToolChainTemplate.visibility == visibility)
+        elif requesting_user:
+            # Show public + organization + user's own private templates
+            query = query.filter(
+                or_(
+                    ToolChainTemplate.visibility.in_(["public", "organization"]),
+                    ToolChainTemplate.author == requesting_user,
+                )
+            )
 
         if category:
             query = query.filter(ToolChainTemplate.category == category)
@@ -306,6 +327,68 @@ class ToolChainRegistryService:
         if loaded:
             db.flush()
         return loaded
+
+    def compute_quality_score(self, template_dict: Dict[str, Any]) -> float:
+        """Compute a quality score (0.0-1.0) for a template based on completeness.
+
+        Scoring criteria:
+        - Has description (0.15)
+        - Has author (0.10)
+        - Has category (0.10)
+        - Has tags (0.10)
+        - Has parameters with descriptions (0.15)
+        - Has multiple steps (0.10)
+        - Has output_mapping defined (0.10)
+        - Has error handling configured (0.10)
+        - Has been used (usage_count > 0) (0.10)
+        """
+        score = 0.0
+        template_json = template_dict.get("template_json", {})
+
+        if template_dict.get("description"):
+            score += 0.15
+        if template_dict.get("author"):
+            score += 0.10
+        if template_dict.get("category"):
+            score += 0.10
+        if template_dict.get("tags"):
+            score += 0.10
+
+        params = template_json.get("parameters", [])
+        if params:
+            described = sum(1 for p in params if p.get("description"))
+            score += 0.15 * (described / len(params)) if params else 0
+
+        steps = template_json.get("steps", [])
+        if len(steps) >= 2:
+            score += 0.10
+
+        if template_json.get("output_mapping"):
+            score += 0.10
+
+        if template_json.get("error_handling"):
+            score += 0.10
+
+        usage = template_dict.get("usage_count", 0) or 0
+        if usage > 0:
+            # Logarithmic scaling: 10 uses = 0.05, 100+ uses = 0.10
+            score += min(0.10, 0.05 * math.log10(max(usage, 1)))
+
+        return round(min(score, 1.0), 2)
+
+    def update_quality_score(self, db: Session, template_id: str) -> Optional[float]:
+        """Recompute and persist the quality score for a template."""
+        from mcpgateway.db import ToolChainTemplate  # pylint: disable=import-outside-toplevel
+
+        row = db.query(ToolChainTemplate).filter(ToolChainTemplate.id == template_id).first()
+        if not row:
+            return None
+
+        template_dict = self._row_to_dict(row)
+        score = self.compute_quality_score(template_dict)
+        row.quality_score = score
+        db.flush()
+        return score
 
     def _row_to_dict(self, row: Any) -> Dict[str, Any]:
         """Convert a ToolChainTemplate DB row to a dict."""

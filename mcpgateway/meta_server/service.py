@@ -23,7 +23,7 @@ Examples:
     >>> service = MetaServerService()
     >>> tools = service.get_meta_tool_definitions()
     >>> len(tools)
-    9
+    12
     >>> tools[0]["name"]
     'search_tools'
 """
@@ -78,7 +78,7 @@ class MetaServerService:
         >>> defs = service.get_meta_tool_definitions()
         >>> isinstance(defs, list)
         True
-        >>> len(defs) == 9
+        >>> len(defs) == 12
         True
     """
 
@@ -94,7 +94,7 @@ class MetaServerService:
         Examples:
             >>> service = MetaServerService()
             >>> tools = service.get_meta_tool_definitions()
-            >>> {t["name"] for t in tools} == {"search_tools", "list_tools", "describe_tool", "execute_tool", "get_tool_categories", "get_similar_tools", "search_agents", "delegate_task", "orchestrate_agents"}
+            >>> {t["name"] for t in tools} == {"search_tools", "list_tools", "describe_tool", "execute_tool", "get_tool_categories", "get_similar_tools", "search_agents", "delegate_task", "orchestrate_agents", "execute_chain", "list_chain_templates", "search_chain_templates"}
             True
         """
         return [{"name": name, "description": defn["description"], "inputSchema": defn["input_schema"]} for name, defn in META_TOOL_DEFINITIONS.items()]

@@ -422,6 +422,124 @@ class TestRowToDict:
         assert result["created_at"] is None
 
 
+class TestVisibilityEnforcement:
+    def test_list_with_visibility_filter(self, registry, mock_db):
+        """When visibility is set, only templates with that visibility are returned."""
+        rows = [_make_db_row(id="r1", visibility="public", tags=[])]
+        query_mock = MagicMock()
+        # enabled filter -> first query_mock
+        mock_db.query.return_value.filter.return_value = query_mock
+        # visibility filter -> second filter call
+        vis_mock = MagicMock()
+        query_mock.filter.return_value = vis_mock
+        vis_mock.count.return_value = 1
+        vis_mock.order_by.return_value.offset.return_value.limit.return_value.all.return_value = rows
+
+        with patch("mcpgateway.db.ToolChainTemplate"):
+            result = registry.list_templates(mock_db, visibility="public")
+
+        assert result["total_count"] == 1
+
+    def test_list_with_requesting_user(self, registry, mock_db):
+        """When requesting_user is set, private templates are filtered to user's own."""
+        rows = [_make_db_row(id="r1", tags=[])]
+        query_mock = MagicMock()
+        mock_db.query.return_value.filter.return_value = query_mock
+        user_filter_mock = MagicMock()
+        query_mock.filter.return_value = user_filter_mock
+        user_filter_mock.count.return_value = 1
+        user_filter_mock.order_by.return_value.offset.return_value.limit.return_value.all.return_value = rows
+
+        with patch("mcpgateway.db.ToolChainTemplate"), \
+             patch("mcpgateway.tool_chains.registry.or_", return_value=MagicMock()):
+            result = registry.list_templates(mock_db, requesting_user="user@test.com")
+
+        assert result["total_count"] == 1
+
+
+class TestQualityScoring:
+    def test_full_quality_template(self, registry):
+        """A well-documented template with usage should score high."""
+        template_dict = {
+            "description": "Full template",
+            "author": "author@test.com",
+            "category": "testing",
+            "tags": ["test"],
+            "usage_count": 100,
+            "template_json": {
+                "parameters": [
+                    {"name": "p1", "description": "First param"},
+                    {"name": "p2", "description": "Second param"},
+                ],
+                "steps": [
+                    {"step_id": "s1", "tool_name": "t1"},
+                    {"step_id": "s2", "tool_name": "t2"},
+                ],
+                "output_mapping": [{"key": "result", "source": "s2.output"}],
+                "error_handling": {"default_on_error": "continue"},
+            },
+        }
+        score = registry.compute_quality_score(template_dict)
+        assert score >= 0.85  # Should score very high
+
+    def test_minimal_quality_template(self, registry):
+        """A bare-bones template should score low."""
+        template_dict = {
+            "template_json": {
+                "steps": [{"step_id": "s1", "tool_name": "t1"}],
+            },
+        }
+        score = registry.compute_quality_score(template_dict)
+        assert score <= 0.15
+
+    def test_quality_score_range(self, registry):
+        """Score should always be between 0.0 and 1.0."""
+        template_dict = {
+            "description": "x",
+            "author": "a",
+            "category": "c",
+            "tags": ["t"],
+            "usage_count": 1000000,
+            "template_json": {
+                "parameters": [{"name": "p", "description": "d"}],
+                "steps": [{"step_id": "s1"}, {"step_id": "s2"}],
+                "output_mapping": [{"key": "k", "source": "s"}],
+                "error_handling": {"default_on_error": "fail"},
+            },
+        }
+        score = registry.compute_quality_score(template_dict)
+        assert 0.0 <= score <= 1.0
+
+    def test_quality_no_usage(self, registry):
+        """Zero usage should not contribute to score."""
+        template_dict = {
+            "usage_count": 0,
+            "template_json": {"steps": [{"step_id": "s1"}]},
+        }
+        score = registry.compute_quality_score(template_dict)
+        assert score == 0.0
+
+    def test_update_quality_score(self, registry, mock_db):
+        """update_quality_score should persist the computed score."""
+        row = _make_db_row(usage_count=10)
+        mock_db.query.return_value.filter.return_value.first.return_value = row
+
+        with patch("mcpgateway.db.ToolChainTemplate"):
+            score = registry.update_quality_score(mock_db, "row-id-1")
+
+        assert score is not None
+        assert 0.0 <= score <= 1.0
+        assert row.quality_score == score
+        mock_db.flush.assert_called()
+
+    def test_update_quality_score_not_found(self, registry, mock_db):
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+
+        with patch("mcpgateway.db.ToolChainTemplate"):
+            result = registry.update_quality_score(mock_db, "nonexistent")
+        assert result is None
+
+
 class TestSingleton:
     def test_get_tool_chain_registry_service_returns_same_instance(self):
         import mcpgateway.tool_chains.registry as reg_module
