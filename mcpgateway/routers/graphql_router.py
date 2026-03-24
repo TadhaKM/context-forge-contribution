@@ -71,11 +71,12 @@ def graphql_runtime_status() -> Dict[str, Any]:
         Dict[str, Any]: Runtime status and installation details.
     """
     ready = GRAPHQL_AVAILABLE and STRAWBERRY_ROUTER_AVAILABLE and build_schema() is not None
+    subscription_support = bool(ready)
     return {
         "enabled": ready,
         "strawberryInstalled": GRAPHQL_AVAILABLE and STRAWBERRY_ROUTER_AVAILABLE,
         "endpoint": "/graphql",
-        "subscriptionSupport": False,
+        "subscriptionSupport": subscription_support,
         "message": "GraphQL starter is active" if ready else "GraphQL dependency not installed. Add `strawberry-graphql[fastapi]`.",
     }
 
@@ -87,7 +88,10 @@ async def graphql_health() -> Dict[str, Any]:
     Returns:
         Dict[str, Any]: GraphQL runtime status payload.
     """
-    return graphql_runtime_status()
+    payload = graphql_runtime_status()
+    if not payload.get("enabled", False):
+        logger.warning("GraphQL health check reports runtime unavailable")
+    return payload
 
 
 async def graphql_not_available() -> None:
@@ -96,6 +100,7 @@ async def graphql_not_available() -> None:
     Raises:
         HTTPException: GraphQL not installed in the current runtime environment.
     """
+    logger.warning("GraphQL endpoint requested but runtime is unavailable")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
         detail="GraphQL runtime is not available. Install `strawberry-graphql[fastapi]` to enable /graphql.",
