@@ -157,6 +157,7 @@ def _map_resource(item: Any, resource_type: Any) -> Any:
         description=getattr(item, "description", None),
         size=getattr(item, "size", None),
         last_modified=_to_datetime(getattr(item, "updated_at", None)),
+        tools=[],
     )
 
 
@@ -515,6 +516,7 @@ def build_schema() -> Optional[Any]:
         description: Optional[str] = None
         size: Optional[int] = None
         last_modified: Optional[datetime] = strawberry.field(name="lastModified", default=None)
+        tools: List["Tool"] = strawberry.field(default_factory=list)
 
     @strawberry.type
     class PromptArgument:
@@ -781,12 +783,13 @@ def build_schema() -> Optional[Any]:
             resource_service = context["resource_service"]
             db = context["db"]
             token_teams = context.get("token_teams")
+            page_size = _normalize_first(first)
 
             items_raw, next_cursor = _resolve_service_result(
                 await resource_service.list_resources(
                     db=db,
                     cursor=after,
-                    limit=first,
+                    limit=page_size,
                     token_teams=token_teams,
                     include_inactive=False,
                 )
@@ -815,12 +818,13 @@ def build_schema() -> Optional[Any]:
             prompt_service = context["prompt_service"]
             db = context["db"]
             token_teams = context.get("token_teams")
+            page_size = _normalize_first(first)
 
             items_raw, next_cursor = _resolve_service_result(
                 await prompt_service.list_prompts(
                     db=db,
                     cursor=after,
-                    limit=first,
+                    limit=page_size,
                     token_teams=token_teams,
                     include_inactive=False,
                 )

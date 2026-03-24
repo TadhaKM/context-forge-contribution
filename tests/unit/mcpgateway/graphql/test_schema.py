@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from mcpgateway.graphql.schema import (
     _cacheable_teams_value,
     _get_or_set_request_cache,
+    _map_resource,
     _paginate_nodes,
     _normalize_first,
     _apply_tool_ordering,
@@ -267,3 +268,25 @@ def test_get_or_set_request_cache_isolated_by_namespace() -> None:
 
     assert tools_value == 1
     assert prompts_value == 2
+
+
+def test_map_resource_includes_tools_field() -> None:
+    """Mapped resource nodes include non-null tools list for SDL parity."""
+    resource_obj = SimpleNamespace(uri="mcp://docs", mime_type="text/plain", meta=None, name="Docs", description="Docs", size=10, updated_at=datetime(2026, 1, 1))
+
+    mapped = _map_resource(resource_obj, SimpleNamespace)
+
+    assert mapped.tools == []
+
+
+def test_build_schema_resource_type_includes_tools_field() -> None:
+    """Runtime schema exposes Resource.tools as non-null list per SDL contract."""
+    if not GRAPHQL_AVAILABLE:
+        return
+
+    schema = build_schema()
+    assert schema is not None
+
+    schema_sdl = schema.as_str()
+    assert "type Resource" in schema_sdl
+    assert "tools: [Tool!]!" in schema_sdl
