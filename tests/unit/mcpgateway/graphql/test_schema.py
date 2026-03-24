@@ -290,3 +290,35 @@ def test_build_schema_resource_type_includes_tools_field() -> None:
     schema_sdl = schema.as_str()
     assert "type Resource" in schema_sdl
     assert "tools: [Tool!]!" in schema_sdl
+
+
+def test_build_schema_includes_subscription_root_and_events() -> None:
+    """Generated schema includes subscription root and event payload types."""
+    if not GRAPHQL_AVAILABLE:
+        return
+
+    schema = build_schema()
+    assert schema is not None
+
+    schema_sdl = schema.as_str()
+    assert "type Subscription" in schema_sdl
+    assert "toolUpdated(" in schema_sdl
+    assert "resourceUpdated(" in schema_sdl
+    assert "serverStatusChanged" in schema_sdl
+    assert "type ToolUpdateEvent" in schema_sdl
+    assert "type ResourceUpdateEvent" in schema_sdl
+    assert "type ServerStatusEvent" in schema_sdl
+    assert "enum UpdateEventType" in schema_sdl
+
+
+def test_build_schema_capabilities_feature_includes_subscriptions() -> None:
+    """Capabilities features in SDL include subscriptions boolean field."""
+    if not GRAPHQL_AVAILABLE:
+        return
+
+    schema = build_schema()
+    assert schema is not None
+
+    schema_sdl = schema.as_str()
+    assert "type CapabilityFeatures" in schema_sdl
+    assert "subscriptions: Boolean!" in schema_sdl

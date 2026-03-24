@@ -16,7 +16,7 @@ import asyncio
 import importlib
 import importlib.util
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence
 
 # First-Party
 from mcpgateway.config import settings
@@ -460,6 +460,15 @@ def build_schema() -> Optional[Any]:
         RESOURCE = "RESOURCE"
         PROMPT = "PROMPT"
 
+    @strawberry.enum
+    class UpdateEventType:
+        """Entity update event types."""
+
+        CREATED = "CREATED"
+        UPDATED = "UPDATED"
+        DELETED = "DELETED"
+        STATUS_CHANGED = "STATUS_CHANGED"
+
     @strawberry.input
     class ToolFilterInput:
         """Tool query filter input."""
@@ -643,6 +652,33 @@ def build_schema() -> Optional[Any]:
         protocol_versions: List[str] = strawberry.field(name="protocolVersions")
         features: CapabilityFeatures
         api_versions: APIVersions = strawberry.field(name="apiVersions")
+
+    @strawberry.type
+    class ToolUpdateEvent:
+        """Tool subscription payload."""
+
+        event_type: UpdateEventType = strawberry.field(name="eventType")
+        tool: Tool
+        changes: Optional[List[str]] = None
+        server_id: str = strawberry.field(name="serverId")
+        timestamp: datetime
+
+    @strawberry.type
+    class ResourceUpdateEvent:
+        """Resource subscription payload."""
+
+        event_type: UpdateEventType = strawberry.field(name="eventType")
+        resource: Resource
+        server_id: str = strawberry.field(name="serverId")
+        timestamp: datetime
+
+    @strawberry.type
+    class ServerStatusEvent:
+        """Server status subscription payload."""
+
+        server_id: str = strawberry.field(name="serverId")
+        status: str
+        timestamp: datetime
 
     @strawberry.type
     class Query:
@@ -895,14 +931,135 @@ def build_schema() -> Optional[Any]:
                     tools=True,
                     resources=True,
                     prompts=True,
-                    subscriptions=False,
+                    subscriptions=True,
                     search=True,
                     batch_queries=True,
                 ),
                 api_versions=APIVersions(graphql="v1alpha", rest="v1", jsonrpc="2.0"),
             )
 
-    return strawberry.Schema(query=Query)
+    @strawberry.type
+    class Subscription:
+        """GraphQL root subscription type."""
+
+        @strawberry.subscription
+        async def tool_updated(self, info: Any, server_id: Optional[str] = strawberry.field(default=None, name="serverId")) -> AsyncGenerator[ToolUpdateEvent, None]:
+            """Emit an initial tool update snapshot for subscription clients."""
+            context: Dict[str, Any] = info.context
+            tool_service = context["tool_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            tool_node: Optional[Tool] = None
+
+            try:
+                if server_id:
+                    tools_raw = await tool_service.list_server_tools(db=db, server_id=server_id, token_teams=token_teams, include_inactive=False)
+                else:
+                    tools_raw, _ = _resolve_service_result(await tool_service.list_tools(db=db, limit=_normalize_first(1), token_teams=token_teams, include_inactive=False))
+
+                if tools_raw:
+                    tool_node = _map_tool(tools_raw[0], Tool, Server, ToolStats)
+            except (AttributeError, TypeError, ValueError):
+                tool_node = None
+
+            if tool_node is None:
+                fallback_server_id = server_id or "unknown"
+                fallback_server = Server(id=fallback_server_id, name="unknown", url="", description=None, status="UNKNOWN")
+                tool_node = Tool(
+                    name="unknown",
+                    description="",
+                    input_schema={},
+                    server=fallback_server,
+                    capabilities=[],
+                    resources=[],
+                    version=None,
+                    deprecated=False,
+                    deprecation_notice=None,
+                    stats=None,
+                    updated_at=datetime.now(timezone.utc),
+                )
+
+            assert tool_node is not None
+            resolved_server_id = server_id or tool_node.server.id or "unknown"
+            yield ToolUpdateEvent(
+                event_type=UpdateEventType.UPDATED,
+                tool=tool_node,
+                changes=["initial_snapshot"],
+                server_id=resolved_server_id,
+                timestamp=datetime.now(timezone.utc),
+            )
+
+        @strawberry.subscription
+        async def resource_updated(self, info: Any, server_id: Optional[str] = strawberry.field(default=None, name="serverId")) -> AsyncGenerator[ResourceUpdateEvent, None]:
+            """Emit an initial resource update snapshot for subscription clients."""
+            context: Dict[str, Any] = info.context
+            resource_service = context["resource_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            resource_node: Optional[Resource] = None
+
+            try:
+                resources_raw, _ = _resolve_service_result(
+                    await resource_service.list_resources(
+                        db=db,
+                        limit=_normalize_first(1),
+                        token_teams=token_teams,
+                        include_inactive=False,
+                    )
+                )
+                if resources_raw:
+                    resource_node = _map_resource(resources_raw[0], Resource)
+            except (AttributeError, TypeError, ValueError):
+                resource_node = None
+
+            if resource_node is None:
+                resource_node = Resource(
+                    uri="mcp://unknown",
+                    mime_type=None,
+                    metadata=None,
+                    name="unknown",
+                    description=None,
+                    size=None,
+                    last_modified=datetime.now(timezone.utc),
+                    tools=[],
+                )
+
+            yield ResourceUpdateEvent(
+                event_type=UpdateEventType.UPDATED,
+                resource=resource_node,
+                server_id=server_id or "unknown",
+                timestamp=datetime.now(timezone.utc),
+            )
+
+        @strawberry.subscription
+        async def server_status_changed(self, info: Any) -> AsyncGenerator[ServerStatusEvent, None]:
+            """Emit an initial server status snapshot for subscription clients."""
+            context: Dict[str, Any] = info.context
+            gateway_service = context["gateway_service"]
+            db = context["db"]
+            token_teams = context.get("token_teams")
+
+            server_id = "unknown"
+            status_value = "UNKNOWN"
+
+            try:
+                servers_raw, _ = _resolve_service_result(await gateway_service.list_gateways(db=db, limit=1, token_teams=token_teams))
+                if servers_raw:
+                    server_node = _to_server_node(servers_raw[0], Server)
+                    server_id = server_node.id or server_id
+                    status_value = server_node.status or status_value
+            except (AttributeError, TypeError, ValueError):
+                pass
+
+            yield ServerStatusEvent(
+                server_id=server_id,
+                status=status_value,
+                timestamp=datetime.now(timezone.utc),
+            )
+
+    return strawberry.Schema(query=Query, subscription=Subscription)
 
 
 __all__: Sequence[str] = ("GRAPHQL_AVAILABLE", "build_schema")
