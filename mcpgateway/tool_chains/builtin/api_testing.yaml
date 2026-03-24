@@ -1,0 +1,54 @@
+name: api_testing
+version: "1.0.0"
+description: "Authenticate, send API requests, and validate responses"
+author: builtin
+category: testing
+tags:
+  - api
+  - testing
+  - validation
+parameters:
+  - name: api_base_url
+    type: string
+    required: true
+    description: "Base URL of the API to test"
+  - name: auth_token
+    type: string
+    required: false
+    default: ""
+    description: "Authentication token"
+steps:
+  - step_id: auth
+    name: Authenticate
+    tool_name: api_auth
+    arguments:
+      base_url: "{{api_base_url}}"
+      token: "{{auth_token}}"
+    timeout: 15
+    on_error: fail
+  - step_id: request
+    name: Send Test Requests
+    tool_name: api_request
+    arguments:
+      base_url: "{{api_base_url}}"
+      session: "{{auth.session}}"
+    depends_on:
+      - auth
+    timeout: 60
+    on_error: continue
+  - step_id: validate
+    name: Validate Responses
+    tool_name: response_validator
+    arguments:
+      responses: "{{request.responses}}"
+    depends_on:
+      - request
+    timeout: 30
+output_mapping:
+  - key: total_requests
+    source: request.total
+  - key: pass_count
+    source: validate.pass_count
+  - key: fail_count
+    source: validate.fail_count
+execution_mode: dag

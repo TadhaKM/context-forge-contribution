@@ -1,0 +1,56 @@
+name: code_review
+version: "1.0.0"
+description: "Automated code review pipeline: lint, test, and review code changes"
+author: builtin
+category: development
+tags:
+  - code
+  - review
+  - ci
+parameters:
+  - name: repository
+    type: string
+    required: true
+    description: "Repository identifier"
+  - name: branch
+    type: string
+    required: false
+    default: main
+    description: "Branch to review"
+steps:
+  - step_id: lint
+    name: Run Linter
+    tool_name: code_lint
+    arguments:
+      repo: "{{repository}}"
+      branch: "{{branch}}"
+    timeout: 120
+    on_error: continue
+  - step_id: test
+    name: Run Tests
+    tool_name: code_test
+    arguments:
+      repo: "{{repository}}"
+      branch: "{{branch}}"
+    timeout: 300
+    on_error: continue
+  - step_id: review
+    name: Generate Review
+    tool_name: code_review_generate
+    arguments:
+      repo: "{{repository}}"
+      branch: "{{branch}}"
+      lint_results: "{{lint.findings}}"
+      test_results: "{{test.results}}"
+    depends_on:
+      - lint
+      - test
+    timeout: 60
+output_mapping:
+  - key: review_summary
+    source: review.summary
+  - key: lint_issues
+    source: lint.findings
+  - key: test_pass_rate
+    source: test.pass_rate
+execution_mode: dag

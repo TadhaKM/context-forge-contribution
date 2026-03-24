@@ -1,0 +1,54 @@
+name: log_analysis
+version: "1.0.0"
+description: "Collect logs, parse patterns, and trigger alerts"
+author: builtin
+category: operations
+tags:
+  - logs
+  - analysis
+  - monitoring
+parameters:
+  - name: log_source
+    type: string
+    required: true
+    description: "Log source identifier"
+  - name: time_range
+    type: string
+    required: false
+    default: 1h
+    description: "Time range to analyze"
+steps:
+  - step_id: collect
+    name: Collect Logs
+    tool_name: log_collector
+    arguments:
+      source: "{{log_source}}"
+      range: "{{time_range}}"
+    timeout: 60
+    on_error: fail
+  - step_id: parse
+    name: Parse Patterns
+    tool_name: log_parser
+    arguments:
+      logs: "{{collect.logs}}"
+    depends_on:
+      - collect
+    timeout: 120
+  - step_id: alert
+    name: Trigger Alerts
+    tool_name: alert_trigger
+    arguments:
+      anomalies: "{{parse.anomalies}}"
+      source: "{{log_source}}"
+    depends_on:
+      - parse
+    condition: "{{parse.anomaly_count}} > 0"
+    timeout: 15
+output_mapping:
+  - key: anomaly_count
+    source: parse.anomaly_count
+  - key: top_errors
+    source: parse.top_errors
+  - key: alerts_sent
+    source: alert.count
+execution_mode: dag

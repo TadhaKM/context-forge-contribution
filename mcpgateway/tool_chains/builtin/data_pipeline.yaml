@@ -1,0 +1,55 @@
+name: data_pipeline
+version: "1.0.0"
+description: "Fetch data from a source, transform it, and store the results"
+author: builtin
+category: data
+tags:
+  - etl
+  - data
+  - pipeline
+parameters:
+  - name: source_url
+    type: string
+    required: true
+    description: "URL to fetch data from"
+  - name: output_format
+    type: string
+    required: false
+    default: json
+    description: "Output format"
+    enum:
+      - json
+      - csv
+      - xml
+steps:
+  - step_id: fetch
+    name: Fetch Data
+    tool_name: http_get
+    arguments:
+      url: "{{source_url}}"
+    timeout: 30
+    on_error: fail
+  - step_id: transform
+    name: Transform Data
+    tool_name: data_transform
+    arguments:
+      data: "{{fetch.content}}"
+      format: "{{output_format}}"
+    depends_on:
+      - fetch
+    timeout: 60
+    on_error: fail
+  - step_id: store
+    name: Store Results
+    tool_name: data_store
+    arguments:
+      data: "{{transform.result}}"
+    depends_on:
+      - transform
+    timeout: 30
+output_mapping:
+  - key: stored_id
+    source: store.record_id
+  - key: record_count
+    source: transform.count
+execution_mode: dag
