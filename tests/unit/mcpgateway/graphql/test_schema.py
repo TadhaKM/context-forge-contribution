@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 # First-Party
 from mcpgateway.graphql.schema import (
+    _paginate_nodes,
     _normalize_first,
     _apply_tool_ordering,
     _apply_prompt_filters,
@@ -192,3 +193,33 @@ def test_tool_order_to_service_sort_mapping() -> None:
     assert _tool_order_to_service_sort(SimpleNamespace(name="POPULARITY_DESC")) == ("execution_count", "desc")
     assert _tool_order_to_service_sort(SimpleNamespace(name="UPDATED_DESC")) == ("created_at", "desc")
     assert _tool_order_to_service_sort(SimpleNamespace(name="UNKNOWN")) == ("name", "asc")
+
+
+def test_paginate_nodes_first_page_and_next_cursor() -> None:
+    """Cursor pagination returns first page and a next cursor when more exist."""
+    nodes = [SimpleNamespace(name="a"), SimpleNamespace(name="b"), SimpleNamespace(name="c")]
+
+    page, next_cursor = _paginate_nodes(nodes=nodes, first=2, after=None, cursor_attr="name")
+
+    assert [node.name for node in page] == ["a", "b"]
+    assert next_cursor == "b"
+
+
+def test_paginate_nodes_after_cursor_advances_page() -> None:
+    """Cursor pagination starts after matching cursor token."""
+    nodes = [SimpleNamespace(name="a"), SimpleNamespace(name="b"), SimpleNamespace(name="c")]
+
+    page, next_cursor = _paginate_nodes(nodes=nodes, first=2, after="b", cursor_attr="name")
+
+    assert [node.name for node in page] == ["c"]
+    assert next_cursor is None
+
+
+def test_paginate_nodes_unknown_after_starts_from_beginning() -> None:
+    """Unknown cursor safely falls back to first page behavior."""
+    nodes = [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
+
+    page, next_cursor = _paginate_nodes(nodes=nodes, first=1, after="missing", cursor_attr="name")
+
+    assert [node.name for node in page] == ["a"]
+    assert next_cursor == "a"

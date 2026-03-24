@@ -302,6 +302,36 @@ def _tool_order_to_service_sort(order_value: Any) -> tuple[str, str]:
     return mapping.get(order_name, ("name", "asc"))
 
 
+def _paginate_nodes(nodes: List[Any], first: Optional[int], after: Optional[str], cursor_attr: str) -> tuple[List[Any], Optional[str]]:
+    """Apply in-memory cursor pagination for GraphQL node lists.
+
+    Args:
+        nodes: Ordered nodes to paginate.
+        first: Requested page size.
+        after: Cursor after which to start page.
+        cursor_attr: Node attribute used as cursor value.
+
+    Returns:
+        tuple[List[Any], Optional[str]]: Page nodes and next cursor.
+    """
+    page_size = _normalize_first(first)
+    start_index = 0
+
+    if after:
+        for index, node in enumerate(nodes):
+            if str(getattr(node, cursor_attr, "")) == after:
+                start_index = index + 1
+                break
+
+    page_nodes = nodes[start_index : start_index + page_size]
+    end_index = start_index + len(page_nodes)
+    if end_index >= len(nodes) or not page_nodes:
+        return page_nodes, None
+
+    next_cursor = str(getattr(page_nodes[-1], cursor_attr, ""))
+    return page_nodes, next_cursor
+
+
 def _apply_resource_filters(nodes: List[Any], filter_obj: Any) -> List[Any]:
     """Apply resource filters to mapped GraphQL nodes.
 
@@ -593,7 +623,16 @@ def build_schema() -> Optional[Any]:
                     token_teams=token_teams,
                     include_inactive=False,
                 )
-                next_cursor = None
+                nodes = [_map_tool(item, Tool, Server, ToolStats) for item in items_raw]
+                nodes = _apply_tool_filters(nodes, filter)
+                nodes = _apply_tool_ordering(nodes, order_by)
+                page_nodes, next_cursor = _paginate_nodes(nodes=nodes, first=page_size, after=after, cursor_attr="name")
+                edges = [ToolEdge(node=node, cursor=node.name) for node in page_nodes]
+                return ToolConnection(
+                    edges=edges,
+                    page_info=PageInfo(has_next_page=next_cursor is not None, end_cursor=next_cursor),
+                    total_count=len(nodes),
+                )
             else:
                 items_raw, next_cursor = _resolve_service_result(
                     await tool_service.list_tools(
