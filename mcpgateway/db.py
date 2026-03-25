@@ -1971,9 +1971,12 @@ class ToolUsageEvent(Base):
         execution_duration_ms (int): Execution time in milliseconds
         success (bool): Whether the execution succeeded
         error_message (str): Error message if execution failed
+        error_type (str): Structured error category (timeout, network, validation, etc.)
         session_id (str): Session identifier for grouping related events
         user_role (str): User's role at time of execution
         user_team_id (str): Team ID at time of execution
+        input_size_bytes (int): Size of tool input payload in bytes
+        output_size_bytes (int): Size of tool output payload in bytes
     """
 
     __tablename__ = "tool_usage_events"
@@ -2001,6 +2004,13 @@ class ToolUsageEvent(Base):
     # Interaction metadata
     interaction_type: Mapped[str] = mapped_column(String(20), default="invoke", nullable=False, server_default="invoke")
     context_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+
+    # Payload size tracking (bytes)
+    input_size_bytes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    output_size_bytes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    # Structured error classification
+    error_type: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
 
     # Relationships
     team: Mapped[Optional["EmailTeam"]] = relationship("EmailTeam")

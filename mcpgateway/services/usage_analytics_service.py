@@ -28,15 +28,18 @@ Usage:
         success=True,
         session_id="session-123",
         user_role="developer",
-        user_team_id="team-456"
+        user_team_id="team-456",
+        input_size_bytes=512,
+        output_size_bytes=1024,
+        error_type=ErrorType.timeout,
     )
-    
+
     # Check if user has opted out
     opted_out = await usage_analytics_service.check_opt_out("user@example.com")
-    
+
     # Export user data (for privacy requests)
     data = await usage_analytics_service.export_user_data("user@example.com")
-    
+
     # Delete user data (for GDPR right to erasure)
     await usage_analytics_service.delete_user_data("user@example.com")
     ```
@@ -44,6 +47,9 @@ Usage:
 
 # Standard
 import asyncio
+import enum
+import json
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -63,6 +69,111 @@ logging_service = LoggingService()
 logger = logging_service.get_logger(__name__)
 
 
+class ErrorType(str, enum.Enum):
+    """Structured error category for tool usage events."""
+
+    timeout = "timeout"
+    network = "network"
+    validation = "validation"
+    authentication = "authentication"
+    rate_limit = "rate_limit"
+    server_error = "server_error"
+    unknown = "unknown"
+
+    @classmethod
+    def classify(cls, exc: BaseException) -> "ErrorType":
+        """Classify an exception into a structured error type.
+
+        Args:
+            exc: The exception to classify.
+
+        Returns:
+            The matching ErrorType value.
+        """
+        name = type(exc).__name__.lower()
+        msg = str(exc).lower()
+        if any(k in name or k in msg for k in ("timeout", "timed out")):
+            return cls.timeout
+        if any(k in name or k in msg for k in ("connection", "network", "socket", "eof")):
+            return cls.network
+        if any(k in name or k in msg for k in ("validation", "invalid", "schema", "value")):
+            return cls.validation
+        if any(k in name or k in msg for k in ("auth", "permission", "forbidden", "unauthorized", "401", "403")):
+            return cls.authentication
+        if any(k in name or k in msg for k in ("rate", "throttle", "ratelimit", "429")):
+            return cls.rate_limit
+        if any(k in name or k in msg for k in ("server", "internal", "500", "502", "503")):
+            return cls.server_error
+        return cls.unknown
+
+
+class RealTimeMetricsService:
+    """Redis-backed real-time metrics for tool invocation tracking.
+
+    Uses Redis sorted sets (sliding-window 24-hour invocation counts) and
+    HyperLogLog (unique user counts) so that trending data is available
+    instantly, without waiting for a DB batch-flush cycle.
+    """
+
+    _INVOCATION_TTL = 86_400  # 24 hours in seconds
+    _WINDOW_SECONDS = 86_400
+
+    def __init__(self, redis_client: Any) -> None:
+        self._redis = redis_client
+
+    async def record_invocation(self, tool_id: str, user_email: str) -> None:
+        """Atomically record one tool invocation in Redis.
+
+        Args:
+            tool_id: Tool identifier.
+            user_email: Email of the invoking user.
+        """
+        now_ms = int(time.time() * 1000)
+        cutoff_ms = now_ms - self._WINDOW_SECONDS * 1000
+        pipe = self._redis.pipeline()
+
+        inv_key = f"tool:{tool_id}:invocations"
+        # Sorted set: member = unique timestamp-uuid, score = epoch-ms
+        member = f"{now_ms}-{uuid.uuid4().hex}"
+        pipe.zadd(inv_key, {member: now_ms})
+        # Remove entries outside 24-hour window
+        pipe.zremrangebyscore(inv_key, 0, cutoff_ms)
+        pipe.expire(inv_key, self._INVOCATION_TTL)
+
+        users_key = f"tool:{tool_id}:users"
+        pipe.pfadd(users_key, user_email)
+        pipe.expire(users_key, self._INVOCATION_TTL)
+
+        await pipe.execute()
+
+    async def get_invocation_count(self, tool_id: str) -> int:
+        """Get the number of invocations in the last 24 hours.
+
+        Args:
+            tool_id: Tool identifier.
+
+        Returns:
+            Invocation count in the sliding 24-hour window.
+        """
+        inv_key = f"tool:{tool_id}:invocations"
+        cutoff_ms = int((time.time() - self._WINDOW_SECONDS) * 1000)
+        count = await self._redis.zcount(inv_key, cutoff_ms, "+inf")
+        return int(count)
+
+    async def get_unique_user_count(self, tool_id: str) -> int:
+        """Get the approximate number of unique users in the last 24 hours.
+
+        Args:
+            tool_id: Tool identifier.
+
+        Returns:
+            Approximate unique user count via HyperLogLog.
+        """
+        users_key = f"tool:{tool_id}:users"
+        count = await self._redis.pfcount(users_key)
+        return int(count)
+
+
 class UsageAnalyticsService:
     """Service for tracking and managing tool usage analytics.
 
@@ -74,7 +185,9 @@ class UsageAnalyticsService:
         """Initialize the usage analytics service."""
         self._initialized = False
         self._cleanup_task: Optional[asyncio.Task] = None
+        self._flush_task: Optional[asyncio.Task] = None
         self._redis_client = None
+        self._rt_metrics: Optional[RealTimeMetricsService] = None
         self._opt_out_cache_prefix = "analytics:opt_out:"
         self._event_buffer: List[Dict[str, Any]] = []
         self._buffer_lock = asyncio.Lock()
@@ -91,7 +204,7 @@ class UsageAnalyticsService:
 
         # Initialize Redis client for caching
         try:
-            self._redis_client = get_redis_client()
+            self._redis_client = await get_redis_client()
             if self._redis_client:
                 await self._redis_client.ping()
                 logger.info("Redis connection established for analytics caching")
@@ -104,6 +217,15 @@ class UsageAnalyticsService:
             self._cleanup_task = asyncio.create_task(self._cleanup_loop())
             logger.info(f"Analytics cleanup task started (interval: {settings.analytics_cleanup_interval_hours}h, retention: {settings.analytics_retention_days}d)")
 
+        # Start periodic buffer flush task
+        self._flush_task = asyncio.create_task(self._periodic_flush_loop())
+        logger.info(f"Analytics periodic flush task started (interval: {self._buffer_timeout}s)")
+
+        # Wire up real-time metrics if Redis is available
+        if self._redis_client:
+            self._rt_metrics = RealTimeMetricsService(self._redis_client)
+            logger.info("Real-time metrics service enabled (Redis connected)")
+
         self._initialized = True
         logger.info("UsageAnalyticsService initialized successfully")
 
@@ -114,8 +236,16 @@ class UsageAnalyticsService:
 
         logger.info("Shutting down UsageAnalyticsService")
 
-        # Flush any pending events
+        # Flush any pending events before shutting down
         await self._flush_event_buffer()
+
+        # Cancel periodic flush task
+        if self._flush_task and not self._flush_task.done():
+            self._flush_task.cancel()
+            try:
+                await self._flush_task
+            except asyncio.CancelledError:
+                pass
 
         # Cancel cleanup task
         if self._cleanup_task and not self._cleanup_task.done():
@@ -135,11 +265,14 @@ class UsageAnalyticsService:
         execution_duration_ms: Optional[int] = None,
         success: bool = True,
         error_message: Optional[str] = None,
+        error_type: Optional["ErrorType"] = None,
         session_id: Optional[str] = None,
         user_role: Optional[str] = None,
         user_team_id: Optional[str] = None,
         interaction_type: str = "invoke",
         context_hash: Optional[str] = None,
+        input_size_bytes: Optional[int] = None,
+        output_size_bytes: Optional[int] = None,
     ) -> None:
         """Record a tool usage event for analytics.
 
@@ -149,11 +282,14 @@ class UsageAnalyticsService:
             execution_duration_ms: Execution time in milliseconds
             success: Whether execution succeeded
             error_message: Error message if execution failed
+            error_type: Structured error category (timeout, network, validation, etc.)
             session_id: Session identifier for grouping events
             user_role: User's role at time of execution
             user_team_id: Team ID at time of execution
             interaction_type: Type of interaction (invoke, view, dismiss)
             context_hash: Hashed context for privacy-preserving analytics
+            input_size_bytes: Size of the tool input payload in bytes
+            output_size_bytes: Size of the tool output payload in bytes
         """
         if not settings.analytics_enabled:
             return
@@ -172,11 +308,14 @@ class UsageAnalyticsService:
             "execution_duration_ms": execution_duration_ms,
             "success": success,
             "error_message": error_message,
+            "error_type": error_type.value if isinstance(error_type, ErrorType) else error_type,
             "session_id": session_id,
             "user_role": user_role,
             "user_team_id": user_team_id,
             "interaction_type": interaction_type,
             "context_hash": context_hash,
+            "input_size_bytes": input_size_bytes,
+            "output_size_bytes": output_size_bytes,
         }
 
         # Snapshot under lock, then flush outside the lock to avoid deadlock.
@@ -192,6 +331,13 @@ class UsageAnalyticsService:
         if events_to_flush is not None:
             await self._do_flush(events_to_flush)
 
+        # Update Redis real-time counters (non-blocking, best-effort)
+        if self._rt_metrics:
+            try:
+                await self._rt_metrics.record_invocation(tool_id, user_email)
+            except Exception as rt_exc:
+                logger.warning(f"Real-time metrics update failed for tool {tool_id}: {rt_exc}")
+
     async def _flush_event_buffer(self) -> None:
         """Flush all buffered events to database (acquires lock, safe to call externally)."""
         async with self._buffer_lock:
@@ -201,6 +347,31 @@ class UsageAnalyticsService:
             self._event_buffer.clear()
 
         await self._do_flush(events_to_insert)
+
+    async def _periodic_flush_loop(self) -> None:
+        """Background task: flush the event buffer every _buffer_timeout seconds."""
+        while True:
+            try:
+                await asyncio.sleep(self._buffer_timeout)
+                start = time.monotonic()
+                async with self._buffer_lock:
+                    pending = len(self._event_buffer)
+                    events_to_insert = self._event_buffer[:]
+                    self._event_buffer.clear()
+                if events_to_insert:
+                    await self._do_flush(events_to_insert)
+                    elapsed_ms = int((time.monotonic() - start) * 1000)
+                    logger.info(
+                        f"Periodic buffer flush: wrote {len(events_to_insert)} events in {elapsed_ms}ms "
+                        f"(remaining in buffer: {pending - len(events_to_insert)})"
+                    )
+                else:
+                    logger.debug("Periodic buffer flush: nothing to flush")
+            except asyncio.CancelledError:
+                logger.info("Analytics periodic flush task cancelled")
+                break
+            except Exception as exc:
+                logger.error(f"Error in periodic flush loop: {exc}", exc_info=True)
 
     async def _do_flush(self, events_to_insert: List[Dict[str, Any]]) -> None:
         """Write a pre-snapshotted list of events to the database.
