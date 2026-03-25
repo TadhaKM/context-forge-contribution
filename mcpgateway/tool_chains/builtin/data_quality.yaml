@@ -1,0 +1,53 @@
+name: data_quality
+version: "1.0.0"
+description: "Sample data, run quality validations, and generate a report"
+author: builtin
+category: data
+tags:
+  - data
+  - quality
+  - validation
+parameters:
+  - name: dataset_id
+    type: string
+    required: true
+    description: "Dataset identifier to validate"
+  - name: sample_size
+    type: integer
+    required: false
+    default: 1000
+    description: "Number of records to sample"
+steps:
+  - step_id: sample
+    name: Sample Data
+    tool_name: data_sampler
+    arguments:
+      dataset: "{{dataset_id}}"
+      size: "{{sample_size}}"
+    timeout: 60
+    on_error: fail
+  - step_id: validate
+    name: Run Validations
+    tool_name: data_validator
+    arguments:
+      data: "{{sample.records}}"
+    depends_on:
+      - sample
+    timeout: 120
+  - step_id: report
+    name: Generate Report
+    tool_name: quality_report
+    arguments:
+      validations: "{{validate.results}}"
+      dataset: "{{dataset_id}}"
+    depends_on:
+      - validate
+    timeout: 30
+output_mapping:
+  - key: quality_score
+    source: validate.overall_score
+  - key: issues_found
+    source: validate.issue_count
+  - key: report_url
+    source: report.url
+execution_mode: dag

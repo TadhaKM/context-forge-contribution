@@ -508,3 +508,228 @@ async def get_trending_tools(
     except Exception as e:
         logger.error(f"Failed to get trending tools: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to get trending tools")
+
+
+# ===================================
+# Tool Metrics & Ranking Endpoints
+# ===================================
+
+
+class ToolMetricsResponse(BaseModel):
+    """Response model for tool metrics over a time period.
+
+    Example:
+        >>> resp = ToolMetricsResponse(tool_id="abc", period="7d", total_invocations=150,
+        ...     unique_users=12, unique_sessions=30, success_rate=0.95, error_count=8,
+        ...     p50_latency_ms=45.0, p95_latency_ms=120.5, p99_latency_ms=250.0,
+        ...     repeat_rate=0.42)
+    """
+
+    tool_id: str = Field(..., description="Tool identifier")
+    period: str = Field(..., description="Time period (24h, 7d, 30d)")
+    total_invocations: int = Field(0, description="Total invocations in the period")
+    unique_users: int = Field(0, description="Distinct users who invoked the tool")
+    unique_sessions: int = Field(0, description="Distinct sessions")
+    success_rate: float = Field(0.0, description="Fraction of successful invocations (0-1)")
+    error_count: int = Field(0, description="Number of failed invocations")
+    p50_latency_ms: Optional[float] = Field(None, description="Median latency in milliseconds")
+    p95_latency_ms: Optional[float] = Field(None, description="95th percentile latency in ms")
+    p99_latency_ms: Optional[float] = Field(None, description="99th percentile latency in ms")
+    repeat_rate: float = Field(0.0, description="Fraction of users who used the tool more than once")
+
+
+class ComponentScore(BaseModel):
+    """Breakdown of a single ranking component."""
+
+    score: float = Field(..., description="Raw component score (0-1)")
+    weight: float = Field(..., description="Weight applied to this component")
+    weighted: float = Field(..., description="Weighted contribution (score * weight)")
+
+
+class ToolRankingResponse(BaseModel):
+    """Response model for tool ranking breakdown.
+
+    Example:
+        >>> resp = ToolRankingResponse(tool_id="abc", composite_score=0.78,
+        ...     global_rank=3, category_rank=1, category="data",
+        ...     component_scores={"popularity": ComponentScore(score=0.9, weight=0.25, weighted=0.225)},
+        ...     computed_at="2026-03-20T12:00:00Z")
+    """
+
+    tool_id: str = Field(..., description="Tool identifier")
+    composite_score: float = Field(..., description="Overall composite ranking score (0-1)")
+    global_rank: int = Field(..., description="Position among all ranked tools")
+    category_rank: Optional[int] = Field(None, description="Position within tool category")
+    category: Optional[str] = Field(None, description="Tool category")
+    component_scores: Dict[str, ComponentScore] = Field(..., description="Per-component score breakdown")
+    computed_at: Optional[str] = Field(None, description="ISO timestamp of last score computation")
+
+
+class TopTool(BaseModel):
+    """A tool entry in the top-tools list."""
+
+    tool_id: str
+    tool_name: str
+    invocation_count: int
+
+
+class TrendingToolEntry(BaseModel):
+    """A tool entry in the trending-tools list."""
+
+    tool_id: str
+    tool_name: str
+    trending_score: float
+    growth_percentage: float
+
+
+class SystemOverviewResponse(BaseModel):
+    """Response model for system-wide analytics overview.
+
+    Example:
+        >>> resp = SystemOverviewResponse(period="7d", total_invocations=5000,
+        ...     total_errors=50, overall_success_rate=0.99,
+        ...     active_tools_count=42, avg_p50_latency_ms=30.0,
+        ...     avg_p95_latency_ms=95.0, top_tools=[], trending_tools=[])
+    """
+
+    period: str = Field(..., description="Time period (24h, 7d, 30d)")
+    total_invocations: int = Field(0, description="Total invocations across all tools")
+    total_errors: int = Field(0, description="Total error count")
+    overall_success_rate: float = Field(0.0, description="System-wide success rate (0-1)")
+    active_tools_count: int = Field(0, description="Tools with invocations in the period")
+    avg_p50_latency_ms: Optional[float] = Field(None, description="Average median latency (ms)")
+    avg_p95_latency_ms: Optional[float] = Field(None, description="Average 95th percentile latency (ms)")
+    top_tools: List[TopTool] = Field(default_factory=list, description="Top 10 tools by invocation count")
+    trending_tools: List[TrendingToolEntry] = Field(default_factory=list, description="Top 10 trending tools")
+
+
+@router.get(
+    "/analytics/tools/{tool_id}/metrics",
+    response_model=ToolMetricsResponse,
+    summary="Get tool metrics",
+    description="Return aggregated metrics for a tool over the specified period. "
+    "Includes invocation counts, latency percentiles, success rate, unique users/sessions, and repeat rate.",
+)
+async def get_tool_metrics(
+    tool_id: str = Path(..., description="Tool UUID"),
+    period: str = Query("7d", pattern="^(24h|7d|30d)$", description="Time period: 24h, 7d, or 30d"),
+) -> ToolMetricsResponse:
+    """Return aggregated metrics for a specific tool.
+
+    Args:
+        tool_id: The tool's UUID.
+        period: Time window (24h, 7d, 30d).
+
+    Returns:
+        ToolMetricsResponse with invocation stats and latency percentiles.
+
+    Raises:
+        HTTPException 500: If query fails.
+
+    Example:
+        GET /api/v1/analytics/tools/abc123/metrics?period=7d
+    """
+    from mcpgateway.services.analytics_query_service import get_analytics_query_service
+
+    try:
+        svc = get_analytics_query_service()
+        data = svc.get_tool_metrics(tool_id, period)
+        return ToolMetricsResponse(**data)
+    except Exception as e:
+        logger.error(f"Failed to get tool metrics for {tool_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve tool metrics")
+
+
+@router.get(
+    "/analytics/tools/{tool_id}/ranking",
+    response_model=ToolRankingResponse,
+    summary="Get tool ranking breakdown",
+    description="Return the composite ranking score and per-component breakdown for a tool, "
+    "including global and category rank positions.",
+)
+async def get_tool_ranking(
+    tool_id: str = Path(..., description="Tool UUID"),
+) -> ToolRankingResponse:
+    """Return ranking breakdown for a specific tool.
+
+    Args:
+        tool_id: The tool's UUID.
+
+    Returns:
+        ToolRankingResponse with scores, ranks, and component breakdown.
+
+    Raises:
+        HTTPException 404: If no ranking exists for the tool.
+        HTTPException 500: If query fails.
+
+    Example:
+        GET /api/v1/analytics/tools/abc123/ranking
+    """
+    from mcpgateway.services.analytics_query_service import get_analytics_query_service
+
+    try:
+        svc = get_analytics_query_service()
+        data = svc.get_tool_ranking(tool_id)
+        if data is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No ranking data found for tool {tool_id}")
+        # Convert nested dicts to ComponentScore models
+        component_scores = {k: ComponentScore(**v) for k, v in data["component_scores"].items()}
+        return ToolRankingResponse(
+            tool_id=data["tool_id"],
+            composite_score=data["composite_score"],
+            global_rank=data["global_rank"],
+            category_rank=data.get("category_rank"),
+            category=data.get("category"),
+            component_scores=component_scores,
+            computed_at=data.get("computed_at"),
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get tool ranking for {tool_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve tool ranking")
+
+
+@router.get(
+    "/analytics/system/overview",
+    response_model=SystemOverviewResponse,
+    summary="Get system analytics overview",
+    description="Return system-wide analytics overview including total invocations, error counts, "
+    "success rate, active tool count, latency averages, top tools, and trending tools.",
+)
+async def get_system_overview(
+    period: str = Query("7d", pattern="^(24h|7d|30d)$", description="Time period: 24h, 7d, or 30d"),
+) -> SystemOverviewResponse:
+    """Return system-wide analytics overview.
+
+    Args:
+        period: Time window (24h, 7d, 30d).
+
+    Returns:
+        SystemOverviewResponse with aggregated system metrics.
+
+    Raises:
+        HTTPException 500: If query fails.
+
+    Example:
+        GET /api/v1/analytics/system/overview?period=7d
+    """
+    from mcpgateway.services.analytics_query_service import get_analytics_query_service
+
+    try:
+        svc = get_analytics_query_service()
+        data = svc.get_system_overview(period)
+        return SystemOverviewResponse(
+            period=data["period"],
+            total_invocations=data["total_invocations"],
+            total_errors=data["total_errors"],
+            overall_success_rate=data["overall_success_rate"],
+            active_tools_count=data["active_tools_count"],
+            avg_p50_latency_ms=data.get("avg_p50_latency_ms"),
+            avg_p95_latency_ms=data.get("avg_p95_latency_ms"),
+            top_tools=[TopTool(**t) for t in data.get("top_tools", [])],
+            trending_tools=[TrendingToolEntry(**t) for t in data.get("trending_tools", [])],
+        )
+    except Exception as e:
+        logger.error(f"Failed to get system overview: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve system overview")

@@ -43,11 +43,11 @@ from sqlalchemy.orm.attributes import get_history
 from sqlalchemy.pool import NullPool, QueuePool
 
 # First-Party
-from mcpgateway.utils.pgvector import HAS_PGVECTOR, Vector
 from mcpgateway.common.validators import SecurityValidator
 from mcpgateway.config import settings
 from mcpgateway.utils.create_slug import slugify
 from mcpgateway.utils.db_isready import wait_for_db_ready
+from mcpgateway.utils.pgvector import HAS_PGVECTOR, Vector
 
 logger = logging.getLogger(__name__)
 
@@ -2253,6 +2253,41 @@ class ToolMetric(Base):
     tool: Mapped["Tool"] = relationship("Tool", back_populates="metrics")
 
 
+class ToolDeprecation(Base):
+    """ORM model recording deprecation metadata for a tool.
+
+    One-to-one with Tool (unique constraint on tool_id). Stores the deprecation
+    lifecycle dates, human-readable reason, replacement mappings, parameter
+    migration map, an optional LLM-generated guide, and enforcement mode.
+
+    Examples:
+        >>> td = ToolDeprecation.__new__(ToolDeprecation)
+        >>> isinstance(td, ToolDeprecation)
+        True
+    """
+
+    __tablename__ = "tool_deprecations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    tool_id: Mapped[str] = mapped_column(String(36), ForeignKey("tools.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    deprecated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    sunset_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    removal_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    deprecated_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # JSON list of {tool_id, compatibility, migration_complexity, missing_features}
+    replacements: Mapped[Optional[List]] = mapped_column(JSON, nullable=True)
+    # JSON mapping: {replacement_tool_id: {old_param: new_param, "_defaults": {param: value}}}
+    parameter_mapping: Mapped[Optional[Dict]] = mapped_column(JSON, nullable=True)
+    migration_guide: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # JSON list of {description, workaround}
+    breaking_changes: Mapped[Optional[List]] = mapped_column(JSON, nullable=True)
+    # "warn" | "block" | "log"
+    enforcement: Mapped[str] = mapped_column(String(10), nullable=False, default="warn")
+
+    tool: Mapped["Tool"] = relationship("Tool", back_populates="deprecation")
+
+
 class ResourceMetric(Base):
     """
     ORM model for recording metrics for resource invocations.
@@ -2511,6 +2546,89 @@ class A2AAgentMetricsHourly(Base):
     p95_response_time: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     p99_response_time: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+# ===================================
+# Tool Ranking Score Model
+# ===================================
+
+
+class ToolRankingScore(Base):
+    """Pre-computed composite ranking score for each tool.
+
+    Stores individual component scores, weights, and a weighted composite score
+    used to boost tool search results.  Scores are periodically recomputed by a
+    background job or admin action.
+
+    Attributes:
+        tool_id: FK to ``tools.id`` (one ranking row per tool).
+        composite_score: Weighted sum of component scores (0-1).
+        popularity_score: Normalised invocation volume (0-1).
+        success_rate_score: Success ratio (0-1).
+        latency_score: Inverse-normalised latency (lower latency → higher score, 0-1).
+        recency_score: How recently the tool was used (0-1).
+        trend_score: Growth / trending momentum (0-1).
+        rating_score: Explicit user rating score (0-1, default 0.5).
+        popularity_weight … rating_weight: Corresponding weight applied.
+        category: Optional category tag for per-category ranking.
+        computed_at: UTC timestamp of last computation.
+    """
+
+    __tablename__ = "tool_ranking_scores"
+    __table_args__ = (
+        Index("ix_tool_ranking_scores_composite", "composite_score"),
+        Index("ix_tool_ranking_scores_category", "category"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tool_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("tools.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    composite_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    # Component scores (each 0-1)
+    popularity_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    success_rate_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    latency_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    recency_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    trend_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    rating_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+
+    # Weights applied for this computation
+    popularity_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.25)
+    success_rate_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.20)
+    latency_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
+    recency_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
+    trend_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.15)
+    rating_weight: Mapped[float] = mapped_column(Float, nullable=False, default=0.10)
+
+    category: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class SearchEvent(Base):
+    """Audit log for tool search events with A/B ranking method tracking.
+
+    Records every search invocation along with which ranking method was used
+    (``analytics`` vs ``baseline``), enabling analysis of ranking quality.
+    """
+
+    __tablename__ = "search_events"
+    __table_args__ = (
+        Index("ix_search_events_timestamp", "timestamp"),
+        Index("ix_search_events_ranking_method", "ranking_method"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    user_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    ranking_method: Mapped[str] = mapped_column(String(20), nullable=False, default="baseline")
+    result_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
 # ===================================
@@ -3023,6 +3141,9 @@ class Tool(Base):
     # Embeddings relationship
     embeddings: Mapped[List["ToolEmbedding"]] = relationship("ToolEmbedding", back_populates="tool", cascade="all, delete-orphan")
 
+    # Deprecation relationship (one-to-one, optional)
+    deprecation: Mapped[Optional["ToolDeprecation"]] = relationship("ToolDeprecation", back_populates="tool", uselist=False, cascade="all, delete-orphan")
+
     # Team scoping fields for resource organization
     team_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("email_teams.id", ondelete="SET NULL"), nullable=True)
     owner_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -3046,6 +3167,32 @@ class Tool(Base):
             Optional[str]: The team name if the tool belongs to an active team, otherwise None.
         """
         return self.email_team.name if self.email_team else None
+
+    @property
+    def deprecation_status(self) -> str:
+        """Return the current lifecycle status derived from deprecation dates.
+
+        Returns:
+            str: One of "active", "deprecated", "sunset", or "removed".
+
+        Examples:
+            >>> from types import SimpleNamespace
+            >>> Tool.deprecation_status.fget(SimpleNamespace(deprecation=None))
+            'active'
+        """
+        if self.deprecation is None:
+            return "active"
+        now = datetime.now(timezone.utc)
+        dep = self.deprecation
+        if dep.removal_at:
+            removal = dep.removal_at if dep.removal_at.tzinfo else dep.removal_at.replace(tzinfo=timezone.utc)
+            if now >= removal:
+                return "removed"
+        if dep.sunset_at:
+            sunset = dep.sunset_at if dep.sunset_at.tzinfo else dep.sunset_at.replace(tzinfo=timezone.utc)
+            if now >= sunset:
+                return "sunset"
+        return "deprecated"
 
     # @property
     # def gateway_slug(self) -> str:
@@ -5187,6 +5334,84 @@ class SessionMessageRecord(Base):
     session: Mapped["SessionRecord"] = relationship("SessionRecord", back_populates="messages")
 
 
+class ConversationSession(Base):
+    """ORM model representing a persisted conversation session.
+
+    This model stores metadata about a user's conversation session and
+    maintains a relationship to all associated conversation turns.
+
+    Attributes:
+        session_id (str): Unique identifier for the session (UUID string).
+        user_email (str): Email address of the user owning the session.
+        created_at (datetime): Timestamp when the session was created.
+        last_accessed (datetime): Timestamp of the most recent access.
+        expires_at (datetime): Expiration timestamp for the session.
+        turns (List[ConversationTurn]): Ordered list of conversation turns.
+
+    Examples:
+        >>> session = ConversationSession(
+        ...     session_id="00000000-0000-0000-0000-000000000000",
+        ...     user_email="user@example.com",
+        ...     expires_at=utc_now()
+        ... )
+        >>> isinstance(session.session_id, str)
+        True
+    """
+
+    __tablename__ = "discovery_conversation_sessions"
+
+    session_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    last_accessed: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    turns: Mapped[List["ConversationTurn"]] = relationship("ConversationTurn", back_populates="session", cascade="all, delete-orphan", order_by="ConversationTurn.created_at")
+
+    def __repr__(self) -> str:
+        return f"<ConversationSession(session_id='{self.session_id}', user_email='{self.user_email}')>"
+
+
+class ConversationTurn(Base):
+    """ORM model representing a single turn in a conversation session.
+
+    Each turn corresponds to either a user or assistant message and may
+    include metadata about resolved tools used during processing.
+
+    Attributes:
+        id (int): Primary key identifier for the turn.
+        session_id (str): Foreign key linking to the parent session.
+        role (str): Role of the speaker ("user" or "assistant").
+        message (str): Message content.
+        resolved_tool_names (Optional[str]): JSON-encoded list of tool names.
+        created_at (datetime): Timestamp when the turn was created.
+        session (ConversationSession): Parent session relationship.
+
+    Examples:
+        >>> turn = ConversationTurn(
+        ...     session_id="uuid",
+        ...     role="user",
+        ...     message="Hello"
+        ... )
+        >>> turn.role
+        'user'
+    """
+
+    __tablename__ = "discovery_conversation_turns"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(String(36), ForeignKey("discovery_conversation_sessions.session_id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(10), nullable=False)  # "user" or "assistant"
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    resolved_tool_names: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON-encoded list
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    session: Mapped["ConversationSession"] = relationship("ConversationSession", back_populates="turns")
+
+    def __repr__(self) -> str:
+        return f"<ConversationTurn(id={self.id}, session_id='{self.session_id}', role='{self.role}')>"
+
+
 class OAuthToken(Base):
     """ORM model for OAuth access and refresh tokens with user association."""
 
@@ -5912,6 +6137,101 @@ def get_for_update(
     return db.execute(stmt).scalar_one_or_none()
 
 
+# ===================================
+# Tool Chain Templates & Workflow Automation
+# ===================================
+
+
+class ToolChainTemplate(Base):
+    """Stores tool chain template definitions for reusable multi-step workflows."""
+
+    __tablename__ = "tool_chain_templates"
+    __table_args__ = (
+        UniqueConstraint("name", "version", name="uq_tool_chain_template_name_version"),
+        Index("idx_tool_chain_template_category", "category"),
+        Index("idx_tool_chain_template_visibility", "visibility"),
+        Index("idx_tool_chain_template_author", "author"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(50), nullable=False, default="1.0.0")
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    author: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    tags: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True, default=list)
+    template_yaml: Mapped[str] = mapped_column(Text, nullable=False)
+    template_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    visibility: Mapped[str] = mapped_column(String(20), nullable=False, default="private")
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    forked_from: Mapped[Optional[str]] = mapped_column(
+        String(36), ForeignKey("tool_chain_templates.id", ondelete="SET NULL"), nullable=True
+    )
+    usage_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    quality_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    executions: Mapped[List["ChainExecution"]] = relationship(
+        "ChainExecution", back_populates="template", cascade="all, delete-orphan"
+    )
+
+
+class ChainExecution(Base):
+    """Records execution history for tool chain template runs."""
+
+    __tablename__ = "chain_executions"
+    __table_args__ = (
+        Index("idx_chain_execution_status", "status"),
+        Index("idx_chain_execution_created_at", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    template_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tool_chain_templates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    correlation_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    parameter_values: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    success: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    output: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    total_execution_time_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    executed_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    template: Mapped["ToolChainTemplate"] = relationship("ToolChainTemplate", back_populates="executions")
+    step_executions: Mapped[List["ChainStepExecution"]] = relationship(
+        "ChainStepExecution", back_populates="execution", cascade="all, delete-orphan"
+    )
+
+
+class ChainStepExecution(Base):
+    """Records execution details for individual steps within a chain execution."""
+
+    __tablename__ = "chain_step_executions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    execution_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("chain_executions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    step_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    arguments: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    success: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    result: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    execution_time_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    execution: Mapped["ChainExecution"] = relationship("ChainExecution", back_populates="step_executions")
+
+
 # Using the existing get_db generator to create a context manager for fresh sessions
 fresh_db_session = contextmanager(get_db)  # type: ignore
 
@@ -6545,6 +6865,7 @@ class AuditTrail(Base):
         Index("idx_audit_review", "requires_review", "timestamp"),
     )
 
+
 # ---------------------------------------------------------------------------
 # Dynamic Server models
 # ---------------------------------------------------------------------------
@@ -6671,6 +6992,7 @@ class DynamicServer(Base):
         UniqueConstraint("team_id", "owner_email", "name", name="uq_dynamic_servers_team_owner_name"),
         Index("idx_dynamic_servers_created_at_id", "created_at", "id"),
     )
+
 
 if __name__ == "__main__":
     # Wait for database to be ready before initializing
