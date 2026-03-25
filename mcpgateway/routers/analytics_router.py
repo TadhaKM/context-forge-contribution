@@ -27,7 +27,7 @@ from mcpgateway.config import settings
 from mcpgateway.middleware.rbac import get_current_user_with_permissions
 from mcpgateway.services.collaborative_recommender import collaborative_recommender
 from mcpgateway.services.logging_service import LoggingService
-from mcpgateway.services.usage_analytics_service import usage_analytics_service
+from mcpgateway.services.usage_analytics_service import ErrorType, usage_analytics_service
 from mcpgateway.services.user_similarity_service import user_similarity_service
 
 # Initialize logging
@@ -50,9 +50,12 @@ class ToolUsageEventRequest(BaseModel):
     execution_duration_ms: Optional[int] = Field(None, description="Execution time in milliseconds")
     success: bool = Field(True, description="Whether execution succeeded")
     error_message: Optional[str] = Field(None, description="Error message if execution failed")
+    error_type: Optional[ErrorType] = Field(None, description="Structured error category (timeout, network, validation, etc.)")
     session_id: Optional[str] = Field(None, description="Session identifier")
     interaction_type: str = Field("invoke", description="Type of interaction: invoke, view, or dismiss")
     context_hash: Optional[str] = Field(None, description="Hashed context for privacy-preserving analytics")
+    input_size_bytes: Optional[int] = Field(None, description="Size of tool input payload in bytes", ge=0)
+    output_size_bytes: Optional[int] = Field(None, description="Size of tool output payload in bytes", ge=0)
 
 
 class UserPreferenceRequest(BaseModel):
@@ -169,11 +172,14 @@ async def record_tool_usage(
             execution_duration_ms=event.execution_duration_ms,
             success=event.success,
             error_message=event.error_message,
+            error_type=event.error_type,
             session_id=event.session_id,
             user_role=user_role,
             user_team_id=user_team_id,
             interaction_type=event.interaction_type,
             context_hash=event.context_hash,
+            input_size_bytes=event.input_size_bytes,
+            output_size_bytes=event.output_size_bytes,
         )
         return {"status": "success", "message": "Tool usage event recorded"}
     except Exception as e:
