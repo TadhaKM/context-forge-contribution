@@ -914,6 +914,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as e:
             logger.warning(f"Failed to start trending analytics: {e}")
 
+    # Start search ranking scorer background task
+    if settings.analytics_ranking_enabled:
+        try:
+            # First-Party
+            from mcpgateway.services.search_ranking_scorer import start_ranking_background_task  # pylint: disable=import-outside-toplevel
+
+            await start_ranking_background_task(interval_minutes=15)
+            logger.info("Search ranking scorer background task started (interval: 15 min)")
+        except Exception as e:
+            logger.warning(f"Failed to start search ranking scorer: {e}")
+
     # Initialize observability (Phoenix tracing)
     init_telemetry()
     logger.info("Observability initialized")
@@ -1240,6 +1251,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 logger.info("Trending analytics background task stopped")
             except Exception as e:
                 logger.warning(f"Failed to stop trending background task: {e}")
+
+        # Stop search ranking scorer background task
+        if settings.analytics_ranking_enabled:
+            try:
+                # First-Party
+                from mcpgateway.services.search_ranking_scorer import stop_ranking_background_task  # pylint: disable=import-outside-toplevel
+
+                await stop_ranking_background_task()
+                logger.info("Search ranking scorer background task stopped")
+            except Exception as e:
+                logger.warning(f"Failed to stop search ranking scorer: {e}")
 
         # Add analytics services if enabled (before gateway_service)
         if settings.analytics_enabled:
