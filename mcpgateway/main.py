@@ -8494,6 +8494,16 @@ if settings.mcpgateway_tool_cancellation_enabled:
 else:
     logger.info("Tool cancellation feature disabled - cancellation endpoints not available")
 
+# Conversational Tool Discovery router
+try:
+    # First-Party
+    from mcpgateway.routers.conversation_discovery_router import router as conversation_discovery_router
+
+    app.include_router(conversation_discovery_router)
+    logger.info("Conversational discovery router included")
+except ImportError as e:
+    logger.debug(f"Conversational discovery router not available: {e}")
+
 # Feature flags for admin UI and API
 UI_ENABLED = settings.mcpgateway_ui_enabled
 ADMIN_API_ENABLED = settings.mcpgateway_admin_api_enabled
