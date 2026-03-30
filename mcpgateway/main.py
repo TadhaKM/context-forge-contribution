@@ -90,6 +90,7 @@ from mcpgateway.middleware.validation_middleware import ValidationMiddleware
 from mcpgateway.observability import init_telemetry
 from mcpgateway.plugins.framework import PluginError, PluginManager, PluginViolationError
 from mcpgateway.routers.dynamic_router import dynamic_router
+from mcpgateway.routers.graphql_router import graphql_router
 from mcpgateway.routers.meta_router import router as meta_router
 from mcpgateway.routers.server_well_known import router as server_well_known_router
 from mcpgateway.routers.well_known import router as well_known_router
@@ -8265,6 +8266,7 @@ app.include_router(tag_router)
 app.include_router(export_import_router)
 app.include_router(meta_router)
 app.include_router(dynamic_router, prefix="/dynamic-servers", tags=["Dynamic Servers"])
+app.include_router(graphql_router)
 
 # Include trending analytics router if enabled
 if settings.trending_enabled:

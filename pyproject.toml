@@ -207,6 +207,10 @@ mariadb = [
     "mariadb>=1.1.14",
 ]
 
+graphql = [
+    "strawberry-graphql[fastapi]>=0.284.1",
+]
+
 llmchat = [
     "langchain-core>=1.2.11",
     "langchain-mcp-adapters>=0.2.1",
