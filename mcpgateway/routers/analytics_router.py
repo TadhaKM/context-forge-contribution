@@ -733,3 +733,302 @@ async def get_system_overview(
     except Exception as e:
         logger.error(f"Failed to get system overview: {e}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve system overview")
+
+
+# ===================================
+# Anomaly Detection & Declining Tools
+# ===================================
+
+
+class AnomalyEntry(BaseModel):
+    """A single anomaly entry."""
+
+    type: str = Field(..., description="Anomaly type (usage_drop, error_spike, latency_spike)")
+    severity: str = Field(..., description="Severity (low, medium, high, critical)")
+    description: str = Field(..., description="Human-readable description")
+    detected_at: str = Field(..., description="ISO timestamp of detection")
+    resolved: bool = Field(False, description="Whether the anomaly has been resolved")
+
+
+class DecliningToolEntry(BaseModel):
+    """A tool with detected anomalies."""
+
+    tool_id: str
+    tool_name: Optional[str] = None
+    anomalies: List[AnomalyEntry] = Field(default_factory=list)
+
+
+class DecliningToolsResponse(BaseModel):
+    """Response for declining tools endpoint."""
+
+    tools: List[DecliningToolEntry] = Field(default_factory=list)
+    total_count: int = 0
+
+
+@router.get(
+    "/analytics/tools/declining",
+    response_model=DecliningToolsResponse,
+    summary="Get declining tools",
+    description="List tools with recent anomalies (usage drops, error spikes, latency degradation).",
+)
+async def get_declining_tools(
+    limit: int = Query(20, ge=1, le=100, description="Maximum results"),
+    severity: Optional[str] = Query(None, description="Filter by severity (low/medium/high/critical)"),
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+) -> DecliningToolsResponse:
+    """List tools with recent anomalies, ordered by severity then recency."""
+    from mcpgateway.db import Tool, UsageAnomaly, fresh_db_session  # pylint: disable=import-outside-toplevel
+
+    try:
+        with fresh_db_session() as db:
+            from datetime import timedelta, timezone as tz  # pylint: disable=import-outside-toplevel
+            from sqlalchemy import case as sql_case  # pylint: disable=import-outside-toplevel
+
+            cutoff = datetime.now(tz.utc) - timedelta(hours=48)
+            query = db.query(UsageAnomaly).filter(UsageAnomaly.detected_at >= cutoff)
+
+            if severity:
+                query = query.filter(UsageAnomaly.severity == severity)
+
+            # Order: critical first, then by detection time
+            severity_order = sql_case(
+                (UsageAnomaly.severity == "critical", 0),
+                (UsageAnomaly.severity == "high", 1),
+                (UsageAnomaly.severity == "medium", 2),
+                else_=3,
+            )
+            anomalies = query.order_by(severity_order, UsageAnomaly.detected_at.desc()).all()
+
+            # Group by tool
+            from collections import defaultdict  # pylint: disable=import-outside-toplevel
+
+            tool_anomalies: Dict[str, List] = defaultdict(list)
+            for a in anomalies:
+                tool_anomalies[a.tool_id].append(a)
+
+            # Fetch tool names
+            tool_ids = list(tool_anomalies.keys())[:limit]
+            tools = {t.id: t.name for t in db.query(Tool).filter(Tool.id.in_(tool_ids)).all()} if tool_ids else {}
+
+            entries = []
+            for tid in tool_ids:
+                entries.append(DecliningToolEntry(
+                    tool_id=tid,
+                    tool_name=tools.get(tid),
+                    anomalies=[
+                        AnomalyEntry(
+                            type=a.anomaly_type,
+                            severity=a.severity,
+                            description=a.description,
+                            detected_at=a.detected_at.isoformat(),
+                            resolved=a.resolved_at is not None,
+                        )
+                        for a in tool_anomalies[tid]
+                    ],
+                ))
+
+            return DecliningToolsResponse(tools=entries, total_count=len(entries))
+
+    except Exception as e:
+        logger.error(f"Failed to get declining tools: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to retrieve declining tools")
+
+
+# ===================================
+# Owner Dashboard
+# ===================================
+
+
+class DashboardResponse(BaseModel):
+    """Complete dashboard data for a tool."""
+
+    tool_id: str
+    period: str
+    generated_at: str
+    overview: Dict[str, Any] = Field(default_factory=dict)
+    usage_timeline: List[Dict[str, Any]] = Field(default_factory=list)
+    error_timeline: List[Dict[str, Any]] = Field(default_factory=list)
+    latency_histogram: Dict[str, int] = Field(default_factory=dict)
+    top_users: List[Dict[str, Any]] = Field(default_factory=list)
+    retention: Dict[str, float] = Field(default_factory=dict)
+    category_benchmarks: Optional[Dict[str, Any]] = None
+    quality_signals: Dict[str, Any] = Field(default_factory=dict)
+    anomalies: List[Dict[str, Any]] = Field(default_factory=list)
+    suggestions: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+@router.get(
+    "/analytics/tools/{tool_id}/dashboard",
+    response_model=DashboardResponse,
+    summary="Get tool owner dashboard",
+    description="Comprehensive dashboard with metrics, timelines, histogram, top users, "
+    "retention, benchmarks, quality signals, anomalies, and improvement suggestions.",
+)
+async def get_tool_dashboard(
+    tool_id: str = Path(..., description="Tool UUID"),
+    period: str = Query("7d", pattern="^(24h|7d|30d)$", description="Time period: 24h, 7d, or 30d"),
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+) -> DashboardResponse:
+    """Build and return the owner dashboard for a tool."""
+    if not settings.dashboard_enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Dashboard is disabled")
+
+    from mcpgateway.db import fresh_db_session  # pylint: disable=import-outside-toplevel
+    from mcpgateway.services.dashboard_service import get_dashboard_service  # pylint: disable=import-outside-toplevel
+
+    try:
+        svc = get_dashboard_service()
+        with fresh_db_session() as db:
+            data = svc.build_dashboard(db, tool_id, period)
+        return DashboardResponse(**data)
+    except Exception as e:
+        logger.error(f"Failed to build dashboard for {tool_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to build dashboard")
+
+
+# ===================================
+# Issue Reporting
+# ===================================
+
+
+class IssueReportRequest(BaseModel):
+    """Request body for reporting a tool issue."""
+
+    issue_type: str = Field(..., description="Issue type: error, performance, documentation, other")
+    description: str = Field(..., min_length=1, max_length=2000, description="Issue description")
+    severity: str = Field(default="medium", description="Severity: low, medium, high")
+
+
+class IssueReportResponse(BaseModel):
+    """Response for a created issue report."""
+
+    id: str
+    tool_id: str
+    reporter_id: Optional[str] = None
+    issue_type: str
+    description: str
+    severity: str
+    status: str
+    created_at: str
+
+
+class IssueListResponse(BaseModel):
+    """Response for listing tool issues."""
+
+    issues: List[IssueReportResponse] = Field(default_factory=list)
+    total_count: int = 0
+
+
+@router.post(
+    "/analytics/tools/{tool_id}/report",
+    response_model=IssueReportResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Report a tool issue",
+    description="Submit a problem report for a tool. Notifies tool owner if alerting is configured.",
+)
+async def report_tool_issue(
+    req: IssueReportRequest,
+    tool_id: str = Path(..., description="Tool UUID"),
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+) -> IssueReportResponse:
+    """Create a tool issue report."""
+    if not settings.issue_reporting_enabled:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Issue reporting is disabled")
+
+    if req.issue_type not in ("error", "performance", "documentation", "other"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid issue_type")
+    if req.severity not in ("low", "medium", "high"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid severity")
+
+    from mcpgateway.db import ToolIssue, fresh_db_session  # pylint: disable=import-outside-toplevel
+
+    user_email = current_user_ctx.get("email")
+
+    try:
+        with fresh_db_session() as db:
+            issue = ToolIssue(
+                tool_id=tool_id,
+                reporter_id=user_email,
+                issue_type=req.issue_type,
+                description=req.description,
+                severity=req.severity,
+            )
+            db.add(issue)
+            db.flush()
+
+            # Send notification if alerting is enabled
+            if settings.alerting_enabled:
+                try:
+                    from mcpgateway.services.alerting_service import get_alerting_service  # pylint: disable=import-outside-toplevel
+
+                    alerting = get_alerting_service()
+                    await alerting.send_issue_notification(
+                        db, tool_id, req.issue_type, req.description, req.severity
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to send issue notification: {e}")
+
+            db.commit()
+
+            return IssueReportResponse(
+                id=issue.id,
+                tool_id=issue.tool_id,
+                reporter_id=issue.reporter_id,
+                issue_type=issue.issue_type,
+                description=issue.description,
+                severity=issue.severity,
+                status=issue.status,
+                created_at=issue.created_at.isoformat(),
+            )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to create issue report: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to create issue report")
+
+
+@router.get(
+    "/analytics/tools/{tool_id}/issues",
+    response_model=IssueListResponse,
+    summary="List tool issues",
+    description="List reported issues for a tool.",
+)
+async def list_tool_issues(
+    tool_id: str = Path(..., description="Tool UUID"),
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by status (open/investigating/resolved)"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user_ctx: dict = Depends(get_current_user_with_permissions),
+) -> IssueListResponse:
+    """List issues reported for a tool."""
+    from mcpgateway.db import ToolIssue, fresh_db_session  # pylint: disable=import-outside-toplevel
+
+    try:
+        with fresh_db_session() as db:
+            query = db.query(ToolIssue).filter(ToolIssue.tool_id == tool_id)
+            if status_filter:
+                query = query.filter(ToolIssue.status == status_filter)
+
+            total = query.count()
+            issues = query.order_by(ToolIssue.created_at.desc()).offset(offset).limit(limit).all()
+
+            return IssueListResponse(
+                issues=[
+                    IssueReportResponse(
+                        id=i.id,
+                        tool_id=i.tool_id,
+                        reporter_id=i.reporter_id,
+                        issue_type=i.issue_type,
+                        description=i.description,
+                        severity=i.severity,
+                        status=i.status,
+                        created_at=i.created_at.isoformat(),
+                    )
+                    for i in issues
+                ],
+                total_count=total,
+            )
+    except Exception as e:
+        logger.error(f"Failed to list tool issues: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to list issues")

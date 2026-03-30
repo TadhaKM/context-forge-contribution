@@ -926,6 +926,19 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as e:
             logger.warning(f"Failed to start search ranking scorer: {e}")
 
+    # Start anomaly detection background task
+    if settings.anomaly_detection_enabled:
+        try:
+            from mcpgateway.services.anomaly_detection_service import get_anomaly_detection_service  # pylint: disable=import-outside-toplevel
+
+            anomaly_service = get_anomaly_detection_service()
+            await anomaly_service.start_background_task(
+                interval=settings.anomaly_detection_interval_seconds,
+            )
+            logger.info("Anomaly detection background task started")
+        except Exception as e:
+            logger.warning(f"Failed to start anomaly detection: {e}")
+
     # Initialize observability (Phoenix tracing)
     init_telemetry()
     logger.info("Observability initialized")
