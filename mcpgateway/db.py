@@ -6232,6 +6232,52 @@ class ChainStepExecution(Base):
     execution: Mapped["ChainExecution"] = relationship("ChainExecution", back_populates="step_executions")
 
 
+class UsageAnomaly(Base):
+    """Records detected anomalies in tool usage, error rates, or latency."""
+
+    __tablename__ = "usage_anomalies"
+    __table_args__ = (
+        Index("idx_usage_anomaly_tool_id", "tool_id"),
+        Index("idx_usage_anomaly_detected_at", "detected_at"),
+        Index("idx_usage_anomaly_severity", "severity"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    tool_id: Mapped[str] = mapped_column(String(36), ForeignKey("tools.id", ondelete="CASCADE"), nullable=False)
+    anomaly_type: Mapped[str] = mapped_column(String(30), nullable=False)  # usage_drop, error_spike, latency_spike
+    severity: Mapped[str] = mapped_column(String(10), nullable=False)  # low, medium, high, critical
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    baseline_value: Mapped[float] = mapped_column(Float, nullable=False)
+    observed_value: Mapped[float] = mapped_column(Float, nullable=False)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    notified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    tool: Mapped["Tool"] = relationship("Tool", foreign_keys=[tool_id])
+
+
+class ToolIssue(Base):
+    """Stores user-reported issues for tools."""
+
+    __tablename__ = "tool_issues"
+    __table_args__ = (
+        Index("idx_tool_issue_tool_id", "tool_id"),
+        Index("idx_tool_issue_status", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex)
+    tool_id: Mapped[str] = mapped_column(String(36), ForeignKey("tools.id", ondelete="CASCADE"), nullable=False)
+    reporter_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    issue_type: Mapped[str] = mapped_column(String(30), nullable=False)  # error, performance, documentation, other
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(String(10), nullable=False, default="medium")  # low, medium, high
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")  # open, investigating, resolved
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    tool: Mapped["Tool"] = relationship("Tool", foreign_keys=[tool_id])
+
+
 # Using the existing get_db generator to create a context manager for fresh sessions
 fresh_db_session = contextmanager(get_db)  # type: ignore
 
