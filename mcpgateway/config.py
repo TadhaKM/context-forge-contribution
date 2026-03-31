@@ -554,6 +554,22 @@ class Settings(BaseSettings):
     tool_chain_max_templates_per_user: int = Field(default=100, ge=1, le=10000, description="Maximum templates a single user can create")
     tool_chain_sharing_enabled: bool = Field(default=True, description="Enable template sharing and forking")
 
+    # Anomaly Detection, Dashboard & Reporting
+    anomaly_detection_enabled: bool = Field(default=True, description="Enable automatic anomaly detection for tools")
+    anomaly_detection_interval_seconds: int = Field(default=3600, ge=300, le=86400, description="Interval between anomaly detection runs in seconds")
+    anomaly_usage_drop_std_multiplier: float = Field(default=2.0, ge=1.0, le=5.0, description="Standard deviations below baseline for usage drop detection")
+    anomaly_error_spike_multiplier: float = Field(default=3.0, ge=1.5, le=10.0, description="Multiplier above baseline error rate for spike detection")
+    anomaly_error_spike_min_rate: float = Field(default=0.05, ge=0.01, le=1.0, description="Minimum absolute error rate to qualify as spike")
+    anomaly_latency_spike_multiplier: float = Field(default=2.0, ge=1.5, le=10.0, description="Multiplier above baseline p95 latency for spike detection")
+    anomaly_baseline_hours: int = Field(default=168, ge=24, le=720, description="Hours of baseline data for anomaly comparison (default 7 days)")
+    anomaly_recent_hours: int = Field(default=24, ge=1, le=72, description="Hours of recent data for anomaly comparison")
+    anomaly_retention_days: int = Field(default=30, ge=1, le=365, description="Days to retain resolved anomaly records")
+    dashboard_enabled: bool = Field(default=True, description="Enable owner dashboard endpoints")
+    issue_reporting_enabled: bool = Field(default=True, description="Enable tool issue reporting")
+    alerting_enabled: bool = Field(default=False, description="Enable Slack/email alerting for anomalies")
+    alerting_slack_webhook_url: Optional[str] = Field(default=None, description="Slack webhook URL for anomaly alerts")
+    alerting_email_enabled: bool = Field(default=False, description="Enable email alerts to tool owners")
+
     # gRPC Support Configuration (EXPERIMENTAL - disabled by default)
     mcpgateway_grpc_enabled: bool = Field(default=False, description="Enable gRPC to MCP translation support (experimental feature)")
     mcpgateway_grpc_reflection_enabled: bool = Field(default=True, description="Enable gRPC server reflection by default")

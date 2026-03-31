@@ -90,6 +90,7 @@ from mcpgateway.middleware.validation_middleware import ValidationMiddleware
 from mcpgateway.observability import init_telemetry
 from mcpgateway.plugins.framework import PluginError, PluginManager, PluginViolationError
 from mcpgateway.routers.dynamic_router import dynamic_router
+from mcpgateway.routers.graphql_router import graphql_router
 from mcpgateway.routers.meta_router import router as meta_router
 from mcpgateway.routers.server_well_known import router as server_well_known_router
 from mcpgateway.routers.well_known import router as well_known_router
@@ -914,6 +915,30 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as e:
             logger.warning(f"Failed to start trending analytics: {e}")
 
+    # Start search ranking scorer background task
+    if settings.analytics_ranking_enabled:
+        try:
+            # First-Party
+            from mcpgateway.services.search_ranking_scorer import start_ranking_background_task  # pylint: disable=import-outside-toplevel
+
+            await start_ranking_background_task(interval_minutes=15)
+            logger.info("Search ranking scorer background task started (interval: 15 min)")
+        except Exception as e:
+            logger.warning(f"Failed to start search ranking scorer: {e}")
+
+    # Start anomaly detection background task
+    if settings.anomaly_detection_enabled:
+        try:
+            from mcpgateway.services.anomaly_detection_service import get_anomaly_detection_service  # pylint: disable=import-outside-toplevel
+
+            anomaly_service = get_anomaly_detection_service()
+            await anomaly_service.start_background_task(
+                interval=settings.anomaly_detection_interval_seconds,
+            )
+            logger.info("Anomaly detection background task started")
+        except Exception as e:
+            logger.warning(f"Failed to start anomaly detection: {e}")
+
     # Initialize observability (Phoenix tracing)
     init_telemetry()
     logger.info("Observability initialized")
@@ -1240,6 +1265,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 logger.info("Trending analytics background task stopped")
             except Exception as e:
                 logger.warning(f"Failed to stop trending background task: {e}")
+
+        # Stop search ranking scorer background task
+        if settings.analytics_ranking_enabled:
+            try:
+                # First-Party
+                from mcpgateway.services.search_ranking_scorer import stop_ranking_background_task  # pylint: disable=import-outside-toplevel
+
+                await stop_ranking_background_task()
+                logger.info("Search ranking scorer background task stopped")
+            except Exception as e:
+                logger.warning(f"Failed to stop search ranking scorer: {e}")
 
         # Add analytics services if enabled (before gateway_service)
         if settings.analytics_enabled:
@@ -8243,6 +8279,7 @@ app.include_router(tag_router)
 app.include_router(export_import_router)
 app.include_router(meta_router)
 app.include_router(dynamic_router, prefix="/dynamic-servers", tags=["Dynamic Servers"])
+app.include_router(graphql_router)
 
 # Include trending analytics router if enabled
 if settings.trending_enabled:
@@ -8469,6 +8506,16 @@ if settings.mcpgateway_tool_cancellation_enabled:
         logger.debug("Orchestrate router not available")
 else:
     logger.info("Tool cancellation feature disabled - cancellation endpoints not available")
+
+# Conversational Tool Discovery router
+try:
+    # First-Party
+    from mcpgateway.routers.conversation_discovery_router import router as conversation_discovery_router
+
+    app.include_router(conversation_discovery_router)
+    logger.info("Conversational discovery router included")
+except ImportError as e:
+    logger.debug(f"Conversational discovery router not available: {e}")
 
 # Feature flags for admin UI and API
 UI_ENABLED = settings.mcpgateway_ui_enabled
